@@ -1,0 +1,71 @@
+import { configureApi, queryClient, useMe } from "@hisab/api-client";
+import { hasSavedLanguage, initI18n, setLanguage } from "@hisab/i18n";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { StrictMode, useEffect } from "react";
+import { createRoot } from "react-dom/client";
+import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from "react-router";
+import { LoadError, Loading } from "./components/feedback";
+import "./index.css";
+import { Account } from "./screens/Account";
+import { Activity } from "./screens/Activity";
+import { ExpenseScreen, NewExpenseRedirect } from "./screens/AddExpense";
+import { Explore } from "./screens/Explore";
+import { Home } from "./screens/Home";
+import { Join } from "./screens/Join";
+import { Login } from "./screens/Login";
+import { NewTrip } from "./screens/NewTrip";
+import { SettleUp } from "./screens/SettleUp";
+import { TripDetail } from "./screens/TripDetail";
+import { Trips } from "./screens/Trips";
+
+initI18n();
+
+if (import.meta.env.VITE_API_URL) {
+  configureApi({ baseUrl: import.meta.env.VITE_API_URL });
+}
+
+function RequireAuth() {
+  const me = useMe();
+  const location = useLocation();
+  const lang = me.data?.lang;
+
+  useEffect(() => {
+    if (lang && !hasSavedLanguage()) setLanguage(lang);
+  }, [lang]);
+
+  if (me.isPending) return <Loading className="min-h-dvh items-center" />;
+  if (me.isError) return <LoadError error={me.error} onRetry={() => void me.refetch()} />;
+  if (!me.data) {
+    const next = location.pathname + location.search;
+    const isHome = next === "/" || next.startsWith("/account");
+    return <Navigate to={isHome ? "/login" : `/login?next=${encodeURIComponent(next)}`} replace />;
+  }
+  return <Outlet />;
+}
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <QueryClientProvider client={queryClient}>
+      <BrowserRouter>
+        <Routes>
+          <Route path="/login" element={<Login />} />
+          <Route element={<RequireAuth />}>
+            <Route path="/" element={<Home />} />
+            <Route path="/trips" element={<Trips />} />
+            <Route path="/trips/new" element={<NewTrip />} />
+            <Route path="/trips/:id" element={<TripDetail />} />
+            <Route path="/trips/:id/expenses/new" element={<ExpenseScreen />} />
+            <Route path="/trips/:id/expenses/:expenseId" element={<ExpenseScreen />} />
+            <Route path="/trips/:id/settle" element={<SettleUp />} />
+            <Route path="/expense/new" element={<NewExpenseRedirect />} />
+            <Route path="/explore" element={<Explore />} />
+            <Route path="/join/:token" element={<Join />} />
+            <Route path="/activity" element={<Activity />} />
+            <Route path="/account" element={<Account />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Route>
+        </Routes>
+      </BrowserRouter>
+    </QueryClientProvider>
+  </StrictMode>,
+);

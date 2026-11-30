@@ -1,0 +1,132 @@
+import { describe, expect, it } from "vitest";
+import { createGatewayApp } from "../src/app";
+
+const app = createGatewayApp();
+
+function makeClient() {
+  let cookie = "";
+  return async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
+    const res = await app.request(`http://localhost:3000/api${path}`, {
+      method,
+      headers: {
+        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+        Origin: "http://localhost:3000",
+        ...(cookie ? { Cookie: cookie } : {}),
+        ...headers,
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const setCookie = res.headers.get("set-cookie");
+    if (setCookie) cookie = setCookie.split(";")[0]!;
+    return { status: res.status, body: (await res.json().catch(() => null)) as any };
+  };
+}
+
+async function login(req: ReturnType<typeof makeClient>, email: string) {
+  const start = await req("POST", "/auth/email/start", { email, lang: "en" });
+  expect(start.status).toBe(200);
+  const v = await req("POST", "/auth/email/verify", { email, code: start.body.devCode, lang: "en" });
+  expect(v.status).toBe(200);
+  return v.body;
+}
+
+describe("Hisab Microservices E2E", () => {
+  it("runs auth, trips, seats, Chukta expenses, simplify, settlements, discovery, AI, OCR, and revert", async () => {
+    const tag = Date.now();
+    const A = makeClient();
+    const B = makeClient();
+    const X = makeClient();
+
+    expect((await A("GET", "/config")).body.emailLogin).toBe(true);
+    expect((await A("GET", "/me")).status).toBe(401);
+
+    await login(A, `asha.${tag}@example.com`);
+    const bEmail = `bala.${tag}@example.com`;
+
+    const trip = await A("POST", "/trips", {
+      name: "Goa Trip",
+      type: "trip",
+      destination: "Goa",
+      currency: "INR",
+      budgetMinor: 5000000,
+    });
+    expect(trip.status).toBe(201);
+    const tid = trip.body.id;
+
+    const addB = await A("POST", `/trips/${tid}/members`, { name: "Bala", email: bEmail });
+    expect(addB.status).toBe(201);
+
+    await login(B, bEmail);
+    const detailB = await B("GET", `/trips/${tid}`);
+    expect(detailB.status).toBe(200);
+    expect(detailB.body.myMemberId).toBe(addB.body.id);
+
+    const [mA, mB] = detailB.body.members.map((m: any) => m.id);
+    const exp = await A("POST", `/trips/${tid}/expenses`, {
+      description: "Dinner",
+      category: "food",
+      currency: "INR",
+      amount: 200000,
+      date: "2026-11-25",
+      splitMode: "equal",
+      shares: [
+        { memberId: mA, paid: 200000, owed: 100000 },
+        { memberId: mB, paid: 0, owed: 100000 },
+      ],
+    });
+    expect(exp.status).toBe(201);
+
+    // Outsider gets 404
+    await login(X, `outsider.${tag}@example.com`);
+    expect((await X("GET", `/trips/${tid}`)).status).toBe(404);
+
+    // Settlement
+    const pay = await B("POST", `/trips/${tid}/settlements`, {
+      currency: "INR",
+      from: mB,
+      to: mA,
+      amount: 100000,
+      date: "2026-11-26",
+      method: "upi",
+    });
+    expect(pay.status).toBe(201);
+
+    // Discovery
+    const places = await A("POST", "/discovery/search", { query: "Anjuna", category: "food", vegOnly: true });
+    expect(places.status).toBe(200);
+    expect(places.body.length).toBeGreaterThan(0);
+
+    // AI Chat
+    const ai = await A("POST", "/ai/chat", { tripId: tid, message: "Plan day 1 in Goa" });
+    expect(ai.status).toBe(200);
+    expect(ai.body.cards[0].kind).toBe("itinerary");
+
+    // OCR Receipt Parsing & Itemized Splitting (Phase 3)
+    const ocrSampleBill = `
+      BURGER & BEER BISTRO
+      Date: 26/11/2026
+      2x Craft IPA Beer 600.00
+      1x Truffle Fries 350.00
+      CGST 2.5% 23.75
+      SGST 2.5% 23.75
+      Service Charge 50.00
+      Total: 1047.50
+    `;
+    const ocrRes = await A("POST", "/ai/ocr-receipt", { text: ocrSampleBill, currency: "INR" });
+    expect(ocrRes.status).toBe(200);
+    expect(ocrRes.body.merchant).toContain("BURGER & BEER BISTRO");
+    expect(ocrRes.body.items.length).toBe(2);
+    expect(ocrRes.body.taxMinor).toBe(4750); // 23.75 + 23.75 = 47.50 -> 4750
+    expect(ocrRes.body.tipMinor).toBe(5000); // 50.00 -> 5000
+    expect(ocrRes.body.totalMinor).toBe(104750); // 1047.50 -> 104750
+
+    // Soft delete + 1-tap Revert
+    expect((await A("DELETE", `/expenses/${exp.body.id}`)).status).toBe(200);
+    const act = await A("GET", "/activity");
+    const delItem = act.body.find((i: any) => i.type === "expense_deleted");
+    expect(delItem.canRevert).toBe(true);
+    expect((await A("POST", `/activity/${delItem.id}/revert`)).status).toBe(200);
+    const afterRevert = await A("GET", `/trips/${tid}`);
+    expect(afterRevert.body.expenses.length).toBe(1);
+  });
+});

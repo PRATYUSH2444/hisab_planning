@@ -1,0 +1,37 @@
+databases:
+  - name: hisab-db
+    databaseName: hisab
+    user: hisab
+    plan: free
+
+services:
+  - type: web
+    name: hisab-api
+    env: node
+    plan: free
+    buildCommand: corepack enable && corepack prepare pnpm@9.12.0 --activate && pnpm install
+    startCommand: pnpm --filter @hisab/gateway start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 10000
+      - key: DATABASE_URL
+        fromDatabase:
+          name: hisab-db
+          property: connectionString
+      - key: DEV_LOGIN
+        value: "0"
+      - key: APP_URL
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        value: "Hisab <hello@hisab.app>"
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: APPLE_CLIENT_ID
+        sync: false

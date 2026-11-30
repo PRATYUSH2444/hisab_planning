@@ -1,0 +1,170 @@
+import { PGlite } from "@electric-sql/pglite";
+import { drizzle as drizzlePg, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import { drizzle as drizzlePglite, type PgliteDatabase } from "drizzle-orm/pglite";
+import postgres from "postgres";
+import * as schema from "./schema";
+
+export * from "./schema";
+
+export type HisabDb = PostgresJsDatabase<typeof schema> | PgliteDatabase<typeof schema>;
+
+const DDL = `
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  google_sub TEXT UNIQUE,
+  apple_sub TEXT UNIQUE,
+  avatar TEXT,
+  lang TEXT NOT NULL DEFAULT 'en',
+  currency TEXT NOT NULL DEFAULT 'INR',
+  upi_id TEXT,
+  push_token TEXT,
+  notify_group BOOLEAN NOT NULL DEFAULT true,
+  notify_expense BOOLEAN NOT NULL DEFAULT true,
+  notify_payment BOOLEAN NOT NULL DEFAULT true,
+  created_at BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  expires_at BIGINT NOT NULL,
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions(user_id);
+CREATE TABLE IF NOT EXISTS email_otps (
+  email TEXT PRIMARY KEY,
+  code_hash TEXT NOT NULL,
+  expires_at BIGINT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  sent_at BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS trips (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL DEFAULT 'trip',
+  destination TEXT,
+  currency TEXT NOT NULL DEFAULT 'INR',
+  budget_minor BIGINT,
+  simplify BOOLEAN NOT NULL DEFAULT true,
+  invite_token TEXT NOT NULL UNIQUE,
+  start_date TEXT,
+  end_date TEXT,
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at BIGINT NOT NULL,
+  deleted_at BIGINT
+);
+CREATE TABLE IF NOT EXISTS trip_members (
+  id TEXT PRIMARY KEY,
+  trip_id TEXT NOT NULL REFERENCES trips(id),
+  user_id TEXT REFERENCES users(id),
+  name TEXT NOT NULL,
+  email TEXT,
+  created_at BIGINT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS trip_members_user_uq ON trip_members(trip_id, user_id) WHERE user_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS trip_members_trip_idx ON trip_members(trip_id);
+CREATE INDEX IF NOT EXISTS trip_members_email_idx ON trip_members(email) WHERE user_id IS NULL;
+CREATE TABLE IF NOT EXISTS itinerary_items (
+  id TEXT PRIMARY KEY,
+  trip_id TEXT NOT NULL REFERENCES trips(id),
+  day_number INTEGER NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  type TEXT NOT NULL DEFAULT 'explore',
+  title TEXT NOT NULL,
+  place_id TEXT,
+  address TEXT,
+  lat DOUBLE PRECISION,
+  lng DOUBLE PRECISION,
+  phone TEXT,
+  price_estimate TEXT,
+  rating REAL,
+  notes TEXT,
+  start_time TEXT,
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS itinerary_trip_idx ON itinerary_items(trip_id, day_number, sort_order);
+CREATE TABLE IF NOT EXISTS expenses (
+  id TEXT PRIMARY KEY,
+  trip_id TEXT NOT NULL REFERENCES trips(id),
+  description TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'general',
+  currency TEXT NOT NULL,
+  amount BIGINT NOT NULL,
+  date TEXT NOT NULL,
+  split_mode TEXT NOT NULL DEFAULT 'equal',
+  split_inputs JSONB,
+  receipt_key TEXT,
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
+  deleted_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS expenses_trip_idx ON expenses(trip_id);
+CREATE TABLE IF NOT EXISTS expense_shares (
+  expense_id TEXT NOT NULL REFERENCES expenses(id),
+  member_id TEXT NOT NULL REFERENCES trip_members(id),
+  paid BIGINT NOT NULL DEFAULT 0,
+  owed BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (expense_id, member_id)
+);
+CREATE INDEX IF NOT EXISTS expense_shares_member_idx ON expense_shares(member_id);
+CREATE TABLE IF NOT EXISTS settlements (
+  id TEXT PRIMARY KEY,
+  trip_id TEXT NOT NULL REFERENCES trips(id),
+  currency TEXT NOT NULL,
+  from_member TEXT NOT NULL REFERENCES trip_members(id),
+  to_member TEXT NOT NULL REFERENCES trip_members(id),
+  amount BIGINT NOT NULL,
+  date TEXT NOT NULL,
+  method TEXT NOT NULL DEFAULT 'upi',
+  note TEXT,
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at BIGINT NOT NULL,
+  deleted_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS settlements_trip_idx ON settlements(trip_id);
+CREATE TABLE IF NOT EXISTS activity (
+  id TEXT PRIMARY KEY,
+  trip_id TEXT NOT NULL REFERENCES trips(id),
+  actor_id TEXT NOT NULL REFERENCES users(id),
+  type TEXT NOT NULL,
+  data JSONB NOT NULL,
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS activity_trip_idx ON activity(trip_id, created_at);
+CREATE TABLE IF NOT EXISTS email_outbox (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  activity_id TEXT NOT NULL REFERENCES activity(id),
+  created_at BIGINT NOT NULL,
+  sent_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS email_outbox_pending_idx ON email_outbox(user_id) WHERE sent_at IS NULL;
+CREATE TABLE IF NOT EXISTS email_daily (
+  day TEXT PRIMARY KEY,
+  count INTEGER NOT NULL DEFAULT 0
+);
+`;
+
+let cachedDb: HisabDb | null = null;
+
+export async function getDb(databaseUrl = process.env.DATABASE_URL): Promise<HisabDb> {
+  if (cachedDb) return cachedDb;
+  if (databaseUrl && databaseUrl.startsWith("postgres")) {
+    const client = postgres(databaseUrl, { max: 10 });
+    await client.unsafe(DDL);
+    cachedDb = drizzlePg(client, { schema });
+    return cachedDb;
+  }
+  const dataDir = process.env.PGLITE_DIR ?? "memory://";
+  const pglite = new PGlite(dataDir);
+  await pglite.exec(DDL);
+  cachedDb = drizzlePglite(pglite, { schema });
+  return cachedDb;
+}
+
+export function resetDbCache() {
+  cachedDb = null;
+}

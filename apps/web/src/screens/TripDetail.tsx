@@ -1,0 +1,743 @@
+import {
+  ApiError,
+  netShare,
+  tripLedger,
+  useAddItinerary,
+  useAddMember,
+  useAiChat,
+  useDeleteItinerary,
+  useDeleteSettlement,
+  useDeleteTrip,
+  useFriends,
+  useRemoveMember,
+  useTrip,
+  useUpdateMember,
+  useUpdateTrip,
+} from "@hisab/api-client";
+import { ITINERARY_TYPES, type AiCard, type Expense, type ItineraryType, type Member, type Settlement, type TripDetail as Trip } from "@hisab/contracts";
+import { formatMoney } from "@hisab/core";
+import {
+  ArrowRightIcon,
+  ArrowsLeftRightIcon,
+  CheckIcon,
+  CopyIcon,
+  MapPinIcon,
+  PaperPlaneRightIcon,
+  PencilSimpleIcon,
+  PhoneIcon,
+  PlusIcon,
+  ShareNetworkIcon,
+  SparkleIcon,
+  TrashIcon,
+  UserPlusIcon,
+  XIcon,
+} from "@phosphor-icons/react";
+import { useState, type FormEvent, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import { Link, useNavigate, useParams } from "react-router";
+import { Avatar, AvatarStack } from "../components/Avatar";
+import { Segmented, Switch, inputClass } from "../components/controls";
+import { ConfirmSheet, EmptyState, ErrorNote, LoadError, Loading, Sheet } from "../components/feedback";
+import { CategoryIcon, GroupIcon } from "../components/icons";
+import { Money, useMoney } from "../components/Money";
+import { PlaceCard } from "../components/PlaceCard";
+import { Card, PrimaryButton, Screen } from "../components/Screen";
+import { cn, firstName, formatDateRange, formatDay, formatMonth } from "../lib/format";
+
+export function useMemberName(trip: Trip) {
+  const { t } = useTranslation();
+  const byId = new Map(trip.members.map((m) => [m.id, m]));
+  return (id: string) => (id === trip.myMemberId ? t("common.you") : firstName(byId.get(id)?.name ?? "?"));
+}
+
+function DateStack({ iso }: { iso: string }) {
+  const { i18n } = useTranslation();
+  const [day, month] = formatDay(iso, i18n.language).split(" ");
+  return (
+    <span className="w-9 shrink-0 text-center text-xs font-semibold uppercase leading-tight text-muted">
+      <span className="num block text-lg font-bold text-ink">{day}</span>
+      <span className="block">{month}</span>
+    </span>
+  );
+}
+
+function ExpenseRow({ e, trip }: { e: Expense; trip: Trip }) {
+  const { t } = useTranslation();
+  const name = useMemberName(trip);
+  const money = useMoney();
+  const payers = e.shares.filter((s) => s.paid > 0);
+  const single = payers[0]?.memberId ?? "";
+  const share = netShare(e, trip.myMemberId);
+  const payerText =
+    payers.length <= 1
+      ? single === trip.myMemberId
+        ? t("trips.youPaid", { amount: money(e.amount, e.currency) })
+        : t("trips.paidBy", { name: name(single), amount: money(e.amount, e.currency) })
+      : t("trips.multiplePaid", { names: payers.map((p) => name(p.memberId)).join(", "), amount: money(e.amount, e.currency) });
+
+  return (
+    <li>
+      <Link to={`/trips/${trip.id}/expenses/${e.id}`} className="flex items-center gap-3 px-4 py-3.5 hover:bg-canvas/60">
+        <DateStack iso={e.date} />
+        <CategoryIcon category={e.category} />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate font-semibold">{e.description}</span>
+          <span className="block truncate text-sm text-muted">{payerText}</span>
+        </span>
+        <span className="text-right">
+          {!share ? (
+            <span className="text-xs text-muted">{t("trips.notInvolved")}</span>
+          ) : (
+            <>
+              <span className={cn("block text-xs", share > 0 ? "text-owed-700" : "text-owe-600")}>
+                {t(share > 0 ? "trips.youLent" : "trips.youBorrowed")}
+              </span>
+              <Money minor={share} currency={e.currency} tone="auto" className="font-bold" />
+            </>
+          )}
+        </span>
+      </Link>
+    </li>
+  );
+}
+
+function PaymentRow({ p, trip }: { p: Settlement; trip: Trip }) {
+  const { t } = useTranslation();
+  const name = useMemberName(trip);
+  const money = useMoney();
+  const remove = useDeleteSettlement(trip.id);
+  const [confirm, setConfirm] = useState(false);
+
+  return (
+    <li className="flex items-center gap-3 py-2 pl-4 pr-2">
+      <DateStack iso={p.date} />
+      <span aria-hidden="true" className="inline-flex size-10 shrink-0 items-center justify-center rounded-xl bg-owed-50 text-owed-700">
+        <ArrowsLeftRightIcon size={20} weight="bold" />
+      </span>
+      <span className="min-w-0 flex-1 text-sm text-muted">
+        {t("trips.paymentRow", { from: name(p.from), to: name(p.to) })}
+        {p.note && <span className="block truncate text-xs">{p.note}</span>}
+      </span>
+      <Money minor={p.amount} currency={p.currency} className="text-sm font-semibold text-muted" />
+      <button type="button" aria-label={t("trips.deletePayment")} onClick={() => setConfirm(true)} className="inline-flex size-10 shrink-0 items-center justify-center rounded-full text-muted hover:bg-owe-50 hover:text-owe-600">
+        <TrashIcon size={18} />
+      </button>
+      <ConfirmSheet
+        open={confirm}
+        onClose={() => setConfirm(false)}
+        title={t("trips.deletePaymentConfirm", { amount: money(p.amount, p.currency) })}
+        onConfirm={() => remove.mutate(p.id)}
+      />
+    </li>
+  );
+}
+
+function PeopleSheet({ trip, open, onClose }: { trip: Trip; open: boolean; onClose: () => void }) {
+  const { t } = useTranslation();
+  const add = useAddMember(trip.id);
+  const remove = useRemoveMember(trip.id);
+  const updateMember = useUpdateMember(trip.id);
+  const friendsQuery = useFriends();
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editEmail, setEditEmail] = useState("");
+
+  const existingNames = new Set(trip.members.map((m) => m.name.toLowerCase().trim()));
+  const suggestions = (friendsQuery.data ?? []).filter((f) => !existingNames.has(f.name.toLowerCase().trim()));
+
+  return (
+    <Sheet open={open} onClose={onClose} label={t("trips.people")}>
+      <div className="mb-4 flex items-center justify-between">
+        <h2 className="text-xl font-extrabold">{t("trips.people")}</h2>
+        <button type="button" onClick={onClose} className="inline-flex size-9 items-center justify-center rounded-full text-muted">
+          <XIcon size={20} weight="bold" />
+        </button>
+      </div>
+
+      <Card className="p-4">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            add.mutate({ name: name.trim(), email: email.trim() || undefined }, { onSuccess: () => { setName(""); setEmail(""); } });
+          }}
+          className="space-y-3"
+        >
+          <p className="font-bold">{t("trips.addPerson")}</p>
+          {suggestions.length > 0 && (
+            <div className="flex gap-1.5 overflow-x-auto pb-1">
+              {suggestions.map((f, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => {
+                    setName(f.name);
+                    setEmail(f.email ?? "");
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line bg-canvas px-2.5 py-1 text-xs font-semibold"
+                >
+                  <Avatar id={f.userId ?? f.name} name={f.name} avatar={f.avatar} size="xs" />
+                  {f.name}
+                </button>
+              ))}
+            </div>
+          )}
+          <input required maxLength={60} placeholder={t("trips.personName")} value={name} onChange={(e) => setName(e.target.value)} className={inputClass} />
+          <input type="email" placeholder={t("trips.personEmail")} value={email} onChange={(e) => setEmail(e.target.value)} className={inputClass} />
+          <ErrorNote error={add.error} />
+          <PrimaryButton type="submit" disabled={!name.trim() || add.isPending}>
+            <UserPlusIcon size={18} weight="bold" />
+            {t("trips.add")}
+          </PrimaryButton>
+        </form>
+      </Card>
+
+      <Card className="mt-4 overflow-hidden">
+        <ul className="divide-y divide-line">
+          {trip.members.map((m: Member) => (
+            <li key={m.id} className="p-4">
+              {editingId === m.id ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    updateMember.mutate({ memberId: m.id, name: editName.trim(), email: editEmail.trim() || null }, { onSuccess: () => setEditingId(null) });
+                  }}
+                  className="space-y-2"
+                >
+                  <input required value={editName} onChange={(e) => setEditName(e.target.value)} className={inputClass} />
+                  <input type="email" value={editEmail} onChange={(e) => setEditEmail(e.target.value)} className={inputClass} />
+                  <div className="flex justify-end gap-2">
+                    <button type="button" onClick={() => setEditingId(null)} className="px-3 py-1 text-xs font-semibold text-muted">
+                      {t("common.cancel")}
+                    </button>
+                    <button type="submit" className="rounded-xl bg-brand-800 px-3 py-1.5 text-xs font-bold text-white">
+                      {t("common.save")}
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div className="flex items-center gap-3">
+                  <Avatar id={m.id} name={m.name} avatar={m.avatar} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-semibold">
+                      {m.name}
+                      {m.id === trip.myMemberId && <span className="font-normal text-muted"> · {t("common.you")}</span>}
+                    </span>
+                    {m.userId === null && <span className="block truncate text-xs text-muted">{m.email ?? t("trips.notJoined")}</span>}
+                  </span>
+                  {m.userId === null && (
+                    <div className="flex gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingId(m.id);
+                          setEditName(m.name);
+                          setEditEmail(m.email ?? "");
+                        }}
+                        className="inline-flex size-9 items-center justify-center rounded-full text-muted hover:bg-brand-50"
+                      >
+                        <PencilSimpleIcon size={16} />
+                      </button>
+                      <button type="button" onClick={() => remove.mutate(m.id)} className="inline-flex size-9 items-center justify-center rounded-full text-muted hover:bg-owe-50 hover:text-owe-600">
+                        <TrashIcon size={16} />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      </Card>
+      <div className="mt-2">
+        <ErrorNote error={remove.error ?? updateMember.error} />
+      </div>
+    </Sheet>
+  );
+}
+
+function TripView({ trip }: { trip: Trip }) {
+  const { t, i18n } = useTranslation();
+  const navigate = useNavigate();
+  const name = useMemberName(trip);
+  const update = useUpdateTrip(trip.id);
+  const deleteTrip = useDeleteTrip(trip.id);
+  const addItinerary = useAddItinerary(trip.id);
+  const delItinerary = useDeleteItinerary(trip.id);
+  const aiChat = useAiChat(trip.id);
+
+  const [tab, setTab] = useState<"plan" | "ai" | "expenses" | "balances">("expenses");
+  const [peopleOpen, setPeopleOpen] = useState(false);
+  const [confirmDeleteTrip, setConfirmDeleteTrip] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [addStopOpen, setAddStopOpen] = useState(false);
+  const [stopTitle, setStopTitle] = useState("");
+  const [stopDay, setStopDay] = useState(1);
+  const [stopType, setStopType] = useState<ItineraryType>("explore");
+  const [stopTime, setStopTime] = useState("");
+
+  // AI Chat state
+  const [chatInput, setChatInput] = useState("");
+  const [messages, setMessages] = useState<{ role: "user" | "ai"; text: string; cards?: AiCard[] }[]>([
+    { role: "ai", text: t("ai.welcome") },
+  ]);
+
+  const inviteLink = `${location.origin}/join/${trip.inviteToken}`;
+  const handleCopy = () => {
+    void navigator.clipboard.writeText(inviteLink).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    });
+  };
+
+  const simplify = update.isPending ? (update.variables?.simplify ?? trip.simplify) : trip.simplify;
+  const ledger = tripLedger(trip, simplify);
+  const memberById = new Map(trip.members.map((m) => [m.id, m]));
+  const totalSpent = trip.expenses.filter((e) => e.currency === trip.currency).reduce((s, e) => s + e.amount, 0);
+  const budgetPct = trip.budgetMinor ? Math.min(100, Math.round((totalSpent / trip.budgetMinor) * 100)) : null;
+
+  const entries = [
+    ...trip.expenses.map((item) => ({ kind: "expense" as const, item })),
+    ...trip.settlements.map((item) => ({ kind: "payment" as const, item })),
+  ].sort((a, b) => b.item.date.localeCompare(a.item.date));
+
+  const months = new Map<string, typeof entries>();
+  for (const entry of entries) {
+    const key = entry.item.date.slice(0, 7);
+    months.set(key, [...(months.get(key) ?? []), entry]);
+  }
+
+  const currencies = Object.keys(ledger.transfers).sort((a, b) => (a === trip.currency ? -1 : b === trip.currency ? 1 : a.localeCompare(b)));
+  const totalTransfers = currencies.reduce((n, c) => n + ledger.transfers[c]!.length, 0);
+  const totalRaw = currencies.reduce((n, c) => n + ledger.rawCount[c]!, 0);
+  const mine = Object.entries(ledger.mine);
+  const myOwe = currencies.flatMap((c) => ledger.transfers[c] ?? []).find((tr) => tr.from === trip.myMemberId);
+  const settleUrl = myOwe
+    ? `/trips/${trip.id}/settle?from=${myOwe.from}&to=${myOwe.to}&amount=${myOwe.amount}&currency=${trip.currency}`
+    : `/trips/${trip.id}/settle`;
+
+  const sendAi = (e: FormEvent) => {
+    e.preventDefault();
+    const q = chatInput.trim();
+    if (!q || aiChat.isPending) return;
+    setChatInput("");
+    setMessages((m) => [...m, { role: "user", text: q }]);
+    aiChat.mutate(q, {
+      onSuccess: (res) => setMessages((m) => [...m, { role: "ai", text: res.reply, cards: res.cards }]),
+    });
+  };
+
+  // Group itinerary by day
+  const days = new Map<number, typeof trip.itinerary>();
+  for (const item of trip.itinerary) {
+    days.set(item.dayNumber, [...(days.get(item.dayNumber) ?? []), item]);
+  }
+
+  return (
+    <Screen back="/trips" tabs addExpenseFor={trip.id}>
+      <div className="flex items-start gap-4 px-1">
+        <GroupIcon type={trip.type} size="lg" />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-2">
+            <h1 className="truncate text-2xl font-extrabold tracking-tight">{trip.name}</h1>
+            <button type="button" onClick={() => setConfirmDeleteTrip(true)} className="inline-flex size-9 items-center justify-center rounded-full text-muted hover:bg-owe-50 hover:text-owe-600">
+              <TrashIcon size={18} />
+            </button>
+          </div>
+          <p className="text-sm text-muted">
+            {t(`trips.types.${trip.type}`)} · {t("common.members", { count: trip.members.length })} · {trip.currency}
+            {trip.destination && ` · ${trip.destination}`}
+          </p>
+          {formatDateRange(trip.startDate, trip.endDate, i18n.language) && (
+            <p className="mt-0.5 text-xs font-semibold text-brand-800">{formatDateRange(trip.startDate, trip.endDate, i18n.language)}</p>
+          )}
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            <AvatarStack people={trip.members} />
+            <button type="button" onClick={() => setPeopleOpen(true)} className="inline-flex items-center gap-1 rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-bold text-brand-800">
+              <UserPlusIcon size={14} weight="bold" />
+              {t("trips.invite")}
+            </button>
+            <button
+              type="button"
+              onClick={() => ("share" in navigator ? void navigator.share({ text: t("trips.shareText", { group: trip.name }), url: inviteLink }).catch(() => undefined) : handleCopy())}
+              className="inline-flex items-center gap-1 rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-bold text-brand-800"
+            >
+              <ShareNetworkIcon size={14} weight="bold" />
+              {t("trips.share")}
+            </button>
+            <button type="button" onClick={handleCopy} className="inline-flex items-center gap-1 rounded-full border border-line bg-surface px-2.5 py-1.5 text-xs font-bold text-muted">
+              {copied ? <CheckIcon size={14} weight="bold" className="text-owed-700" /> : <CopyIcon size={14} weight="bold" />}
+              {copied ? t("trips.copied") : t("trips.copyLink")}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Summary & Budget Card */}
+      <Card className="mt-5 space-y-3 p-4">
+        <div className="grid grid-cols-2 gap-4">
+          <div className="border-r border-line pr-2">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-muted">{t("trips.totalSpending")}</p>
+            <p className="num mt-1 text-xl font-extrabold">{formatMoney(totalSpent, trip.currency, i18n.language)}</p>
+          </div>
+          <div className="pl-1">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-muted">{t("trips.yourBalance")}</p>
+            {mine.length === 0 ? (
+              <p className="mt-1 text-sm font-bold text-muted">{trip.settlements.length > 0 ? t("balance.settled") : t("balance.noExpenses")}</p>
+            ) : (
+              mine.map(([cur, v]) => (
+                <div key={cur}>
+                  <span className={cn("text-xs font-bold", v > 0 ? "text-owed-700" : "text-owe-600")}>
+                    {t(v > 0 ? "balance.getBack" : "balance.owe")}
+                  </span>
+                  <Money minor={Math.abs(v)} currency={cur} tone={v > 0 ? "owed" : "owe"} className="block text-xl font-extrabold" />
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        {trip.budgetMinor && budgetPct !== null && (
+          <div className="space-y-1 pt-1">
+            <div className="flex justify-between text-xs font-semibold text-muted">
+              <span>{t("trips.budgetUsed", { spent: formatMoney(totalSpent, trip.currency, i18n.language), total: formatMoney(trip.budgetMinor, trip.currency, i18n.language) })}</span>
+              <span className="num">{budgetPct}%</span>
+            </div>
+            <div className="h-2 overflow-hidden rounded-full bg-line">
+              <div className={cn("h-full rounded-full transition-all", budgetPct >= 95 ? "bg-owe-600" : "bg-brand-800")} style={{ width: `${budgetPct}%` }} />
+            </div>
+          </div>
+        )}
+
+        <div className="flex items-center justify-between border-t border-line pt-3">
+          <span className="truncate text-xs text-muted">{myOwe ? t("trips.youOweTo", { name: name(myOwe.to) }) : t("trips.settleHelp")}</span>
+          <Link to={settleUrl} className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-brand-800 px-4 py-2 text-xs font-bold text-white">
+            <ArrowsLeftRightIcon size={16} weight="bold" />
+            {t("trips.settleUp")}
+          </Link>
+        </div>
+      </Card>
+
+      {/* 4-Tab Navigation */}
+      <div className="mt-5">
+        <Segmented
+          label={trip.name}
+          value={tab}
+          onChange={setTab}
+          options={[
+            { value: "plan", label: t("trips.tabs.plan") },
+            { value: "ai", label: t("trips.tabs.ai") },
+            { value: "expenses", label: t("trips.tabs.expenses") },
+            { value: "balances", label: t("trips.tabs.balances") },
+          ]}
+        />
+      </div>
+
+      {/* TAB 1: PLAN */}
+      {tab === "plan" && (
+        <div className="mt-4 space-y-4">
+          <div className="flex justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setAddStopOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-4 py-2 text-xs font-bold text-brand-800"
+            >
+              <PlusIcon size={14} weight="bold" />
+              {t("plan.addStop")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTab("ai");
+                setChatInput(`Plan a full day in ${trip.destination || trip.name}`);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full bg-brand-50 px-4 py-2 text-xs font-bold text-brand-800"
+            >
+              <SparkleIcon size={14} weight="bold" className="text-saffron-400" />
+              {t("plan.optimizeDay")}
+            </button>
+          </div>
+
+          {trip.itinerary.length === 0 ? (
+            <EmptyState title={t("plan.emptyTitle")} text={t("plan.emptyText")} />
+          ) : (
+            [...days.entries()].map(([day, items]) => (
+              <section key={day} className="space-y-2">
+                <h2 className="px-1 text-sm font-bold text-muted">{t("plan.day", { n: day })}</h2>
+                <Card className="divide-y divide-line overflow-hidden">
+                  {items.map((it) => (
+                    <div key={it.id} className="flex items-start gap-3 p-4">
+                      <span className="rounded-lg bg-brand-50 px-2 py-1 text-[11px] font-bold uppercase text-brand-800">
+                        {it.startTime || t(`plan.types.${it.type}`)}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="font-bold">{it.title}</p>
+                        {it.address && <p className="truncate text-xs text-muted">{it.address}</p>}
+                        <div className="mt-2 flex gap-2">
+                          {it.phone && (
+                            <a href={`tel:${it.phone}`} className="inline-flex items-center gap-1 text-xs font-bold text-owed-700">
+                              <PhoneIcon size={12} weight="bold" />
+                              {t("plan.call")}
+                            </a>
+                          )}
+                          {(it.lat || it.address) && (
+                            <a
+                              href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(it.address || it.title)}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-xs font-bold text-brand-800"
+                            >
+                              <MapPinIcon size={12} weight="bold" />
+                              {t("plan.maps")}
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                      <button type="button" onClick={() => delItinerary.mutate(it.id)} className="text-muted hover:text-owe-600">
+                        <TrashIcon size={16} />
+                      </button>
+                    </div>
+                  ))}
+                </Card>
+              </section>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* TAB 2: AI CHAT */}
+      {tab === "ai" && (
+        <div className="mt-4 space-y-3">
+          <div className="space-y-3">
+            {messages.map((msg, idx) => (
+              <div key={idx} className={cn("space-y-2", msg.role === "user" ? "text-right" : "")}>
+                <div
+                  className={cn(
+                    "inline-block max-w-[90%] rounded-2xl px-4 py-2.5 text-left text-sm",
+                    msg.role === "user" ? "bg-brand-800 text-white" : "border border-line bg-surface text-ink",
+                  )}
+                >
+                  {msg.text}
+                </div>
+                {msg.cards?.map((card, cIdx) => {
+                  if (card.kind === "places") {
+                    return (
+                      <div key={cIdx} className="space-y-2.5 text-left">
+                        {card.items.map((pl) => (
+                          <PlaceCard
+                            key={pl.placeId}
+                            place={pl}
+                            onAddToPlan={(p) =>
+                              addItinerary.mutate({
+                                dayNumber: 1,
+                                type: p.category,
+                                title: p.name,
+                                placeId: p.placeId,
+                                address: p.address,
+                                lat: p.lat,
+                                lng: p.lng,
+                                phone: p.phone,
+                                priceEstimate: p.priceLabel,
+                                rating: p.rating,
+                              })
+                            }
+                            onLogExpense={(p) => navigate(`/trips/${trip.id}/expenses/new?desc=${encodeURIComponent(p.name)}`)}
+                          />
+                        ))}
+                      </div>
+                    );
+                  }
+                  if (card.kind === "itinerary") {
+                    return (
+                      <Card key={cIdx} className="space-y-3 p-4 text-left">
+                        {card.days.map((d) => (
+                          <div key={d.dayNumber} className="space-y-1.5">
+                            <p className="text-xs font-bold uppercase text-muted">{t("plan.day", { n: d.dayNumber })}</p>
+                            {d.items.map((it, i) => (
+                              <p key={i} className="text-sm font-semibold">
+                                • {it.startTime ? `${it.startTime} — ` : ""}
+                                {it.title}
+                              </p>
+                            ))}
+                          </div>
+                        ))}
+                        <PrimaryButton
+                          onClick={async () => {
+                            for (const d of card.days) {
+                              for (const it of d.items) {
+                                await addItinerary.mutateAsync({ ...it, dayNumber: d.dayNumber });
+                              }
+                            }
+                            setTab("plan");
+                          }}
+                        >
+                          {t("ai.applyPlan")}
+                        </PrimaryButton>
+                      </Card>
+                    );
+                  }
+                  if (card.kind === "expense") {
+                    return (
+                      <Card key={cIdx} className="space-y-3 p-4 text-left">
+                        <p className="font-bold">{card.draft.description}</p>
+                        <p className="num text-xl font-extrabold text-brand-800">{formatMoney(card.draft.amount, card.draft.currency, i18n.language)}</p>
+                        <PrimaryButton
+                          onClick={() =>
+                            navigate(
+                              `/trips/${trip.id}/expenses/new?desc=${encodeURIComponent(card.draft.description)}&amt=${card.draft.amount}&cat=${card.draft.category}`,
+                            )
+                          }
+                        >
+                          {t("ai.confirmExpense")}
+                        </PrimaryButton>
+                      </Card>
+                    );
+                  }
+                  return null;
+                })}
+              </div>
+            ))}
+            {aiChat.isPending && <Loading className="py-4" />}
+          </div>
+
+          <form onSubmit={sendAi} className="flex gap-2 pt-2">
+            <input value={chatInput} onChange={(e) => setChatInput(e.target.value)} placeholder={t("ai.placeholder")} className={inputClass} />
+            <button type="submit" disabled={aiChat.isPending || !chatInput.trim()} className="inline-flex size-12 shrink-0 items-center justify-center rounded-xl bg-brand-800 text-white">
+              <PaperPlaneRightIcon size={20} weight="bold" />
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* TAB 3: EXPENSES */}
+      {tab === "expenses" &&
+        (entries.length === 0 ? (
+          <EmptyState title={t("trips.noExpenses")} text={t("trips.noExpensesText")} />
+        ) : (
+          [...months].map(([month, items]) => (
+            <section key={month} className="mt-5">
+              <h2 className="mb-2 px-1 text-sm font-bold text-muted">{formatMonth(`${month}-01`, i18n.language)}</h2>
+              <Card className="overflow-hidden">
+                <ul className="divide-y divide-line">
+                  {items.map((entry) =>
+                    entry.kind === "expense" ? <ExpenseRow key={entry.item.id} e={entry.item} trip={trip} /> : <PaymentRow key={entry.item.id} p={entry.item} trip={trip} />,
+                  )}
+                </ul>
+              </Card>
+            </section>
+          ))
+        ))}
+
+      {/* TAB 4: BALANCES */}
+      {tab === "balances" && (
+        <div className="mt-5 space-y-4">
+          <Card className="p-4">
+            <div className="flex items-start gap-3">
+              <div className="flex-1">
+                <p className="font-bold">{t("trips.simplify")}</p>
+                <p className="mt-0.5 text-sm text-muted">{t("trips.simplifyHelp")}</p>
+              </div>
+              <Switch checked={simplify} onChange={(v) => update.mutate({ simplify: v })} label={t("trips.simplify")} />
+            </div>
+            {simplify && totalRaw > totalTransfers && (
+              <p className="mt-3 flex items-center gap-1.5 text-xs font-semibold text-owed-700">
+                <SparkleIcon size={14} weight="fill" />
+                {t("trips.simplifiedCount", { count: totalTransfers, raw: totalRaw })}
+              </p>
+            )}
+          </Card>
+
+          {totalTransfers === 0 ? (
+            <p className="py-8 text-center text-sm font-semibold text-muted">{t("balance.allSettled")}</p>
+          ) : (
+            currencies.map((cur) => (
+              <Card key={cur} className="divide-y divide-line overflow-hidden">
+                {ledger.transfers[cur]!.map((tr) => {
+                  const fromMem = memberById.get(tr.from);
+                  const toMem = memberById.get(tr.to);
+                  return (
+                    <div key={`${tr.from}-${tr.to}`} className="flex items-center gap-3 p-4">
+                      <Avatar id={tr.from} name={fromMem?.name ?? "?"} avatar={fromMem?.avatar} size="sm" />
+                      <div className="min-w-0 flex-1">
+                        <p className="flex items-center gap-1.5 text-sm font-semibold">
+                          <span>{name(tr.from)}</span>
+                          <ArrowRightIcon size={14} className="text-muted" />
+                          <span>{name(tr.to)}</span>
+                        </p>
+                        <Money minor={tr.amount} currency={cur} className="text-base font-extrabold text-brand-800" />
+                      </div>
+                      <Link
+                        to={`/trips/${trip.id}/settle?from=${tr.from}&to=${tr.to}&amount=${tr.amount}&currency=${cur}`}
+                        className="rounded-full bg-brand-50 px-3.5 py-1.5 text-xs font-bold text-brand-800 hover:bg-brand-100"
+                      >
+                        {t("trips.settleUp")}
+                      </Link>
+                    </div>
+                  );
+                })}
+              </Card>
+            ))
+          )}
+        </div>
+      )}
+
+      <PeopleSheet trip={trip} open={peopleOpen} onClose={() => setPeopleOpen(false)} />
+
+      <Sheet open={addStopOpen} onClose={() => setAddStopOpen(false)} label={t("plan.addStop")}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            addItinerary.mutate(
+              { dayNumber: stopDay, type: stopType, title: stopTitle.trim(), startTime: stopTime || null },
+              { onSuccess: () => { setStopTitle(""); setAddStopOpen(false); } },
+            );
+          }}
+          className="space-y-4"
+        >
+          <h2 className="text-lg font-extrabold">{t("plan.addStop")}</h2>
+          <input required placeholder={t("plan.titleLabel")} value={stopTitle} onChange={(e) => setStopTitle(e.target.value)} className={inputClass} />
+          <div className="grid grid-cols-2 gap-3">
+            <select value={stopType} onChange={(e) => setStopType(e.target.value as ItineraryType)} className={inputClass}>
+              {ITINERARY_TYPES.map((tp) => (
+                <option key={tp} value={tp}>
+                  {t(`plan.types.${tp}`)}
+                </option>
+              ))}
+            </select>
+            <input type="number" min={1} max={30} value={stopDay} onChange={(e) => setStopDay(Number(e.target.value) || 1)} className={inputClass} />
+          </div>
+          <input placeholder={t("plan.timeLabel")} value={stopTime} onChange={(e) => setStopTime(e.target.value)} className={inputClass} />
+          <PrimaryButton type="submit" disabled={!stopTitle.trim() || addItinerary.isPending}>
+            {t("common.save")}
+          </PrimaryButton>
+        </form>
+      </Sheet>
+
+      <ConfirmSheet
+        open={confirmDeleteTrip}
+        onClose={() => setConfirmDeleteTrip(false)}
+        title={t("trips.deleteGroupConfirm", { group: trip.name })}
+        onConfirm={() => deleteTrip.mutate(undefined, { onSuccess: () => navigate("/trips", { replace: true }) })}
+      />
+    </Screen>
+  );
+}
+
+export function TripLoader({ back, children }: { back: string; children: (trip: Trip) => ReactNode }) {
+  const { id } = useParams();
+  const trip = useTrip(id);
+  const { t } = useTranslation();
+  if (trip.isPending) return <Screen back={back}><Loading /></Screen>;
+  if (trip.isError) {
+    if (trip.error instanceof ApiError && trip.error.status === 404) {
+      return <Screen back={back}><p className="px-6 py-16 text-center text-muted">{t("errors.trip_not_found")}</p></Screen>;
+    }
+    return <Screen back={back}><LoadError error={trip.error} onRetry={() => void trip.refetch()} /></Screen>;
+  }
+  return <>{children(trip.data)}</>;
+}
+
+export function TripDetail() {
+  return <TripLoader back="/trips">{(trip) => <TripView trip={trip} />}</TripLoader>;
+}

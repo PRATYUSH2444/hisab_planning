@@ -1,0 +1,147 @@
+import { useActivity, useRevertActivity, useTrips, useUser } from "@hisab/api-client";
+import type { ActivityItem } from "@hisab/contracts";
+import { ArrowUUpLeftIcon, ArrowsLeftRightIcon, ReceiptIcon, TrashIcon, UsersThreeIcon, type Icon } from "@phosphor-icons/react";
+import { useTranslation } from "react-i18next";
+import { Link } from "react-router";
+import { LoadError, Loading } from "../components/feedback";
+import { useMoney } from "../components/Money";
+import { Card, Screen } from "../components/Screen";
+import { cn, firstName, formatTimestamp } from "../lib/format";
+
+function useDescribe() {
+  const { t } = useTranslation();
+  const money = useMoney();
+  const me = useUser();
+
+  return (item: ActivityItem): { text: string; detail: { text: string; good: boolean } | null } => {
+    const d = item.data;
+    const group = item.tripName;
+    const mine = item.actorId === me.id;
+    const actor = firstName(item.actorName);
+    const who = mine ? t("activity.actorYou") : t("activity.actorOther", { name: actor });
+    const amount = d.amount !== undefined && d.currency ? money(d.amount, d.currency) : "";
+    const what = d.description ?? "";
+
+    let text: string;
+    switch (item.type) {
+      case "group_created":
+        text = t("activity.group_created", { who, group });
+        break;
+      case "group_deleted":
+        text = t("activity.group_deleted", { who, group });
+        break;
+      case "member_added":
+        text = t("activity.member_added", { who, group, name: d.userId === me.id ? t("common.you") : (d.name ?? "") });
+        break;
+      case "member_joined":
+        text = t("activity.member_joined", { group, name: mine ? t("common.you") : actor });
+        break;
+      case "payment_added": {
+        const from = firstName(d.fromName ?? "");
+        const to = firstName(d.toName ?? "");
+        if (d.fromUserId === me.id) text = t("activity.youPaid", { to, amount, group });
+        else if (d.toUserId === me.id) text = t("activity.paidYou", { from, amount, group });
+        else text = t("activity.paid", { from, to, amount, group });
+        break;
+      }
+      case "payment_deleted":
+        text = t("activity.payment_deleted", { who, amount, group });
+        break;
+      default:
+        text = t(`activity.${item.type}`, { who, what, group });
+    }
+
+    const net = d.nets?.[me.id];
+    const detail =
+      net && d.currency && item.type !== "expense_deleted"
+        ? { text: `${t(net > 0 ? "trips.youLent" : "trips.youBorrowed")} ${money(Math.abs(net), d.currency)}`, good: net > 0 }
+        : null;
+    return { text, detail };
+  };
+}
+
+function iconFor(type: ActivityItem["type"]): { Glyph: Icon; tone: string } {
+  if (type.startsWith("payment")) return { Glyph: ArrowsLeftRightIcon, tone: "bg-owed-50 text-owed-700" };
+  if (type.startsWith("expense")) return { Glyph: ReceiptIcon, tone: "border border-line bg-canvas text-brand-700" };
+  if (type === "group_deleted") return { Glyph: TrashIcon, tone: "bg-owe-50 text-owe-600" };
+  return { Glyph: UsersThreeIcon, tone: "bg-brand-50 text-brand-700" };
+}
+
+export function Activity() {
+  const { t, i18n } = useTranslation();
+  const activity = useActivity();
+  const trips = useTrips();
+  const describe = useDescribe();
+  const revert = useRevertActivity();
+
+  return (
+    <Screen back="/" tabs addExpenseFor={(trips.data?.length ?? 0) > 0 ? true : undefined}>
+      <h1 className="mb-4 px-1 text-2xl font-extrabold tracking-tight">{t("activity.title")}</h1>
+      {activity.isPending ? (
+        <Loading />
+      ) : activity.isError ? (
+        <LoadError error={activity.error} onRetry={() => void activity.refetch()} />
+      ) : activity.data.length === 0 ? (
+        <p className="px-6 py-16 text-center text-muted">{t("activity.empty")}</p>
+      ) : (
+        <Card className="overflow-hidden">
+          <ul className="divide-y divide-line">
+            {activity.data.map((item) => {
+              const { text, detail } = describe(item);
+              const { Glyph, tone } = iconFor(item.type);
+              const isDeleted = item.type === "group_deleted" || item.tripDeleted;
+              const isDeletedType = item.type === "group_deleted" || item.type === "expense_deleted" || item.type === "payment_deleted";
+
+              const content = (
+                <>
+                  <span aria-hidden="true" className={cn("inline-flex size-10 shrink-0 items-center justify-center rounded-xl", tone)}>
+                    <Glyph size={20} weight={item.type.startsWith("payment") ? "bold" : "duotone"} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[15px] leading-snug">{text}</span>
+                    {detail && (
+                      <span className={cn("num mt-0.5 block text-sm font-semibold", detail.good ? "text-owed-700" : "text-owe-600")}>
+                        {detail.text}
+                      </span>
+                    )}
+                  </span>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span className="num text-xs text-muted">{formatTimestamp(item.createdAt, i18n.language)}</span>
+                    {item.canRevert && (
+                      <button
+                        type="button"
+                        disabled={revert.isPending}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          revert.mutate(item.id);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full border border-line bg-surface px-2.5 py-1 text-xs font-bold text-brand-800 hover:bg-brand-50"
+                      >
+                        <ArrowUUpLeftIcon size={14} weight="bold" />
+                        {revert.isPending && revert.variables === item.id ? t("activity.reverting") : t("activity.revert")}
+                      </button>
+                    )}
+                    {isDeletedType && !item.canRevert && <span className="text-xs font-semibold text-muted">✓ {t("activity.reverted")}</span>}
+                  </div>
+                </>
+              );
+
+              return (
+                <li key={item.id}>
+                  {isDeleted ? (
+                    <div className="flex items-start gap-3 bg-canvas/40 px-4 py-3.5">{content}</div>
+                  ) : (
+                    <Link to={`/trips/${item.tripId}`} className="flex items-start gap-3 px-4 py-3.5 hover:bg-canvas/60">
+                      {content}
+                    </Link>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </Card>
+      )}
+    </Screen>
+  );
+}

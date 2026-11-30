@@ -1,0 +1,92 @@
+@import "tailwindcss";
+@import "@fontsource-variable/plus-jakarta-sans";
+@import "@fontsource-variable/noto-sans-devanagari";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans Variable", "Noto Sans Devanagari Variable", ui-sans-serif, system-ui, sans-serif;
+
+  --color-canvas: #f6f5f1;
+  --color-surface: #ffffff;
+  --color-line: #e7e5df;
+  --color-ink: #16152b;
+  --color-muted: #6b6a7a;
+
+  --color-brand-50: #eff0fe;
+  --color-brand-100: #e1e2fc;
+  --color-brand-200: #c9c8f0;
+  --color-brand-300: #a3a2e6;
+  --color-brand-400: #7877d6;
+  --color-brand-500: #5554c6;
+  --color-brand-600: #3e3db3;
+  --color-brand-700: #343295;
+  --color-brand-800: #2b2a7a;
+  --color-brand-900: #1f1e57;
+  --color-brand-950: #141339;
+
+  --color-saffron-100: #fdedd2;
+  --color-saffron-400: #f4a93b;
+  --color-saffron-700: #9a5a0c;
+
+  --color-owed-50: #e8f6f3;
+  --color-owed-300: #7fe0d0;
+  --color-owed-700: #0e7c70;
+
+  --color-owe-50: #fdefec;
+  --color-owe-300: #ffae9f;
+  --color-owe-600: #c2412f;
+
+  --radius-card: 1.25rem;
+  --shadow-card: 0 1px 2px rgb(22 21 43 / 0.04), 0 1px 1px rgb(22 21 43 / 0.03);
+  --shadow-float: 0 10px 30px -8px rgb(43 42 122 / 0.45);
+}
+
+@layer base {
+  html {
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    @apply bg-canvas font-sans text-ink antialiased transition-colors duration-150;
+  }
+  html.dark {
+    color-scheme: dark;
+    --color-canvas: #0f0e17;
+    --color-surface: #181724;
+    --color-line: #28263a;
+    --color-ink: #f4f3fb;
+    --color-muted: #9d99b2;
+    --color-brand-50: #222045;
+    --color-brand-100: #2d2a5a;
+    --color-brand-200: #3d3978;
+    --color-brand-300: #544ea8;
+    --color-brand-400: #706ad4;
+    --color-brand-500: #8680e0;
+    --color-brand-600: #6b66dd;
+    --color-brand-700: #7b76e5;
+    --color-brand-800: #5e57e3;
+    --color-brand-900: #837ef2;
+    --color-brand-950: #c5c2fc;
+    --color-saffron-100: #35250f;
+    --color-saffron-400: #fbbf24;
+    --color-saffron-700: #f59e0b;
+    --color-owed-50: #0c2821;
+    --color-owed-300: #2dd4bf;
+    --color-owed-700: #2dd4bf;
+    --color-owe-50: #301616;
+    --color-owe-300: #f87171;
+    --color-owe-600: #f87171;
+    --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.4), 0 1px 2px rgba(0, 0, 0, 0.3);
+    --shadow-float: 0 10px 30px -8px rgba(0, 0, 0, 0.7);
+  }
+  :lang(hi) body {
+    line-height: 1.6;
+  }
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-brand-600;
+  }
+}
+
+@utility num {
+  font-variant-numeric: tabular-nums;
+}

@@ -1,0 +1,301 @@
+import { LANGS, type AppConfig, type Lang, type User } from "@hisab/contracts";
+import { isCurrency } from "@hisab/core";
+import { emailOtps, getDb, sessions, tripMembers, users } from "@hisab/db";
+import { emailConfigured, sendLoginCode } from "@hisab/notify-svc";
+import { ApiError, attachErrorHandler, newId, readRawJson, requireUserId, sha256, type ServiceEnv } from "@hisab/service-kit";
+import { and, eq, isNull } from "drizzle-orm";
+import { Hono, type Context } from "hono";
+import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import { createRemoteJWKSet, jwtVerify } from "jose";
+
+const COOKIE = "hisab_session";
+const SESSION_MS = 60 * 24 * 60 * 60 * 1000;
+const CODE_TTL_MS = 10 * 60 * 1000;
+const CODE_RESEND_MS = 30 * 1000;
+const CODE_MAX_ATTEMPTS = 5;
+
+const googleKeys = createRemoteJWKSet(new URL("https://www.googleapis.com/oauth2/v3/certs"));
+const appleKeys = createRemoteJWKSet(new URL("https://appleid.apple.com/auth/keys"));
+
+export function toUser(row: typeof users.$inferSelect): User {
+  return {
+    id: row.id,
+    email: row.email,
+    name: row.name,
+    lang: row.lang,
+    currency: row.currency,
+    avatar: row.avatar ?? null,
+    upiId: row.upiId ?? null,
+    notifyGroup: row.notifyGroup,
+    notifyExpense: row.notifyExpense,
+    notifyPayment: row.notifyPayment,
+  };
+}
+
+function langOf(v: unknown): Lang {
+  return LANGS.includes(v as Lang) ? (v as Lang) : "en";
+}
+
+function nameFromEmail(address: string): string {
+  const words = address.split("@")[0]!.split(/[._+-]+/).filter(Boolean);
+  const name = words.map((w) => w[0]!.toUpperCase() + w.slice(1)).join(" ");
+  return name || address;
+}
+
+async function startSession(c: Context<ServiceEnv>, userId: string): Promise<string> {
+  const db = await getDb();
+  const token = newId() + newId();
+  const now = Date.now();
+  await db.insert(sessions).values({
+    id: await sha256(token),
+    userId,
+    expiresAt: now + SESSION_MS,
+    createdAt: now,
+  });
+  setCookie(c, COOKIE, token, {
+    httpOnly: true,
+    secure: new URL(c.req.url).protocol === "https:",
+    sameSite: "Lax",
+    path: "/",
+    maxAge: SESSION_MS / 1000,
+  });
+  return token;
+}
+
+async function findOrCreateUser(who: { email: string; name: string; googleSub?: string; appleSub?: string; lang: Lang }) {
+  const db = await getDb();
+  let user = who.googleSub
+    ? (await db.select().from(users).where(eq(users.googleSub, who.googleSub)))[0]
+    : who.appleSub
+      ? (await db.select().from(users).where(eq(users.appleSub, who.appleSub)))[0]
+      : undefined;
+
+  if (!user) {
+    user = (await db.select().from(users).where(eq(users.email, who.email)))[0];
+    if (user) {
+      if (who.googleSub && !user.googleSub) {
+        await db.update(users).set({ googleSub: who.googleSub }).where(eq(users.id, user.id));
+      }
+      if (who.appleSub && !user.appleSub) {
+        await db.update(users).set({ appleSub: who.appleSub }).where(eq(users.id, user.id));
+      }
+    }
+  }
+
+  if (!user) {
+    const id = newId();
+    await db.insert(users).values({
+      id,
+      email: who.email,
+      name: who.name,
+      googleSub: who.googleSub ?? null,
+      appleSub: who.appleSub ?? null,
+      lang: who.lang,
+      createdAt: Date.now(),
+    });
+    user = (await db.select().from(users).where(eq(users.id, id)))[0]!;
+  }
+
+  // Auto-claim any unclaimed placeholder seats matching this email.
+  const openSeats = await db
+    .select()
+    .from(tripMembers)
+    .where(and(isNull(tripMembers.userId), eq(tripMembers.email, user.email)));
+  for (const seat of openSeats) {
+    const existing = await db
+      .select()
+      .from(tripMembers)
+      .where(and(eq(tripMembers.tripId, seat.tripId), eq(tripMembers.userId, user.id)));
+    if (existing.length === 0) {
+      await db.update(tripMembers).set({ userId: user.id }).where(eq(tripMembers.id, seat.id));
+    }
+  }
+
+  return user;
+}
+
+export async function resolveSessionUser(token: string | undefined) {
+  if (!token) return null;
+  const db = await getDb();
+  const hash = await sha256(token);
+  const rows = await db
+    .select({ user: users, expiresAt: sessions.expiresAt })
+    .from(sessions)
+    .innerJoin(users, eq(users.id, sessions.userId))
+    .where(eq(sessions.id, hash));
+  const row = rows[0];
+  if (!row || row.expiresAt <= Date.now()) return null;
+  return row.user;
+}
+
+export function createAuthApp() {
+  const app = new Hono<ServiceEnv>();
+
+  app.get("/health", (c) => c.json({ ok: true, service: "auth-svc" }));
+
+  app.get("/config", (c) =>
+    c.json<AppConfig>({
+      googleClientId: process.env.GOOGLE_CLIENT_ID ?? null,
+      appleClientId: process.env.APPLE_CLIENT_ID ?? null,
+      emailLogin: emailConfigured() || process.env.DEV_LOGIN === "1" || process.env.NODE_ENV !== "production",
+      turnstileSiteKey: process.env.CLOUDFLARE_TURNSTILE_SITE_KEY ?? null,
+    }),
+  );
+
+  app.post("/auth/google", async (c) => {
+    const clientId = process.env.GOOGLE_CLIENT_ID;
+    if (!clientId) throw new ApiError(503, "google_login_unavailable");
+    const body = await readRawJson(c);
+    if (typeof body.credential !== "string") throw new ApiError(400, "invalid_input");
+
+    const { payload } = await jwtVerify(body.credential, googleKeys, {
+      issuer: ["https://accounts.google.com", "accounts.google.com"],
+      audience: clientId,
+    }).catch(() => {
+      throw new ApiError(401, "google_token_invalid");
+    });
+
+    if (typeof payload.sub !== "string" || typeof payload.email !== "string" || payload.email_verified !== true) {
+      throw new ApiError(401, "google_token_invalid");
+    }
+    const address = payload.email.toLowerCase();
+    const user = await findOrCreateUser({
+      email: address,
+      name: typeof payload.name === "string" && payload.name.trim() ? payload.name.trim().slice(0, 80) : nameFromEmail(address),
+      googleSub: payload.sub,
+      lang: langOf(body.lang),
+    });
+    const token = await startSession(c, user.id);
+    return c.json({ ...toUser(user), token });
+  });
+
+  app.post("/auth/apple", async (c) => {
+    const clientId = process.env.APPLE_CLIENT_ID;
+    if (!clientId) throw new ApiError(503, "apple_login_unavailable");
+    const body = await readRawJson(c);
+    if (typeof body.identityToken !== "string") throw new ApiError(400, "invalid_input");
+
+    const { payload } = await jwtVerify(body.identityToken, appleKeys, {
+      issuer: "https://appleid.apple.com",
+      audience: clientId,
+    }).catch(() => {
+      throw new ApiError(401, "apple_token_invalid");
+    });
+
+    if (typeof payload.sub !== "string" || typeof payload.email !== "string") {
+      throw new ApiError(401, "apple_token_invalid");
+    }
+    const address = payload.email.toLowerCase();
+    const user = await findOrCreateUser({
+      email: address,
+      name: typeof body.name === "string" && body.name.trim() ? body.name.trim().slice(0, 80) : nameFromEmail(address),
+      appleSub: payload.sub,
+      lang: langOf(body.lang),
+    });
+    const token = await startSession(c, user.id);
+    return c.json({ ...toUser(user), token });
+  });
+
+  app.post("/auth/email/start", async (c) => {
+    const dev = process.env.DEV_LOGIN === "1" || process.env.NODE_ENV !== "production";
+    if (!emailConfigured() && !dev) throw new ApiError(503, "email_login_unavailable");
+    const body = await readRawJson(c);
+    if (typeof body.email !== "string") throw new ApiError(400, "invalid_email");
+    const address = body.email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) throw new ApiError(400, "invalid_email");
+
+    const db = await getDb();
+    const now = Date.now();
+    const existing = (await db.select().from(emailOtps).where(eq(emailOtps.email, address)))[0];
+    if (existing && now - existing.sentAt < CODE_RESEND_MS) throw new ApiError(429, "code_too_soon");
+
+    const code = String(crypto.getRandomValues(new Uint32Array(1))[0]! % 1_000_000).padStart(6, "0");
+    const hash = await sha256(`${address}:${code}`);
+    await db
+      .insert(emailOtps)
+      .values({ email: address, codeHash: hash, expiresAt: now + CODE_TTL_MS, attempts: 0, sentAt: now })
+      .onConflictDoUpdate({
+        target: emailOtps.email,
+        set: { codeHash: hash, expiresAt: now + CODE_TTL_MS, attempts: 0, sentAt: now },
+      });
+
+    if (emailConfigured()) {
+      if (!(await sendLoginCode(address, code, langOf(body.lang)))) throw new ApiError(502, "email_failed");
+      return c.json({});
+    }
+    return c.json({ devCode: code });
+  });
+
+  app.post("/auth/email/verify", async (c) => {
+    const body = await readRawJson(c);
+    if (typeof body.email !== "string" || typeof body.code !== "string") throw new ApiError(400, "invalid_input");
+    const address = body.email.trim().toLowerCase();
+    const code = body.code.trim();
+    const db = await getDb();
+
+    const row = (await db.select().from(emailOtps).where(eq(emailOtps.email, address)))[0];
+    if (!row || row.expiresAt < Date.now()) throw new ApiError(400, "code_expired");
+    if (row.attempts >= CODE_MAX_ATTEMPTS) throw new ApiError(400, "code_too_many_attempts");
+    if (row.codeHash !== (await sha256(`${address}:${code}`))) {
+      await db.update(emailOtps).set({ attempts: row.attempts + 1 }).where(eq(emailOtps.email, address));
+      throw new ApiError(400, "code_wrong");
+    }
+    await db.delete(emailOtps).where(eq(emailOtps.email, address));
+
+    const user = await findOrCreateUser({ email: address, name: nameFromEmail(address), lang: langOf(body.lang) });
+    const token = await startSession(c, user.id);
+    return c.json({ ...toUser(user), token });
+  });
+
+  app.post("/auth/logout", async (c) => {
+    const bearer = c.req.header("authorization")?.replace(/^Bearer\s+/i, "");
+    const token = bearer || getCookie(c, COOKIE);
+    if (token) {
+      const db = await getDb();
+      await db.delete(sessions).where(eq(sessions.id, await sha256(token)));
+    }
+    deleteCookie(c, COOKIE, { path: "/" });
+    return c.json({});
+  });
+
+  app.get("/me", async (c) => {
+    const userId = requireUserId(c);
+    const db = await getDb();
+    const row = (await db.select().from(users).where(eq(users.id, userId)))[0];
+    if (!row) throw new ApiError(401, "not_signed_in");
+    return c.json(toUser(row));
+  });
+
+  app.patch("/me", async (c) => {
+    const userId = requireUserId(c);
+    const db = await getDb();
+    const u = (await db.select().from(users).where(eq(users.id, userId)))[0];
+    if (!u) throw new ApiError(401, "not_signed_in");
+
+    const body = await readRawJson(c);
+    const name = typeof body.name === "string" && body.name.trim() ? body.name.trim().slice(0, 80) : u.name;
+    const lang = body.lang === undefined ? u.lang : langOf(body.lang);
+    const currency = typeof body.currency === "string" ? body.currency.trim().toUpperCase() : u.currency;
+    if (!isCurrency(currency)) throw new ApiError(400, "invalid_input");
+
+    const avatar = body.avatar === undefined ? u.avatar : body.avatar ? String(body.avatar).slice(0, 64) : null;
+    const upiId = body.upiId === undefined ? u.upiId : body.upiId ? String(body.upiId).trim().slice(0, 80) : null;
+    const pushToken = body.pushToken === undefined ? u.pushToken : body.pushToken ? String(body.pushToken).slice(0, 200) : null;
+
+    const patch = {
+      name,
+      lang,
+      currency,
+      avatar,
+      upiId,
+      pushToken,
+      notifyGroup: typeof body.notifyGroup === "boolean" ? body.notifyGroup : u.notifyGroup,
+      notifyExpense: typeof body.notifyExpense === "boolean" ? body.notifyExpense : u.notifyExpense,
+      notifyPayment: typeof body.notifyPayment === "boolean" ? body.notifyPayment : u.notifyPayment,
+    };
+    await db.update(users).set(patch).where(eq(users.id, u.id));
+    return c.json(toUser({ ...u, ...patch }));
+  });
+
+  return attachErrorHandler(app);
+}

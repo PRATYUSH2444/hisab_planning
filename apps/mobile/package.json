@@ -1,0 +1,31 @@
+{
+  "name": "@hisab/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "main": "expo-router/entry",
+  "scripts": {
+    "dev": "expo start",
+    "typecheck": "tsc --noEmit",
+    "build:android": "eas build --platform android --profile production",
+    "build:ios": "eas build --platform ios --profile production",
+    "build": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@hisab/api-client": "workspace:*",
+    "@hisab/contracts": "workspace:*",
+    "@hisab/core": "workspace:*",
+    "@hisab/i18n": "workspace:*",
+    "@tanstack/react-query": "^5.69.0",
+    "expo": "~52.0.0",
+    "expo-apple-authentication": "~7.1.0",
+    "expo-router": "~4.0.0",
+    "i18next": "^24.2.3",
+    "react": "^19.0.0",
+    "react-i18next": "^15.4.1",
+    "react-native": "0.76.7"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.10",
+    "typescript": "^5.8.2"
+  }
+}

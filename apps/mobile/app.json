@@ -1,0 +1,19 @@
+{
+  "expo": {
+    "name": "Hisab",
+    "slug": "hisab",
+    "scheme": "hisab",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "bundleIdentifier": "app.hisab.mobile",
+      "supportsTablet": false,
+      "usesAppleSignIn": true
+    },
+    "android": {
+      "package": "app.hisab.mobile"
+    },
+    "plugins": ["expo-router", "expo-apple-authentication"]
+  }
+}
