@@ -151,22 +151,33 @@ CREATE TABLE IF NOT EXISTS email_daily (
 `;
 
 let cachedDb: HisabDb | null = null;
+let dbPromise: Promise<HisabDb> | null = null;
 
 export async function getDb(databaseUrl = process.env.DATABASE_URL): Promise<HisabDb> {
   if (cachedDb) return cachedDb;
-  if (databaseUrl && databaseUrl.startsWith("postgres")) {
-    const client = postgres(databaseUrl, { max: 10 });
-    await client.unsafe(DDL);
-    cachedDb = drizzlePg(client, { schema });
+  if (dbPromise) return dbPromise;
+
+  dbPromise = (async () => {
+    if (databaseUrl && databaseUrl.startsWith("postgres")) {
+      const client = postgres(databaseUrl, { max: 10 });
+      await client.unsafe(DDL);
+      cachedDb = drizzlePg(client, { schema });
+      return cachedDb;
+    }
+    const dataDir = process.env.PGLITE_DIR ?? "memory://";
+    const pglite = new PGlite(dataDir);
+    await pglite.exec(DDL);
+    cachedDb = drizzlePglite(pglite, { schema });
     return cachedDb;
-  }
-  const dataDir = process.env.PGLITE_DIR ?? "memory://";
-  const pglite = new PGlite(dataDir);
-  await pglite.exec(DDL);
-  cachedDb = drizzlePglite(pglite, { schema });
-  return cachedDb;
+  })().catch((err) => {
+    dbPromise = null;
+    throw err;
+  });
+
+  return dbPromise;
 }
 
 export function resetDbCache() {
   cachedDb = null;
+  dbPromise = null;
 }

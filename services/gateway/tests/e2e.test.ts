@@ -58,6 +58,19 @@ describe("Hisab Microservices E2E", () => {
     expect(pwdLogin.body.email).toBe(pEmail);
     expect((await P2("GET", "/me")).status).toBe(200);
 
+    // Demo instant login + demo credentials login + pre-seeded workspace verification
+    const D = makeClient();
+    const demoRes = await D("POST", "/auth/demo", { lang: "en" });
+    expect(demoRes.status).toBe(200);
+    expect(demoRes.body.email).toBe("demo@hisab.app");
+    const demoTrips = await D("GET", "/trips");
+    expect(demoTrips.status).toBe(200);
+    expect(demoTrips.body.length).toBeGreaterThanOrEqual(2);
+    const D2 = makeClient();
+    const demoPwd = await D2("POST", "/auth/login", { email: "demo@hisab.app", password: "HisabDemo2026" });
+    expect(demoPwd.status).toBe(200);
+    expect(demoPwd.body.email).toBe("demo@hisab.app");
+
     await login(A, `asha.${tag}@example.com`);
     const bEmail = `bala.${tag}@example.com`;
 
@@ -146,5 +159,5 @@ describe("Hisab Microservices E2E", () => {
     expect((await A("POST", `/activity/${delItem.id}/revert`)).status).toBe(200);
     const afterRevert = await A("GET", `/trips/${tid}`);
     expect(afterRevert.body.expenses.length).toBe(1);
-  });
+  }, 15_000);
 });

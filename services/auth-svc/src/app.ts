@@ -8,6 +8,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { createRemoteJWKSet, jwtVerify } from "jose";
+import { DEMO_EMAIL, DEMO_NAME, DEMO_PASS, seedDemoWorkspaceIfEmpty } from "./demoSeed";
 
 const COOKIE = "hisab_session";
 const SESSION_MS = 60 * 24 * 60 * 60 * 1000;
@@ -150,6 +151,32 @@ export async function resolveSessionUser(token: string | undefined) {
 export function createAuthApp() {
   const app = new Hono<ServiceEnv>();
 
+  if (process.env.VITEST !== "true") {
+    void getDb().catch((err) => console.error("[auth-svc] DB warmup error:", err));
+  }
+
+  const ensureDemoUser = async (lang: Lang) => {
+    const db = await getDb();
+    let user = (await db.select().from(users).where(eq(users.email, DEMO_EMAIL)))[0];
+    if (!user) {
+      const id = newId();
+      await db.insert(users).values({
+        id,
+        email: DEMO_EMAIL,
+        name: DEMO_NAME,
+        passwordHash: hashPassword(DEMO_PASS),
+        lang,
+        upiId: "demo.explorer@okicici",
+        createdAt: Date.now(),
+      });
+      user = (await db.select().from(users).where(eq(users.id, id)))[0]!;
+    } else if (!user.passwordHash) {
+      await db.update(users).set({ passwordHash: hashPassword(DEMO_PASS) }).where(eq(users.id, user.id));
+    }
+    await seedDemoWorkspaceIfEmpty(db, user.id);
+    return user;
+  };
+
   app.get("/health", (c) => c.json({ ok: true, service: "auth-svc" }));
 
   app.get("/config", (c) =>
@@ -200,12 +227,26 @@ export function createAuthApp() {
     const address = body.email.trim().toLowerCase();
     if (!address || !body.password) throw new ApiError(401, "invalid_credentials");
 
+    // Support direct login with advertised demo credentials even on a fresh DB
+    if (address === DEMO_EMAIL && body.password === DEMO_PASS) {
+      const user = await ensureDemoUser(langOf(body.lang));
+      const token = await startSession(c, user.id);
+      return c.json({ ...toUser(user), token });
+    }
+
     const db = await getDb();
     const user = (await db.select().from(users).where(eq(users.email, address)))[0];
     if (!user || !user.passwordHash || !verifyPassword(body.password, user.passwordHash)) {
       throw new ApiError(401, "invalid_credentials");
     }
     await claimOpenSeats(db, user);
+    const token = await startSession(c, user.id);
+    return c.json({ ...toUser(user), token });
+  });
+
+  app.post("/auth/demo", async (c) => {
+    const body = (await readRawJson(c).catch(() => ({}))) as Record<string, unknown>;
+    const user = await ensureDemoUser(langOf(body.lang));
     const token = await startSession(c, user.id);
     return c.json({ ...toUser(user), token });
   });

@@ -16,6 +16,7 @@ const PUBLIC_PATHS = new Set([
   "/api/auth/apple",
   "/api/auth/register",
   "/api/auth/login",
+  "/api/auth/demo",
   "/api/auth/email/start",
   "/api/auth/email/verify",
   "/api/auth/logout",

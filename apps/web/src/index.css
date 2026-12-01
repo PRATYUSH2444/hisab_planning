@@ -95,6 +95,13 @@
   :focus-visible {
     @apply outline-2 outline-offset-2 outline-ink;
   }
+  input:-webkit-autofill,
+  input:-webkit-autofill:hover,
+  input:-webkit-autofill:focus {
+    -webkit-text-fill-color: var(--color-ink);
+    -webkit-box-shadow: 0 0 0 1000px var(--color-surface) inset;
+    transition: background-color 5000s ease-in-out 0s;
+  }
 }
 
 @utility num {

@@ -180,6 +180,11 @@ export function Login() {
     onSuccess: signedIn,
   });
 
+  const demoLogin = useMutation({
+    mutationFn: () => api<User & { token?: string }>("POST", "/auth/demo", { lang }),
+    onSuccess: signedIn,
+  });
+
   if (me.data) {
     const next = params.get("next");
     const safe = next && next.startsWith("/") && !next.startsWith("//") && next !== "/login" ? next : "/";
@@ -193,6 +198,13 @@ export function Login() {
     passwordRegister.reset();
     startOtp.reset();
     verifyOtp.reset();
+    demoLogin.reset();
+  };
+
+  const fillDemoCredentials = () => {
+    switchFlow("login");
+    setEmail("demo@hisab.app");
+    setPassword("HisabDemo2026");
   };
 
   const submit = (run: () => void) => (e: FormEvent) => {
@@ -474,7 +486,50 @@ export function Login() {
           )}
         </div>
 
-        <p className="mt-6 text-center text-xs text-muted">{t("account.free")}</p>
+        {/* Instant Demo Workspace Card */}
+        <div className="mt-4 rounded-card border border-line bg-surface p-4 shadow-card space-y-3">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <p className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-ink">
+                <SparkleIcon size={14} weight="fill" className="text-saffron-400" />
+                {t("login.tryDemo")}
+              </p>
+              <p className="mt-0.5 text-xs text-muted">{t("login.demoSubtitle")}</p>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between rounded-md border border-line bg-canvas px-3 py-2 text-xs">
+            <div className="num space-y-0.5 font-mono text-[11px] text-muted">
+              <p>
+                <span className="font-semibold text-ink">Email:</span> demo@hisab.app
+              </p>
+              <p>
+                <span className="font-semibold text-ink">Pass:</span> HisabDemo2026
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={fillDemoCredentials}
+              className="rounded border border-line bg-surface px-2.5 py-1 text-[11px] font-bold text-ink transition hover:border-ink/40"
+            >
+              {t("login.fillDemo")}
+            </button>
+          </div>
+
+          <ErrorNote error={demoLogin.error} />
+
+          <button
+            type="button"
+            disabled={demoLogin.isPending}
+            onClick={() => demoLogin.mutate()}
+            className="flex w-full items-center justify-center gap-2 rounded-md border border-ink bg-canvas py-2.5 text-xs font-extrabold text-ink transition hover:bg-ink hover:text-canvas disabled:opacity-50"
+          >
+            <SparkleIcon size={15} weight="bold" className="text-saffron-400" />
+            {demoLogin.isPending ? t("login.demoStarting") : t("login.demoButton")}
+          </button>
+        </div>
+
+        <p className="mt-5 text-center text-xs text-muted">{t("account.free")}</p>
       </main>
     </div>
   );

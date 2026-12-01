@@ -51,24 +51,39 @@ export const queryClient = new QueryClient({
 });
 
 export async function api<T>(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", path: string, body?: unknown): Promise<T> {
-  let res: Response;
   const headers: Record<string, string> = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
   if (authToken) headers.Authorization = `Bearer ${authToken}`;
 
-  try {
-    res = await fetch(`${apiBase}${path}`, {
+  const runFetch = () =>
+    fetch(`${apiBase}${path}`, {
       method,
       credentials: "include",
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-  } catch {
-    throw new ApiError(0, "offline");
+
+  let res: Response | null = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      res = await runFetch();
+      if (res.status !== 502 && res.status !== 503 && res.status !== 504) break;
+    } catch {
+      res = null;
+    }
+    if (attempt === 0) await new Promise((r) => setTimeout(r, 1500));
+  }
+
+  if (!res) {
+    const online = typeof navigator === "undefined" || navigator.onLine !== false;
+    throw new ApiError(0, online ? "server_waking" : "offline");
   }
   const data = (await res.json().catch(() => null)) as { error?: string } | null;
   if (!res.ok) {
     if (res.status === 401 && path !== "/me") queryClient.setQueryData(["me"], null);
+    if ((res.status === 502 || res.status === 503 || res.status === 504) && !data?.error) {
+      throw new ApiError(res.status, "server_waking");
+    }
     throw new ApiError(res.status, data?.error ?? "server_error");
   }
   return data as T;

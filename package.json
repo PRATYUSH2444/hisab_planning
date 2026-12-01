@@ -2,6 +2,9 @@
   "name": "hisab",
   "private": true,
   "packageManager": "pnpm@9.12.0",
+  "engines": {
+    "node": ">=20 <23"
+  },
   "scripts": {
     "dev": "turbo run dev",
     "build": "turbo run build",
