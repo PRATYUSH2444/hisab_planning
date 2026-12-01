@@ -176,7 +176,7 @@ export function createAiApp() {
 
     const callGeminiReceipt = async (parts: Record<string, unknown>[]): Promise<OcrReceiptResult | null> => {
       if (!apiKey) return null;
-      for (const model of ["gemini-2.5-flash", "gemini-2.0-flash"]) {
+      for (const model of ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-1.5-flash"]) {
         try {
           const res = await fetch(
             `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
@@ -189,10 +189,15 @@ export function createAiApp() {
               }),
             },
           );
-          if (!res.ok) continue;
+          if (!res.ok) {
+            const errTxt = await res.text().catch(() => "");
+            console.error(`[ai-svc] Gemini ${model} HTTP ${res.status}: ${errTxt.slice(0, 180)}`);
+            continue;
+          }
           const json = (await res.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
-          const text = json.candidates?.[0]?.content?.parts?.[0]?.text;
+          let text = json.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
           if (!text) continue;
+          text = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
           const parsed = JSON.parse(text) as Record<string, unknown>;
           const normalized = normalizeOcrResult(parsed, currency, "gemini");
           if (normalized.items.length > 0 || normalized.totalMinor > 0) {

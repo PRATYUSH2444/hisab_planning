@@ -40,6 +40,7 @@ const NOISE_WORDS = new Set([
   "thank you",
   "visit again",
   "thank you. visit again.",
+  "thanks for visit",
   "customer copy",
   "merchant copy",
   "duplicate",
@@ -50,16 +51,19 @@ const NOISE_WORDS = new Set([
   "time",
 ]);
 
-const TAX_REGEX = /\b(cgst|sgst|igst|utgst|vat|gst|sales\s*tax|service\s*tax|cess)\b/i;
+const TAX_REGEX =
+  /\b(cgst|sgst|igst|utgst|vat|gst|cest|s\.?\s*tax|sales\s*tax|service\s*tax|cess)\b|(?:cgst|sgst|igst|gst|cest)@/i;
+const TOTAL_QTY_REGEX = /\btotal\s*(?:qty|qnty|quantity|items?|pcs|pieces|units?)\b/i;
 const TOTAL_REGEX = /\b(grand\s*total|net\s*amount|net\s*payable|amount\s*payable|bill\s*amount|total\s*due|final\s*amount|total\s*payable|total)\b/i;
 const SUBTOTAL_REGEX = /\b(sub[\s-]*total|subtotal|food\s*total|items\s*total|taxable\s*amount)\b/i;
-const DISCOUNT_REGEX = /\b(discount|promo|coupon|less|round\s*off|saving)\b/i;
+const DISCOUNT_REGEX = /^(?:less\s*(?:[:@-]|\d)|\s*(?:discount|promo|coupon|round\s*off|saving)\b)|.*\b(?:discount|promo|coupon|round\s*off|saving)\b/i;
 const TIP_REGEX = /\b(service\s*charge|tip|gratuity|packaging|delivery\s*fee|convenience)\b/i;
-const TABLE_HEADER_REGEX = /^\s*(?:s\.?\s*no\.?|#)?\s*(?:item|particulars|description|dish|menu|product)\b.*\b(price|rate|qty|quantity|amount|amt|total)\b/i;
+const TABLE_HEADER_REGEX =
+  /^\s*(?:s\.?\s*no\.?|#)?\s*(?:item|particulars|description|dish|menu|product)\b.*\b(price|rate|qty|qtv|quantity|amount|amt|total)\b/i;
 const ADDRESS_HINT_REGEX =
-  /\b(colony|nagar|road|rd\.?|street|st\.?|avenue|ave\.?|lane|sector|phase|block|floor|plaza|mall|market|chowk|circle|marg|cross|main|layout|extension|extn|complex|tower|building|near|opp\.?|behind|hyderabad|bengaluru|bangalore|mumbai|delhi|chennai|kolkata|pune|jaipur|goa|ahmedabad|surat|lucknow|chandigarh|kochi|indore|noida|gurgaon|gurugram|karnataka|telangana|maharashtra|tamil\s*nadu|kerala|gujarat|rajasthan|haryana|uttar\s*pradesh|west\s*bengal|india)\b/i;
+  /\b(colony|nagar|road|rd\.?|street|st\.?|avenue|ave\.?|lane|sector|phase|block|floor|plaza|mall|market|chowk|circle|marg|cross|main|layout|extension|extn|complex|tower|building|near|opp\.?|behind|faridabad|hyderabad|bengaluru|bangalore|mumbai|delhi|new\s*delhi|noida|gurgaon|gurugram|chennai|kolkata|pune|jaipur|goa|ahmedabad|surat|lucknow|chandigarh|kochi|indore|karnataka|telangana|maharashtra|tamil\s*nadu|kerala|gujarat|rajasthan|haryana|uttar\s*pradesh|west\s*bengal|india)\b/i;
 const METADATA_ONLY_LINE_REGEX =
-  /^\s*(?:tax\s*invoice|invoice\s*(?:no\.?|#)|bill\s*(?:no\.?|#)|receipt\s*(?:no\.?|#)|order\s*(?:no\.?|#)|kot\s*(?:no\.?|#)|token\s*(?:no\.?|#)|table\s*(?:no\.?|#|:)|guest\s*:|customer\s*:|cashier\s*:|steward\s*:|server\s*:|waiter\s*:|name\s*:|gstin\b|fssai\b|cin\b|pan\b|hsn\b|sac\b|phone\b|ph\s*:|tel\s*:|mob(?:ile)?\s*:|pin\s*:|thank\s*you|visit\s*again|powered\s*by)\b/i;
+  /^\s*(?:tax\s*invoice|invoice\s*(?:no\.?|number|#)|invaice\s*(?:no\.?|number|date|#)|bill\s*(?:no\.?|number|#)|receipt\s*(?:no\.?|#)|order\s*(?:no\.?|#)|kot\s*(?:no\.?|#)|token\s*(?:no\.?|#)|table\s*(?:no\.?|#|:)|guest\s*:|customer\s*:|cashier\s*:|steward\s*:|server\s*:|waiter\s*:|name\s*:|gstin\b|fssai\b|cin\b|pan\b|hsn\b|sac\b|ph\.?\s*(?:no\.?)?\s*:|phone\b|tel\s*:|mob(?:ile)?\s*:|pin\s*:|thanks?\s*(?:for\s*visit|you)|visit\s*again|powered\s*by|\(.*?(?:pvt|private|ltd|limited|llp|inc).*?\))\b/i;
 
 const MONTH_MAP: Record<string, number> = {
   jan: 1,
@@ -95,7 +99,6 @@ function cleanPriceToken(raw: string, decimals = 2): number | null {
 /**
  * Tesseract `eng` does not recognize the Indian Rupee symbol `₹` and frequently
  * prepends a `2` to prices (`₹280.00` -> `2280.00`, `₹1,008.00` -> `21,008.00`).
- * Generate safe fallback candidates only used when math proves consistency.
  */
 function leadingTwoStrippedMinor(token: NumberToken, decimals = 2): number | null {
   const noCommas = token.raw.replace(/,/g, "");
@@ -113,13 +116,14 @@ function priceCandidates(token: NumberToken, decimals = 2, allowRupeeArtifact = 
       out.push(stripped);
     }
   }
-  // Handle OCR dropping decimal point on trailing `00` (e.g. `42700` -> `427.00`)
-  if (!token.hasDecimal && decimals === 2 && token.raw.replace(/,/g, "").endsWith("00") && token.minor >= 10000) {
+  // Handle OCR dropping decimal dot on a >=4-digit integer (e.g. `3000` -> `30.00`, `39375` -> `393.75`)
+  const digitsOnly = token.raw.replace(/,/g, "");
+  if (!token.hasDecimal && decimals === 2 && digitsOnly.length >= 4 && token.minor >= 100_00) {
     const div100 = Math.round(token.minor / 100);
     if (!out.includes(div100)) out.push(div100);
     if (allowRupeeArtifact) {
       const stripped = leadingTwoStrippedMinor(token, decimals);
-      if (stripped !== null && stripped >= 10000) {
+      if (stripped !== null && stripped >= 100_00) {
         const sDiv = Math.round(stripped / 100);
         if (!out.includes(sDiv)) out.push(sDiv);
       }
@@ -130,8 +134,6 @@ function priceCandidates(token: NumberToken, decimals = 2, allowRupeeArtifact = 
 
 function extractNumberTokens(line: string, decimals = 2): NumberToken[] {
   const tokens: NumberToken[] = [];
-  // Matches amounts like `4,410.00`, `21,008.00`, `280.00`, `42700`, `2`, optionally prefixed by currency symbols
-  // Exclude time literals like `21:30` and percentages like `2.5%`
   const regex = /(?:^|[\s:])(?:[₹$€£¥]|rs\.?|inr)?\s*((?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d{1,2})?)(?=\s*(?:[₹$€£¥|]|$|\s))/gi;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(line)) !== null) {
@@ -156,6 +158,17 @@ function extractNumberTokens(line: string, decimals = 2): NumberToken[] {
 }
 
 function parseDate(text: string): string {
+  // DD Mon YYYY / DD-Mon-YY (e.g. 20-May-18 or 14 Oct 2026)
+  const mNamed = /\b(\d{1,2})[\s/-]+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s/-]+(\d{2,4})\b/i.exec(text);
+  if (mNamed) {
+    const day = String(parseInt(mNamed[1]!, 10)).padStart(2, "0");
+    const month = String(MONTH_MAP[mNamed[2]!.slice(0, 3).toLowerCase()] ?? 1).padStart(2, "0");
+    let year = parseInt(mNamed[3]!, 10);
+    if (year < 100) year += 2000;
+    return `${year}-${month}-${day}`;
+  }
+
+  // DD/MM/YYYY or DD-MM-YYYY
   const m1 = /\b(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})\b/.exec(text);
   if (m1) {
     const day = parseInt(m1[1]!, 10);
@@ -175,20 +188,12 @@ function parseDate(text: string): string {
     }
   }
 
+  // YYYY-MM-DD
   const m2 = /\b(\d{4})[/-](\d{1,2})[/-](\d{1,2})\b/.exec(text);
   if (m2) {
     const year = m2[1]!;
     const month = String(parseInt(m2[2]!, 10)).padStart(2, "0");
     const day = String(parseInt(m2[3]!, 10)).padStart(2, "0");
-    return `${year}-${month}-${day}`;
-  }
-
-  const m3 = /\b(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+(\d{2,4})\b/i.exec(text);
-  if (m3) {
-    const day = String(parseInt(m3[1]!, 10)).padStart(2, "0");
-    const month = String(MONTH_MAP[m3[2]!.slice(0, 3).toLowerCase()] ?? 1).padStart(2, "0");
-    let year = parseInt(m3[3]!, 10);
-    if (year < 100) year += 2000;
     return `${year}-${month}-${day}`;
   }
 
@@ -199,17 +204,17 @@ function endsWithDateOrTime(line: string): boolean {
   return (
     /\b(?:\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2})\s*$/.test(line) ||
     /\b\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm)?\s*$/i.test(line) ||
-    /^\s*(?:date|time)\s*:/i.test(line)
+    /^\s*(?:date|time|invoice\s*date|invaice\s*date)\s*:/i.test(line)
   );
 }
 
 function looksLikeAddressLine(line: string): boolean {
   if (/^\s*(?:address|addr|location)\s*:/i.test(line)) return true;
-  const hasCommaAndPin = /,.*\b\d{5,6}\b\s*$/.test(line);
-  const hasAddressWord = ADDRESS_HINT_REGEX.test(line);
   const hasDecimalPrice = /\d+\.\d{2}/.test(line);
   if (hasDecimalPrice) return false;
-  return (hasCommaAndPin && line.length >= 12) || (hasAddressWord && (line.includes(",") || /\b\d{5,6}\b/.test(line)));
+  const hasCityPin = /[A-Za-z][A-Za-z\s,-]+\b\d{5,6}\b[.,;\s]*$/.test(line);
+  const hasAddressWord = ADDRESS_HINT_REGEX.test(line);
+  return hasCityPin || (hasAddressWord && (line.includes(",") || line.includes("-") || /\b\d{5,6}\b/.test(line)));
 }
 
 function cleanDishName(raw: string): string {
@@ -225,10 +230,10 @@ export function parseReceiptText(rawText: string, defaultCurrency = "INR"): OcrR
   const lines = rawText
     .split(/\r?\n/)
     .map((l) => l.trim())
-    .filter((l) => l.length > 0 && !/^[-_=*.~]{3,}$/.test(l));
+    .filter((l) => l.length > 0 && !/^[-_=*.~—\s]{3,}$/.test(l) && /[A-Za-z0-9]/.test(l));
 
   let currency = defaultCurrency;
-  if (/₹|rs\.?|inr|cgst|sgst|igst|gstin/i.test(rawText)) currency = "INR";
+  if (/₹|rs\.?|inr|cgst|sgst|igst|cest|gstin/i.test(rawText)) currency = "INR";
   else if (/\$|usd/i.test(rawText)) currency = "USD";
   else if (/€|eur/i.test(rawText)) currency = "EUR";
   else if (/£|gbp/i.test(rawText)) currency = "GBP";
@@ -247,7 +252,7 @@ export function parseReceiptText(rawText: string, defaultCurrency = "INR"): OcrR
 
   for (const line of lines) {
     if (!invoiceNo) {
-      const m = /\b(?:invoice|inv|bill|receipt|order)\s*(?:no\.?|#|number)?\s*[:#-]?\s*([A-Z0-9][A-Z0-9-]{2,})/i.exec(line);
+      const m = /\b(?:invoice|invaice|inv|bill|receipt|order)\s*(?:no\.?|number|#)?\s*[:#]\s*(?=[A-Z0-9-]*\d)([A-Z0-9][A-Z0-9-]{3,})/i.exec(line);
       if (m) invoiceNo = m[1]!.trim();
     }
     if (!tableNo) {
@@ -259,8 +264,8 @@ export function parseReceiptText(rawText: string, defaultCurrency = "INR"): OcrR
       if (m) paymentMode = m[1]!.trim();
     }
     if (!gstin) {
-      const m = /\bgstin\s*[:#-]?\s*([A-Z0-9]{10,18})/i.exec(line);
-      if (m) gstin = m[1]!.trim();
+      const m = /\bgstin\s*[:#-]?\s*([A-Z0-9\s]{10,20})/i.exec(line);
+      if (m) gstin = m[1]!.replace(/\s+/g, "").trim();
     }
   }
 
@@ -268,17 +273,17 @@ export function parseReceiptText(rawText: string, defaultCurrency = "INR"): OcrR
   if (tableHeaderIdx === -1) tableHeaderIdx = lines.length;
 
   let merchant = "";
-  for (let i = 0; i < Math.min(lines.length, tableHeaderIdx, 8); i++) {
+  for (let i = 0; i < Math.min(lines.length, tableHeaderIdx, 9); i++) {
     const line = lines[i]!;
     const lower = line.toLowerCase();
     const cleanedTitle = lower.replace(/[^a-z\s]/g, "").trim();
     if (NOISE_WORDS.has(lower) || NOISE_WORDS.has(cleanedTitle)) continue;
     if (METADATA_ONLY_LINE_REGEX.test(line)) continue;
     if (looksLikeAddressLine(line)) {
-      addressParts.push(line.replace(/^\s*(?:address|addr|location)\s*:\s*/i, "").trim());
+      addressParts.push(line.replace(/^\s*(?:address|addr|location)\s*:\s*/i, "").replace(/[.,]+$/, "").trim());
       continue;
     }
-    if (!merchant && line.length >= 3 && !/\d{5,}/.test(line) && !TAX_REGEX.test(line)) {
+    if (!merchant && /[a-zA-Z]{3,}/.test(line) && !/\d{5,}/.test(line) && !TAX_REGEX.test(line)) {
       merchant = line.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9)]+$/g, "").trim();
     }
   }
@@ -293,14 +298,32 @@ export function parseReceiptText(rawText: string, defaultCurrency = "INR"): OcrR
   let tipMinor = 0;
   let discountMinor = 0;
   let totalMinor = 0;
+  let inItemsSection = tableHeaderIdx < lines.length;
+  let seenSummary = false;
+  let pendingNamePrefix = "";
 
   for (let idx = 0; idx < lines.length; idx++) {
     const line = lines[idx]!;
     const lower = line.toLowerCase();
 
-    if (TABLE_HEADER_REGEX.test(line)) continue;
-    if (looksLikeAddressLine(line)) continue;
-    if (endsWithDateOrTime(line) && !TOTAL_REGEX.test(lower) && !SUBTOTAL_REGEX.test(lower)) continue;
+    if (TABLE_HEADER_REGEX.test(line)) {
+      inItemsSection = true;
+      pendingNamePrefix = "";
+      continue;
+    }
+    if (looksLikeAddressLine(line)) {
+      pendingNamePrefix = "";
+      continue;
+    }
+    if (TOTAL_QTY_REGEX.test(lower)) {
+      seenSummary = true;
+      pendingNamePrefix = "";
+      continue;
+    }
+    if (endsWithDateOrTime(line) && !TOTAL_REGEX.test(lower) && !SUBTOTAL_REGEX.test(lower)) {
+      pendingNamePrefix = "";
+      continue;
+    }
 
     const isTotalLine = TOTAL_REGEX.test(lower) && !SUBTOTAL_REGEX.test(lower);
     const isSubtotalLine = SUBTOTAL_REGEX.test(lower);
@@ -309,18 +332,35 @@ export function parseReceiptText(rawText: string, defaultCurrency = "INR"): OcrR
     const isDiscountLine = DISCOUNT_REGEX.test(lower);
 
     if (!isTotalLine && !isSubtotalLine && !isTaxLine && !isTipLine && !isDiscountLine) {
-      if (METADATA_ONLY_LINE_REGEX.test(line) || /\bmode\s*:/i.test(line)) continue;
+      if (METADATA_ONLY_LINE_REGEX.test(line) || /\bmode\s*:/i.test(line)) {
+        pendingNamePrefix = "";
+        continue;
+      }
       const cleanedTitle = lower.replace(/[^a-z\s]/g, "").trim();
-      if (NOISE_WORDS.has(lower) || NOISE_WORDS.has(cleanedTitle)) continue;
+      if (NOISE_WORDS.has(lower) || NOISE_WORDS.has(cleanedTitle)) {
+        pendingNamePrefix = "";
+        continue;
+      }
     }
 
     const tokens = extractNumberTokens(line, decimals);
-    if (tokens.length === 0) continue;
+
+    // Handle multi-line wrapped item names inside items section (e.g. "HYDERABADI MURG\nBIRYANI 1 375.00 393.75")
+    if (tokens.length === 0) {
+      if (inItemsSection && !seenSummary && /[a-zA-Z]{2,}/.test(line) && line.length <= 45) {
+        pendingNamePrefix = pendingNamePrefix ? `${pendingNamePrefix} ${line}` : line;
+      } else {
+        pendingNamePrefix = "";
+      }
+      continue;
+    }
 
     const lastToken = tokens[tokens.length - 1]!;
 
     // 1. Grand Total
     if (isTotalLine) {
+      seenSummary = true;
+      pendingNamePrefix = "";
       totalToken = lastToken;
       totalMinor = lastToken.minor;
       continue;
@@ -328,14 +368,17 @@ export function parseReceiptText(rawText: string, defaultCurrency = "INR"): OcrR
 
     // 2. Subtotal
     if (isSubtotalLine) {
+      seenSummary = true;
+      pendingNamePrefix = "";
       subtotalToken = lastToken;
       subtotalMinor = lastToken.minor;
       continue;
     }
 
-    // 3. Taxes (CGST, SGST, IGST, VAT, GST)
+    // 3. Taxes (CGST, SGST, IGST, S.Tax, VAT, GST)
     if (isTaxLine) {
-      // Explicit 0% tax line -> skip false-positive `20.00` from misread `₹0.00`
+      seenSummary = true;
+      pendingNamePrefix = "";
       if (/\b0(?:\.0+)?\s*%/.test(line)) continue;
       taxMinor += lastToken.minor;
       continue;
@@ -343,13 +386,32 @@ export function parseReceiptText(rawText: string, defaultCurrency = "INR"): OcrR
 
     // 4. Tip / Service charge / Packaging / Delivery
     if (isTipLine) {
+      seenSummary = true;
+      pendingNamePrefix = "";
       tipMinor += lastToken.minor;
       continue;
     }
 
     // 5. Discount / Round-off
     if (isDiscountLine) {
+      seenSummary = true;
+      pendingNamePrefix = "";
       discountMinor += lastToken.minor;
+      continue;
+    }
+
+    // Post-summary standalone total number (when OCR missed "Total:" label on left)
+    if (seenSummary && tokens.length === 1 && !/[a-zA-Z]{3,}/.test(line)) {
+      if (lastToken.minor > totalMinor) {
+        totalToken = lastToken;
+        totalMinor = lastToken.minor;
+      }
+      continue;
+    }
+
+    // Reject phone numbers or post-summary orphan numbers
+    if (tokens.length === 1 && /^\d{7,12}$/.test(lastToken.raw.replace(/,/g, ""))) {
+      pendingNamePrefix = "";
       continue;
     }
 
@@ -358,35 +420,73 @@ export function parseReceiptText(rawText: string, defaultCurrency = "INR"): OcrR
     let parsedUnitPriceMinor: number | undefined;
     let parsedQty = 1;
     let nameEnd = lastToken.start;
+    let matchedPattern = false;
 
     if (tokens.length >= 3) {
-      // e.g. [unitPrice] [qty] [lineTotal]
-      const unitTok = tokens[tokens.length - 3]!;
-      const qtyTok = tokens[tokens.length - 2]!;
-      const qtyVal = !qtyTok.hasDecimal ? Math.round(qtyTok.minor / 10 ** decimals) : 0;
-      if (qtyVal >= 1 && qtyVal <= 99) {
-        const unitCands = priceCandidates(unitTok, decimals, allowRupeeArtifact);
+      const tA = tokens[tokens.length - 3]!;
+      const tB = tokens[tokens.length - 2]!;
+
+      // Pattern 6A: [Qty] [Rate] [Total] (e.g. "Tandoori chicken  1  295.00  309.75" or "Tandoori Roti  1  3000  31.50")
+      const qtyFirst = !tA.hasDecimal ? Math.round(tA.minor / 10 ** decimals) : 0;
+      if (qtyFirst >= 1 && qtyFirst <= 50 && !tA.raw.includes(",")) {
+        const rateCands = priceCandidates(tB, decimals, allowRupeeArtifact);
         const totalCands = priceCandidates(lastToken, decimals, allowRupeeArtifact);
-        let matched = false;
-        for (const u of unitCands) {
-          for (const t of totalCands) {
-            if (u > 0 && t > 0 && Math.abs(u * qtyVal - t) <= 2) {
-              parsedUnitPriceMinor = u;
-              parsedQty = qtyVal;
-              parsedPriceMinor = t;
-              nameEnd = unitTok.start;
-              matched = true;
+        // Prefer exact Rate*Qty==Total first, then Rate*Qty within tax markup (1.0x..1.35x)
+        for (const r of rateCands) {
+          for (const tot of totalCands) {
+            if (r > 0 && tot > 0 && Math.abs(r * qtyFirst - tot) <= 2) {
+              parsedQty = qtyFirst;
+              parsedUnitPriceMinor = r;
+              parsedPriceMinor = tot;
+              nameEnd = tA.start;
+              matchedPattern = true;
               break;
             }
           }
-          if (matched) break;
+          if (matchedPattern) break;
+        }
+        if (!matchedPattern) {
+          for (const r of rateCands) {
+            for (const tot of totalCands) {
+              if (r > 0 && tot >= r * qtyFirst && tot <= Math.round(r * qtyFirst * 1.55)) {
+                parsedQty = qtyFirst;
+                parsedUnitPriceMinor = r;
+                parsedPriceMinor = tot;
+                nameEnd = tA.start;
+                matchedPattern = true;
+                break;
+              }
+            }
+            if (matchedPattern) break;
+          }
+        }
+      }
+
+      // Pattern 6B: [Rate] [Qty] [Total] (e.g. "Cold Coffee  280.00  2  560.00")
+      if (!matchedPattern) {
+        const qtyMid = !tB.hasDecimal ? Math.round(tB.minor / 10 ** decimals) : 0;
+        if (qtyMid >= 1 && qtyMid <= 99) {
+          const unitCands = priceCandidates(tA, decimals, allowRupeeArtifact);
+          const totalCands = priceCandidates(lastToken, decimals, allowRupeeArtifact);
+          for (const u of unitCands) {
+            for (const tot of totalCands) {
+              if (u > 0 && tot > 0 && Math.abs(u * qtyMid - tot) <= 2) {
+                parsedUnitPriceMinor = u;
+                parsedQty = qtyMid;
+                parsedPriceMinor = tot;
+                nameEnd = tA.start;
+                matchedPattern = true;
+                break;
+              }
+            }
+            if (matchedPattern) break;
+          }
         }
       }
     }
 
-    if (parsedUnitPriceMinor === undefined && tokens.length >= 2) {
+    if (!matchedPattern && tokens.length >= 2) {
       const prevTok = tokens[tokens.length - 2]!;
-      // Check [qty] [lineTotal] (e.g. "Butter Chicken 2 780.00")
       const prevAsInt = !prevTok.hasDecimal ? Math.round(prevTok.minor / 10 ** decimals) : 0;
       if (prevAsInt >= 1 && prevAsInt <= 50 && !prevTok.raw.includes(",")) {
         parsedQty = prevAsInt;
@@ -394,34 +494,38 @@ export function parseReceiptText(rawText: string, defaultCurrency = "INR"): OcrR
         if (unitGuess > 0) parsedUnitPriceMinor = unitGuess;
         nameEnd = prevTok.start;
       } else if (prevTok.hasDecimal || prevTok.minor >= 1000) {
-        // Check [unitPrice] [lineTotal] when OCR skipped the thin Qty column
         const unitCands = priceCandidates(prevTok, decimals, allowRupeeArtifact);
         const totalCands = priceCandidates(lastToken, decimals, allowRupeeArtifact);
-        let matched = false;
         for (const u of unitCands) {
-          for (const t of totalCands) {
-            if (u > 0 && t >= u && t % u === 0) {
-              const q = t / u;
+          for (const tot of totalCands) {
+            if (u > 0 && tot >= u && tot % u === 0) {
+              const q = tot / u;
               if (q >= 1 && q <= 50) {
                 parsedUnitPriceMinor = u;
                 parsedQty = q;
-                parsedPriceMinor = t;
+                parsedPriceMinor = tot;
                 nameEnd = prevTok.start;
-                matched = true;
+                matchedPattern = true;
                 break;
               }
             }
           }
-          if (matched) break;
+          if (matchedPattern) break;
         }
       }
     }
 
-    if (parsedPriceMinor <= 0) continue;
+    if (parsedPriceMinor <= 0) {
+      pendingNamePrefix = "";
+      continue;
+    }
 
     let name = line.slice(0, nameEnd).trim();
+    if (pendingNamePrefix) {
+      name = `${pendingNamePrefix} ${name}`.trim();
+      pendingNamePrefix = "";
+    }
 
-    // Check leading quantity (e.g. "2x Paneer Tikka" or "2 Paneer Tikka")
     if (parsedQty === 1) {
       const qtyLeading = /^(\d+)\s*[x×]\s+/i.exec(name);
       if (qtyLeading) {
@@ -433,6 +537,7 @@ export function parseReceiptText(rawText: string, defaultCurrency = "INR"): OcrR
     name = cleanDishName(name);
     if (
       name.length >= 2 &&
+      /[a-zA-Z]{2,}/.test(name) &&
       !/^(total|balance|cash|upi|card|date|change|subtotal|sub-total|gstin|mode|invoice|table|name|receipt)$/i.test(name)
     ) {
       items.push({
@@ -446,9 +551,21 @@ export function parseReceiptText(rawText: string, defaultCurrency = "INR"): OcrR
     }
   }
 
+  // Reconcile decimal-dropped line prices against subtotal/total if any line exceeds known bill total
+  const billReference = totalMinor > 0 ? totalMinor : subtotalMinor;
+  if (billReference > 0) {
+    for (const it of items) {
+      if (it.priceMinor > billReference * 2 && it.priceMinor >= 100_00) {
+        it.priceMinor = Math.round(it.priceMinor / 100);
+      }
+      if (it.unitPriceMinor && it.unitPriceMinor > billReference * 2 && it.unitPriceMinor >= 100_00) {
+        it.unitPriceMinor = Math.round(it.unitPriceMinor / 100);
+      }
+    }
+  }
+
   const computedItemsSubtotal = items.reduce((sum, item) => sum + item.priceMinor, 0);
 
-  // Reconcile subtotal/total against leading-`2` rupee artifact if present
   if (subtotalToken && computedItemsSubtotal > 0) {
     const subCands = priceCandidates(subtotalToken, decimals, allowRupeeArtifact);
     const exactMatch = subCands.find((c) => Math.abs(c - computedItemsSubtotal) <= 200);
@@ -463,6 +580,15 @@ export function parseReceiptText(rawText: string, defaultCurrency = "INR"): OcrR
       totalMinor = exactMatch;
     } else if (subtotalMinor > 0 && totCands.some((c) => Math.abs(c - (subtotalMinor + taxMinor + tipMinor - discountMinor)) <= 200)) {
       totalMinor = totCands.find((c) => Math.abs(c - (subtotalMinor + taxMinor + tipMinor - discountMinor)) <= 200)!;
+    }
+  }
+
+  // If itemized line totals already include baked-in tax (e.g. Rate + 5% S.Tax = lineTotal) and adding full `taxMinor` overshoots `totalMinor`,
+  // keep `taxMinor` equal to the remaining delta (`totalMinor - computedItemsSubtotal`) so Grand Total stays exact.
+  if (totalMinor > 0 && computedItemsSubtotal > 0 && computedItemsSubtotal <= totalMinor && computedItemsSubtotal + taxMinor > totalMinor + 200) {
+    const delta = totalMinor - computedItemsSubtotal;
+    if (delta >= 0 && delta < taxMinor) {
+      taxMinor = delta;
     }
   }
 
@@ -503,7 +629,11 @@ export function normalizeOcrResult(
   source: "gemini" | "tesseract" | "regex" = "gemini",
 ): OcrReceiptResult {
   const currency = typeof raw.currency === "string" && raw.currency.length === 3 ? raw.currency.toUpperCase() : defaultCurrency;
-  const toSafeMinor = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.round(v) : 0);
+  const toSafeMinor = (v: unknown) => {
+    if (typeof v === "number" && Number.isFinite(v) && v >= 0) return Math.round(v);
+    if (typeof v === "string" && /^\d+(?:\.\d+)?$/.test(v.trim())) return Math.round(Number(v.trim()));
+    return 0;
+  };
 
   const rawItems = Array.isArray(raw.items) ? raw.items : [];
   const items: OcrReceiptItem[] = rawItems

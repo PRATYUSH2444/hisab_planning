@@ -55,6 +55,7 @@ import { CurrencyPicker } from "../components/CurrencyPicker";
 import { ConfirmSheet, ErrorNote, Loading, Sheet } from "../components/feedback";
 import { CATEGORY_ICONS, GroupIcon } from "../components/icons";
 import { Money } from "../components/Money";
+import { ReceiptCropModal } from "../components/ReceiptCropModal";
 import { Card, PrimaryButton, Screen } from "../components/Screen";
 import { cn, todayIso } from "../lib/format";
 import { encodeReceiptImageForAi, extractReceiptText } from "../lib/ocrClient";
@@ -178,6 +179,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
   const [ocrUploading, setOcrUploading] = useState(false);
   const [ocrProgress, setOcrProgress] = useState<number>(0);
   const [ocrError, setOcrError] = useState<string | null>(null);
+  const [cropFile, setCropFile] = useState<File | null>(null);
   const [pasteModalOpen, setPasteModalOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
 
@@ -369,12 +371,11 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
             ref={fileRef}
             type="file"
             accept="image/*"
-            capture="environment"
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];
               e.target.value = "";
-              if (f) void handleReceiptPick(f);
+              if (f) setCropFile(f);
             }}
           />
           <button
@@ -997,6 +998,15 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
           );
         })()}
       </Sheet>
+
+      <ReceiptCropModal
+        file={cropFile}
+        onCancel={() => setCropFile(null)}
+        onConfirm={(cropped) => {
+          setCropFile(null);
+          void handleReceiptPick(cropped);
+        }}
+      />
 
       {expense && (
         <ConfirmSheet

@@ -185,6 +185,17 @@ describe("Hisab Microservices E2E", () => {
     expect(indianOcrRes.body.totalMinor).toBe(441000);
     expect(indianOcrRes.body.extractionSource).toBe("tesseract");
 
+    // Photographed thermal receipt with Qty-Rate-Total columns, wrapped dish names, DD-Mon-YY date
+    const thermalOcrRes = await A("POST", "/ai/ocr-receipt", {
+      text: `Liquor Street\n11/2 Sector- 37,\nFaridabad-121003.\nInvoice Number: IN001001259\nInvoice Date: 20-May-18 22:55\nItem Qty. Rate Total\nTandoori chicken 1 295.00 309.75\nLasooni Dal Tadka 1 27500 288.75\nHYDERABADI MURG\nBIRYANI 1 37500 39375\nTandoori Roti all food\nless spicy 2 30.00 63.00\nTandoori Roti 1 3000 31.50\nTotal Qty: 6\nSub Total 1,035.00\ncesT@2.6 25.89\nSGST@2.5 25.89\n1,139.00`,
+      currency: "INR",
+      source: "tesseract",
+    });
+    expect(thermalOcrRes.status).toBe(200);
+    expect(thermalOcrRes.body.merchant).toBe("Liquor Street");
+    expect(thermalOcrRes.body.items.length).toBe(5);
+    expect(thermalOcrRes.body.totalMinor).toBe(113900);
+
     // Soft delete + 1-tap Revert
     expect((await A("DELETE", `/expenses/${exp.body.id}`)).status).toBe(200);
     const act = await A("GET", "/activity");

@@ -121,4 +121,53 @@ describe("Receipt OCR & Itemized Splitting", () => {
     expect(res.totalMinor).toBe(441000);
     expect(res.confidence).toBe("high");
   });
+
+  it("parses thermal restaurant receipt with Qty-Rate-Total columns, wrapped dish names, DD-Mon-YY date, and Total Qty", () => {
+    const rawThermalOcr = `
+      — ss ee —————
+      Liquor Street
+      (ODVJH Private Limited)
+      11/2 Sector- 37,
+      Faridabad-121003.
+      Ph. No. : 0129-4360377, 9311111116
+      GSTIN : 06AACCO6344G1ZJ
+      Invoice Number:         IN001001259
+      Invaice Date:            20-May-18 22:55
+      Item      Qty. Rate Total
+      Tandoori chicken              1 295.00 309.75
+      Lasooni Dal Tadka            1 27500 288.75
+      HYDERABADI MURG
+      BIRYANI     1 37500 39375
+      Tandoori Roti all food
+      less spicy    2 30.00 63.00
+      Tandoori Roti               1 3000 31.50
+      Total Qty:                                                6
+      Sub Total                                       1,035.00
+      cesT@2.5                                        25.89
+      SGST@2.5                                  25.89
+      S.Tax                                     51.75
+      1,139.00
+    `;
+
+    const res = parseReceiptText(rawThermalOcr, "INR");
+    expect(res.merchant).toBe("Liquor Street");
+    expect(res.address).toContain("11/2 Sector- 37");
+    expect(res.address).toContain("Faridabad-121003");
+    expect(res.invoiceNo).toBe("IN001001259");
+    expect(res.date).toBe("2018-05-20");
+    expect(res.items.length).toBe(5);
+    expect(res.items[0]?.name).toBe("Tandoori chicken");
+    expect(res.items[0]?.priceMinor).toBe(30975);
+    expect(res.items[2]?.name).toBe("HYDERABADI MURG BIRYANI");
+    expect(res.items[2]?.priceMinor).toBe(39375);
+    expect(res.items[3]?.name).toBe("Tandoori Roti all food less spicy");
+    expect(res.items[3]?.qty).toBe(2);
+    expect(res.items[3]?.priceMinor).toBe(6300);
+    expect(res.items[4]?.name).toBe("Tandoori Roti");
+    expect(res.items[4]?.priceMinor).toBe(3150);
+    expect(res.totalMinor).toBe(113900);
+    // 108675 (items) + 5225 (remaining GST delta) = 113900
+    expect(res.items.reduce((s, i) => s + i.priceMinor, 0) + res.taxMinor).toBe(113900);
+    expect(res.confidence).toBe("high");
+  });
 });

@@ -252,6 +252,12 @@ const hi: DeepString<Translations> = {
     sourceGemini: "Gemini AI विज़न",
     sourceLocal: "लोकल OCR",
     sourceText: "टेक्स्ट पार्स",
+    cropTitle: "रसीद क्रॉप करें",
+    cropHint: "बाहरी हिस्सा हटाकर केवल बिल के आइटम चुनें।",
+    rotate: "90° घुमाएं",
+    resetCrop: "पूरा",
+    scanCropped: "रसीद स्कैन करें",
+    useFull: "पूरी फोटो इस्तेमाल करें",
   },
   expense: {
     title: "खर्च जोड़ें",

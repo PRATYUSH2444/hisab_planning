@@ -246,6 +246,12 @@ const en = {
     sourceGemini: "Gemini AI Vision",
     sourceLocal: "Local OCR",
     sourceText: "Parsed Text",
+    cropTitle: "Crop Receipt",
+    cropHint: "Drag corners around the bill only — skip background & headers.",
+    rotate: "Rotate 90°",
+    resetCrop: "Full",
+    scanCropped: "Scan Receipt",
+    useFull: "Use full image",
   },
   expense: {
     title: "Add expense",

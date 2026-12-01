@@ -1,5 +1,5 @@
 /**
- * Client-side zero-cost receipt OCR using HTML5 Canvas preprocessing + Tesseract.js WebAssembly,
+ * Client-side zero-cost receipt OCR using adaptive Canvas preprocessing + Tesseract.js WebAssembly,
  * plus compact image encoding for optional Gemini Vision server extraction.
  */
 
@@ -41,29 +41,45 @@ async function preprocessReceiptImage(file: File): Promise<Blob> {
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(bitmap, pad, pad, targetW, targetH);
 
-    // Grayscale + auto-invert dark-mode receipts + gentle contrast preserving decimals
+    // Grayscale + auto-invert dark receipts + percentile histogram stretch
     const imgData = ctx.getImageData(pad, pad, targetW, targetH);
     const data = imgData.data;
+    const pixelCount = data.length / 4;
+    const grays = new Uint8Array(pixelCount);
+    const hist = new Uint32Array(256);
 
     let lumSum = 0;
-    let sampleCount = 0;
-    for (let i = 0; i < data.length; i += 16) {
-      lumSum += 0.299 * data[i]! + 0.587 * data[i + 1]! + 0.114 * data[i + 2]!;
-      sampleCount += 1;
+    for (let p = 0, i = 0; p < pixelCount; p += 1, i += 4) {
+      const g = Math.round(0.299 * data[i]! + 0.587 * data[i + 1]! + 0.114 * data[i + 2]!);
+      grays[p] = g;
+      lumSum += g;
     }
-    const isDarkBackground = sampleCount > 0 && lumSum / sampleCount < 115;
-    const contrast = 1.15;
 
-    for (let i = 0; i < data.length; i += 4) {
-      const r = data[i]!;
-      const g = data[i + 1]!;
-      const b = data[i + 2]!;
-      let gray = 0.299 * r + 0.587 * g + 0.114 * b;
-      if (isDarkBackground) gray = 255 - gray;
-      const stretched = Math.max(0, Math.min(255, (gray - 128) * contrast + 128));
-      data[i] = stretched;
-      data[i + 1] = stretched;
-      data[i + 2] = stretched;
+    const isDarkBackground = pixelCount > 0 && lumSum / pixelCount < 115;
+    for (let p = 0; p < pixelCount; p += 1) {
+      const g = isDarkBackground ? 255 - grays[p]! : grays[p]!;
+      grays[p] = g;
+      hist[g]! += 1;
+    }
+
+    // Stretch [2nd percentile .. 88th percentile] -> [0 .. 255] so dim thermal paper becomes pure white
+    const lowTarget = Math.floor(pixelCount * 0.02);
+    const highTarget = Math.floor(pixelCount * 0.88);
+    let acc = 0;
+    let low = 0;
+    let high = 255;
+    for (let v = 0; v < 256; v += 1) {
+      acc += hist[v]!;
+      if (acc <= lowTarget) low = v;
+      if (acc <= highTarget) high = v;
+    }
+    const span = Math.max(40, high - low);
+
+    for (let p = 0, i = 0; p < pixelCount; p += 1, i += 4) {
+      const normalized = Math.max(0, Math.min(255, Math.round(((grays[p]! - low) * 255) / span)));
+      data[i] = normalized;
+      data[i + 1] = normalized;
+      data[i + 2] = normalized;
     }
 
     ctx.putImageData(imgData, pad, pad);
@@ -90,7 +106,7 @@ export async function encodeReceiptImageForAi(file: File): Promise<EncodedReceip
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
       ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      const dataUrl = canvas.toDataURL("image/jpeg", 0.86);
+      const dataUrl = canvas.toDataURL("image/jpeg", 0.88);
       const base64 = dataUrl.split(",")[1];
       return base64 ? { imageBase64: base64, mimeType: "image/jpeg" } : null;
     } finally {
