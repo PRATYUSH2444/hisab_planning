@@ -9,7 +9,17 @@ import { Hono } from "hono";
 import { getCookie } from "hono/cookie";
 import { cors } from "hono/cors";
 
-const PUBLIC_PATHS = new Set(["/api/health", "/api/config", "/api/auth/google", "/api/auth/apple", "/api/auth/email/start", "/api/auth/email/verify", "/api/auth/logout"]);
+const PUBLIC_PATHS = new Set([
+  "/api/health",
+  "/api/config",
+  "/api/auth/google",
+  "/api/auth/apple",
+  "/api/auth/register",
+  "/api/auth/login",
+  "/api/auth/email/start",
+  "/api/auth/email/verify",
+  "/api/auth/logout",
+]);
 
 export function createGatewayApp() {
   const app = new Hono<ServiceEnv>();

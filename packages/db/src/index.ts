@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
   email TEXT NOT NULL UNIQUE,
   name TEXT NOT NULL,
+  password_hash TEXT,
   google_sub TEXT UNIQUE,
   apple_sub TEXT UNIQUE,
   avatar TEXT,
@@ -25,6 +26,7 @@ CREATE TABLE IF NOT EXISTS users (
   notify_payment BOOLEAN NOT NULL DEFAULT true,
   created_at BIGINT NOT NULL
 );
+ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT;
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id),

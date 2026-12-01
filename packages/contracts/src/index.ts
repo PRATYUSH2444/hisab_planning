@@ -61,6 +61,7 @@ export interface AppConfig {
   googleClientId: string | null;
   appleClientId: string | null;
   emailLogin: boolean;
+  passwordLogin: boolean;
   turnstileSiteKey: string | null;
 }
 

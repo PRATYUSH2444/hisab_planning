@@ -1,3 +1,4 @@
+import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { LANGS, type AppConfig, type Lang, type User } from "@hisab/contracts";
 import { isCurrency } from "@hisab/core";
 import { emailOtps, getDb, sessions, tripMembers, users } from "@hisab/db";
@@ -34,6 +35,37 @@ export function toUser(row: typeof users.$inferSelect): User {
 
 function langOf(v: unknown): Lang {
   return LANGS.includes(v as Lang) ? (v as Lang) : "en";
+}
+
+function hashPassword(password: string): string {
+  const salt = randomBytes(16).toString("hex");
+  const hash = scryptSync(password, salt, 64).toString("hex");
+  return `${salt}:${hash}`;
+}
+
+function verifyPassword(password: string, stored: string): boolean {
+  const [salt, hashHex] = stored.split(":");
+  if (!salt || !hashHex) return false;
+  const derived = scryptSync(password, salt, 64);
+  const expected = Buffer.from(hashHex, "hex");
+  if (derived.length !== expected.length) return false;
+  return timingSafeEqual(derived, expected);
+}
+
+async function claimOpenSeats(db: Awaited<ReturnType<typeof getDb>>, user: typeof users.$inferSelect) {
+  const openSeats = await db
+    .select()
+    .from(tripMembers)
+    .where(and(isNull(tripMembers.userId), eq(tripMembers.email, user.email)));
+  for (const seat of openSeats) {
+    const existing = await db
+      .select()
+      .from(tripMembers)
+      .where(and(eq(tripMembers.tripId, seat.tripId), eq(tripMembers.userId, user.id)));
+    if (existing.length === 0) {
+      await db.update(tripMembers).set({ userId: user.id }).where(eq(tripMembers.id, seat.id));
+    }
+  }
 }
 
 function nameFromEmail(address: string): string {
@@ -96,20 +128,7 @@ async function findOrCreateUser(who: { email: string; name: string; googleSub?: 
     user = (await db.select().from(users).where(eq(users.id, id)))[0]!;
   }
 
-  // Auto-claim any unclaimed placeholder seats matching this email.
-  const openSeats = await db
-    .select()
-    .from(tripMembers)
-    .where(and(isNull(tripMembers.userId), eq(tripMembers.email, user.email)));
-  for (const seat of openSeats) {
-    const existing = await db
-      .select()
-      .from(tripMembers)
-      .where(and(eq(tripMembers.tripId, seat.tripId), eq(tripMembers.userId, user.id)));
-    if (existing.length === 0) {
-      await db.update(tripMembers).set({ userId: user.id }).where(eq(tripMembers.id, seat.id));
-    }
-  }
+  await claimOpenSeats(db, user);
 
   return user;
 }
@@ -138,9 +157,58 @@ export function createAuthApp() {
       googleClientId: process.env.GOOGLE_CLIENT_ID ?? null,
       appleClientId: process.env.APPLE_CLIENT_ID ?? null,
       emailLogin: emailConfigured() || process.env.DEV_LOGIN === "1" || process.env.NODE_ENV !== "production",
+      passwordLogin: true,
       turnstileSiteKey: process.env.CLOUDFLARE_TURNSTILE_SITE_KEY ?? null,
     }),
   );
+
+  app.post("/auth/register", async (c) => {
+    const body = await readRawJson(c);
+    if (typeof body.email !== "string") throw new ApiError(400, "invalid_email");
+    const address = body.email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) throw new ApiError(400, "invalid_email");
+    if (typeof body.password !== "string" || body.password.length < 8 || body.password.length > 128) {
+      throw new ApiError(400, "password_too_short");
+    }
+
+    const db = await getDb();
+    const existing = (await db.select().from(users).where(eq(users.email, address)))[0];
+    if (existing) throw new ApiError(409, "email_taken");
+
+    const id = newId();
+    const displayName =
+      typeof body.name === "string" && body.name.trim() ? body.name.trim().slice(0, 80) : nameFromEmail(address);
+    await db.insert(users).values({
+      id,
+      email: address,
+      name: displayName,
+      passwordHash: hashPassword(body.password),
+      lang: langOf(body.lang),
+      createdAt: Date.now(),
+    });
+    const user = (await db.select().from(users).where(eq(users.id, id)))[0]!;
+    await claimOpenSeats(db, user);
+    const token = await startSession(c, user.id);
+    return c.json({ ...toUser(user), token }, 201);
+  });
+
+  app.post("/auth/login", async (c) => {
+    const body = await readRawJson(c);
+    if (typeof body.email !== "string" || typeof body.password !== "string") {
+      throw new ApiError(401, "invalid_credentials");
+    }
+    const address = body.email.trim().toLowerCase();
+    if (!address || !body.password) throw new ApiError(401, "invalid_credentials");
+
+    const db = await getDb();
+    const user = (await db.select().from(users).where(eq(users.email, address)))[0];
+    if (!user || !user.passwordHash || !verifyPassword(body.password, user.passwordHash)) {
+      throw new ApiError(401, "invalid_credentials");
+    }
+    await claimOpenSeats(db, user);
+    const token = await startSession(c, user.id);
+    return c.json({ ...toUser(user), token });
+  });
 
   app.post("/auth/google", async (c) => {
     const clientId = process.env.GOOGLE_CLIENT_ID;

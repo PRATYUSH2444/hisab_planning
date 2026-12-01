@@ -37,8 +37,26 @@ describe("Hisab Microservices E2E", () => {
     const B = makeClient();
     const X = makeClient();
 
-    expect((await A("GET", "/config")).body.emailLogin).toBe(true);
+    const cfg = await A("GET", "/config");
+    expect(cfg.body.emailLogin).toBe(true);
+    expect(cfg.body.passwordLogin).toBe(true);
     expect((await A("GET", "/me")).status).toBe(401);
+
+    // Password registration & login (works in production even without RESEND_API_KEY)
+    const P = makeClient();
+    const pEmail = `pwd.${tag}@example.com`;
+    expect((await P("POST", "/auth/register", { email: pEmail, password: "short" })).status).toBe(400);
+    const reg = await P("POST", "/auth/register", { email: pEmail, password: "secretpassword123", name: "Priya", lang: "en" });
+    expect(reg.status).toBe(201);
+    expect(reg.body.token).toBeTruthy();
+    expect(reg.body.name).toBe("Priya");
+    expect((await P("POST", "/auth/register", { email: pEmail, password: "secretpassword123" })).status).toBe(409);
+    const P2 = makeClient();
+    expect((await P2("POST", "/auth/login", { email: pEmail, password: "wrongpassword" })).status).toBe(401);
+    const pwdLogin = await P2("POST", "/auth/login", { email: pEmail, password: "secretpassword123" });
+    expect(pwdLogin.status).toBe(200);
+    expect(pwdLogin.body.email).toBe(pEmail);
+    expect((await P2("GET", "/me")).status).toBe(200);
 
     await login(A, `asha.${tag}@example.com`);
     const bEmail = `bala.${tag}@example.com`;

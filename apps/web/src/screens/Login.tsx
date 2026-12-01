@@ -1,16 +1,25 @@
 import { api, signedIn, useConfig, useMe } from "@hisab/api-client";
 import type { User } from "@hisab/contracts";
-import { ArrowLeftIcon, EnvelopeSimpleIcon } from "@phosphor-icons/react";
+import {
+  ArrowLeftIcon,
+  EnvelopeSimpleIcon,
+  EyeIcon,
+  EyeSlashIcon,
+  LockKeyIcon,
+  SparkleIcon,
+  UserPlusIcon,
+} from "@phosphor-icons/react";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Navigate, useSearchParams } from "react-router";
-import { inputClass } from "../components/controls";
-import { ErrorNote, Loading } from "../components/feedback";
+import { Segmented, inputClass } from "../components/controls";
+import { ErrorNote } from "../components/feedback";
 import { LanguageToggle } from "../components/LanguageToggle";
 import { LogoMark } from "../components/Logo";
 import { PrimaryButton } from "../components/Screen";
 import { ThemeToggle } from "../components/ThemeToggle";
+import { cn } from "../lib/format";
 
 const CODE_LENGTH = 6;
 const RESEND_SECONDS = 30;
@@ -113,13 +122,22 @@ function CodeInput({ value, onChange }: { value: string; onChange: (v: string) =
   );
 }
 
+type AuthFlow = "login" | "register" | "otp";
+
 export function Login() {
   const { t, i18n } = useTranslation();
   const [params] = useSearchParams();
   const me = useMe();
   const config = useConfig();
-  const [step, setStep] = useState<"email" | "code">("email");
+
+  const [flow, setFlow] = useState<AuthFlow>("login");
+  const [otpStep, setOtpStep] = useState<"email" | "code">("email");
+
+  const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+
   const [code, setCode] = useState("");
   const [wait, setWait] = useState(0);
   const [devCode, setDevCode] = useState(false);
@@ -131,20 +149,33 @@ export function Login() {
   }, [wait]);
 
   const lang = i18n.language;
+
   const google = useMutation({
     mutationFn: (credential: string) => api<User & { token?: string }>("POST", "/auth/google", { credential, lang }),
     onSuccess: signedIn,
   });
-  const start = useMutation({
+
+  const passwordSignIn = useMutation({
+    mutationFn: () => api<User & { token?: string }>("POST", "/auth/login", { email, password, lang }),
+    onSuccess: signedIn,
+  });
+
+  const passwordRegister = useMutation({
+    mutationFn: () => api<User & { token?: string }>("POST", "/auth/register", { name, email, password, lang }),
+    onSuccess: signedIn,
+  });
+
+  const startOtp = useMutation({
     mutationFn: () => api<{ devCode?: string }>("POST", "/auth/email/start", { email, lang }),
     onSuccess: (res) => {
-      setStep("code");
+      setOtpStep("code");
       setCode(res.devCode ?? "");
       setDevCode(res.devCode !== undefined);
       setWait(RESEND_SECONDS);
     },
   });
-  const verify = useMutation({
+
+  const verifyOtp = useMutation({
     mutationFn: () => api<User & { token?: string }>("POST", "/auth/email/verify", { email, code, lang }),
     onSuccess: signedIn,
   });
@@ -155,72 +186,258 @@ export function Login() {
     return <Navigate to={safe} replace />;
   }
 
+  const switchFlow = (nextFlow: AuthFlow) => {
+    setFlow(nextFlow);
+    setOtpStep("email");
+    passwordSignIn.reset();
+    passwordRegister.reset();
+    startOtp.reset();
+    verifyOtp.reset();
+  };
+
   const submit = (run: () => void) => (e: FormEvent) => {
     e.preventDefault();
     run();
   };
 
+  const emailOtpEnabled = config.data?.emailLogin ?? false;
+
   return (
-    <div className="flex min-h-dvh flex-col">
+    <div className="flex min-h-dvh flex-col bg-canvas text-ink">
       <div className="mx-auto flex w-full max-w-sm items-center justify-end gap-2 px-5 pt-4">
         <ThemeToggle />
         <LanguageToggle />
       </div>
-      <main className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center px-5 pb-10">
-        <div className="mb-8 text-center">
-          <LogoMark size={64} className="mx-auto mb-5 rounded-2xl shadow-float" />
+
+      <main className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center px-5 pb-10 pt-2">
+        <div className="mb-7 text-center">
+          <LogoMark size={64} className="mx-auto mb-4 rounded-2xl shadow-float" />
           <h1 className="text-3xl font-extrabold tracking-tight text-brand-900">{t("app.name")}</h1>
-          <p className="mt-2 text-sm text-muted">{t("app.tagline")}</p>
+          <p className="mt-1.5 text-sm text-muted">{t("app.tagline")}</p>
         </div>
 
         <div className="rounded-card border border-line bg-surface p-5 shadow-card">
-          {config.isPending || me.isPending ? (
-            <Loading className="py-8" />
-          ) : step === "email" ? (
+          {config.isPending && (
+            <div className="mb-4 flex items-center justify-center gap-2 rounded-xl border border-line bg-canvas/70 px-3 py-2 text-xs font-medium text-muted">
+              <span className="size-2 animate-pulse rounded-full bg-brand-600" />
+              <span>{t("login.wakingServer")}</span>
+            </div>
+          )}
+
+          {config.isError && (
+            <div className="mb-4 flex items-center justify-between rounded-xl border border-owe-300/60 bg-owe-50 px-3 py-2 text-xs font-medium text-owe-600">
+              <span>{t("errors.load")}</span>
+              <button
+                type="button"
+                onClick={() => void config.refetch()}
+                className="font-bold underline"
+              >
+                {t("common.retry")}
+              </button>
+            </div>
+          )}
+
+          {flow !== "otp" ? (
             <div className="space-y-5">
               {config.data?.googleClientId && (
-                <div className="space-y-3">
-                  <GoogleButton clientId={config.data.googleClientId} onCredential={(c) => google.mutate(c)} />
-                  <ErrorNote error={google.error} />
-                </div>
+                <>
+                  <div className="space-y-3">
+                    <GoogleButton clientId={config.data.googleClientId} onCredential={(c) => google.mutate(c)} />
+                    <ErrorNote error={google.error} />
+                  </div>
+                  <div className="flex items-center gap-3 text-xs font-semibold uppercase tracking-wider text-muted">
+                    <span className="h-px flex-1 bg-line" />
+                    {t("login.or")}
+                    <span className="h-px flex-1 bg-line" />
+                  </div>
+                </>
               )}
-              {config.data?.googleClientId && config.data?.emailLogin && (
-                <div className="flex items-center gap-3 text-sm text-muted">
-                  <span className="h-px flex-1 bg-line" />
-                  {t("login.or")}
-                  <span className="h-px flex-1 bg-line" />
-                </div>
-              )}
-              {config.data?.emailLogin && (
-                <form onSubmit={submit(() => start.mutate())} className="space-y-3">
-                  <label htmlFor="email" className="block px-1 text-sm font-semibold text-muted">
-                    {t("login.emailLabel")}
-                  </label>
-                  <input
-                    id="email"
-                    type="email"
-                    required
-                    autoComplete="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder={t("login.emailPlaceholder")}
-                    className={inputClass}
-                  />
-                  <ErrorNote error={start.error} />
-                  <PrimaryButton type="submit" disabled={start.isPending}>
-                    <EnvelopeSimpleIcon size={20} weight="bold" />
-                    {t("login.sendCode")}
+
+              <Segmented
+                label={t("login.signIn")}
+                value={flow}
+                onChange={(v) => switchFlow(v)}
+                options={[
+                  { value: "login", label: t("login.signIn") },
+                  { value: "register", label: t("login.createAccount") },
+                ]}
+              />
+
+              {flow === "login" ? (
+                <form onSubmit={submit(() => passwordSignIn.mutate())} className="space-y-3.5">
+                  <div>
+                    <label htmlFor="login-email" className="mb-1.5 block px-1 text-xs font-semibold uppercase tracking-wide text-muted">
+                      {t("login.emailLabel")}
+                    </label>
+                    <input
+                      id="login-email"
+                      type="email"
+                      required
+                      autoComplete="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder={t("login.emailPlaceholder")}
+                      className={inputClass}
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="login-password" className="mb-1.5 block px-1 text-xs font-semibold uppercase tracking-wide text-muted">
+                      {t("login.passwordLabel")}
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="login-password"
+                        type={showPassword ? "text" : "password"}
+                        required
+                        autoComplete="current-password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder={t("login.passwordPlaceholder")}
+                        className={cn(inputClass, "pr-11")}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        aria-label={showPassword ? t("login.hidePassword") : t("login.showPassword")}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-muted transition hover:text-ink"
+                      >
+                        {showPassword ? <EyeSlashIcon size={18} weight="bold" /> : <EyeIcon size={18} weight="bold" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <ErrorNote error={passwordSignIn.error} />
+
+                  <PrimaryButton type="submit" disabled={passwordSignIn.isPending || !email.trim() || !password}>
+                    <LockKeyIcon size={18} weight="bold" />
+                    {passwordSignIn.isPending ? t("login.signingIn") : t("login.signInButton")}
+                  </PrimaryButton>
+                </form>
+              ) : (
+                <form onSubmit={submit(() => passwordRegister.mutate())} className="space-y-3.5">
+                  <div>
+                    <label htmlFor="reg-name" className="mb-1.5 block px-1 text-xs font-semibold uppercase tracking-wide text-muted">
+                      {t("login.nameLabel")}
+                    </label>
+                    <input
+                      id="reg-name"
+                      type="text"
+                      required
+                      maxLength={80}
+                      autoComplete="name"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder={t("login.namePlaceholder")}
+                      className={inputClass}
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="reg-email" className="mb-1.5 block px-1 text-xs font-semibold uppercase tracking-wide text-muted">
+                      {t("login.emailLabel")}
+                    </label>
+                    <input
+                      id="reg-email"
+                      type="email"
+                      required
+                      autoComplete="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder={t("login.emailPlaceholder")}
+                      className={inputClass}
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="reg-password" className="mb-1.5 block px-1 text-xs font-semibold uppercase tracking-wide text-muted">
+                      {t("login.passwordLabel")}
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="reg-password"
+                        type={showPassword ? "text" : "password"}
+                        required
+                        minLength={8}
+                        maxLength={128}
+                        autoComplete="new-password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder={t("login.passwordPlaceholder")}
+                        className={cn(inputClass, "pr-11")}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        aria-label={showPassword ? t("login.hidePassword") : t("login.showPassword")}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-muted transition hover:text-ink"
+                      >
+                        {showPassword ? <EyeSlashIcon size={18} weight="bold" /> : <EyeIcon size={18} weight="bold" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <ErrorNote error={passwordRegister.error} />
+
+                  <PrimaryButton type="submit" disabled={passwordRegister.isPending || !email.trim() || password.length < 8}>
+                    <UserPlusIcon size={18} weight="bold" />
+                    {passwordRegister.isPending ? t("login.creatingAccount") : t("login.createButton")}
                   </PrimaryButton>
                 </form>
               )}
+
+              {emailOtpEnabled && (
+                <button
+                  type="button"
+                  onClick={() => switchFlow("otp")}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-line bg-canvas/50 py-2.5 text-xs font-bold text-muted transition hover:border-brand-300 hover:text-ink"
+                >
+                  <SparkleIcon size={14} weight="bold" />
+                  {t("login.useOtp")}
+                </button>
+              )}
             </div>
+          ) : otpStep === "email" ? (
+            <form onSubmit={submit(() => startOtp.mutate())} className="space-y-4">
+              <button
+                type="button"
+                onClick={() => switchFlow("login")}
+                className="-ml-1 inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1 text-xs font-bold text-brand-700 hover:bg-brand-50"
+              >
+                <ArrowLeftIcon size={15} weight="bold" />
+                {t("login.usePassword")}
+              </button>
+
+              <div>
+                <label htmlFor="otp-email" className="mb-1.5 block px-1 text-xs font-semibold uppercase tracking-wide text-muted">
+                  {t("login.emailLabel")}
+                </label>
+                <input
+                  id="otp-email"
+                  type="email"
+                  required
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder={t("login.emailPlaceholder")}
+                  className={inputClass}
+                />
+              </div>
+
+              <ErrorNote error={startOtp.error} />
+
+              <PrimaryButton type="submit" disabled={startOtp.isPending || !email.trim()}>
+                <EnvelopeSimpleIcon size={18} weight="bold" />
+                {t("login.sendCode")}
+              </PrimaryButton>
+            </form>
           ) : (
-            <form onSubmit={submit(() => verify.mutate())}>
+            <form onSubmit={submit(() => verifyOtp.mutate())}>
               <button
                 type="button"
                 onClick={() => {
-                  setStep("email");
-                  verify.reset();
+                  setOtpStep("email");
+                  verifyOtp.reset();
                 }}
                 className="-ml-1 mb-3 inline-flex items-center gap-1.5 rounded-lg px-1 py-1 text-sm font-semibold text-brand-700 hover:bg-brand-50"
               >
@@ -231,8 +448,8 @@ export function Login() {
               <p className="mb-5 mt-1 text-sm text-muted">{devCode ? t("login.devCode") : t("login.codeSent", { email })}</p>
               <CodeInput value={code} onChange={setCode} />
               <div className="mt-5 space-y-3">
-                <ErrorNote error={verify.error ?? start.error} />
-                <PrimaryButton type="submit" disabled={code.length !== CODE_LENGTH || verify.isPending}>
+                <ErrorNote error={verifyOtp.error ?? startOtp.error} />
+                <PrimaryButton type="submit" disabled={code.length !== CODE_LENGTH || verifyOtp.isPending}>
                   {t("login.verify")}
                 </PrimaryButton>
               </div>
@@ -242,10 +459,10 @@ export function Login() {
                 ) : (
                   <button
                     type="button"
-                    disabled={start.isPending}
+                    disabled={startOtp.isPending}
                     onClick={() => {
-                      verify.reset();
-                      start.mutate();
+                      verifyOtp.reset();
+                      startOtp.mutate();
                     }}
                     className="font-semibold text-brand-700 hover:underline"
                   >
@@ -256,6 +473,7 @@ export function Login() {
             </form>
           )}
         </div>
+
         <p className="mt-6 text-center text-xs text-muted">{t("account.free")}</p>
       </main>
     </div>
