@@ -11,7 +11,7 @@ export function LanguageToggle({ size = "sm" }: { size?: "sm" | "lg" }) {
     <div
       role="group"
       aria-label={t("lang.switchTo")}
-      className={cn("inline-flex rounded-full border border-line bg-surface p-0.5", size === "lg" && "w-full")}
+      className={cn("inline-flex rounded-md border border-line bg-surface p-0.5", size === "lg" && "w-full")}
     >
       {LANGUAGES.map((l) => {
         const active = i18n.language === l.code;
@@ -27,9 +27,9 @@ export function LanguageToggle({ size = "sm" }: { size?: "sm" | "lg" }) {
               if (me && me.lang !== l.code) updateMe.mutate({ lang: l.code });
             }}
             className={cn(
-              "rounded-full font-semibold transition-colors",
+              "rounded font-semibold transition-colors",
               size === "sm" ? "min-w-10 px-2.5 py-1 text-xs" : "flex-1 px-4 py-2.5 text-sm",
-              active ? "bg-brand-800 text-white" : "text-muted hover:text-ink",
+              active ? "bg-ink text-canvas" : "text-muted hover:text-ink",
             )}
           >
             {size === "sm" ? l.short : l.label}

@@ -47,14 +47,14 @@ export function Screen({
               type="button"
               onClick={() => (history.length > 1 ? navigate(-1) : navigate(back))}
               aria-label={t("nav.back")}
-              className="-ml-2 inline-flex size-10 items-center justify-center rounded-full text-ink hover:bg-line/60"
+              className="-ml-2 inline-flex size-10 items-center justify-center rounded-md text-ink hover:bg-line/60"
             >
               <ArrowLeftIcon size={22} weight="bold" />
             </button>
           ) : (
             <LogoMark size={32} />
           )}
-          <p className="flex-1 text-lg font-extrabold tracking-tight text-brand-900">{t("app.name")}</p>
+          <p className="flex-1 text-lg font-extrabold tracking-tight text-ink">{t("app.name")}</p>
           <ThemeToggle />
           <LanguageToggle />
         </div>
@@ -69,9 +69,9 @@ export function Screen({
           <div className="mx-auto flex max-w-md justify-end px-4">
             <Link
               to={addExpenseFor === true ? "/expense/new" : `/trips/${addExpenseFor}/expenses/new`}
-              className="pointer-events-auto inline-flex h-14 items-center gap-2 rounded-full bg-brand-800 pl-5 pr-6 font-bold text-white shadow-float transition-transform hover:bg-brand-700 active:scale-[0.97]"
+              className="pointer-events-auto inline-flex h-12 items-center gap-2 rounded-md border border-ink bg-ink px-5 font-bold text-canvas shadow-float transition hover:opacity-90 active:scale-[0.98]"
             >
-              <PlusIcon size={20} weight="bold" />
+              <PlusIcon size={18} weight="bold" />
               {t("expense.title")}
             </Link>
           </div>
@@ -95,7 +95,7 @@ export function Screen({
                   className={({ isActive }) =>
                     cn(
                       "flex h-full flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors",
-                      isActive ? "text-brand-800" : "text-muted hover:text-ink",
+                      isActive ? "text-ink" : "text-muted hover:text-ink",
                     )
                   }
                 >
@@ -131,7 +131,7 @@ export function PrimaryButton({
       type={type}
       disabled={disabled}
       onClick={onClick}
-      className="inline-flex min-h-13 w-full items-center justify-center gap-2 rounded-2xl bg-brand-800 px-5 py-2 text-center font-bold text-white transition hover:bg-brand-700 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-brand-200 disabled:text-white"
+      className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-md bg-ink px-5 py-2.5 text-center font-bold text-canvas transition hover:opacity-90 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-line disabled:text-muted"
     >
       {children}
     </button>

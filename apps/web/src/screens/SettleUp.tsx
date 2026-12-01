@@ -100,7 +100,7 @@ function SettleForm({ trip }: { trip: TripDetail }) {
               setTo(from);
             }}
             aria-label={t("settle.swap")}
-            className="inline-flex size-10 items-center justify-center rounded-full border border-line bg-surface text-brand-800 hover:border-brand-300"
+            className="inline-flex size-10 items-center justify-center rounded-md border border-line bg-surface text-ink hover:border-ink/40"
           >
             <ArrowsDownUpIcon size={18} weight="bold" />
           </button>
@@ -136,8 +136,8 @@ function SettleForm({ trip }: { trip: TripDetail }) {
             aria-checked={method === value}
             onClick={() => setMethod(value)}
             className={cn(
-              "flex flex-col items-center gap-1.5 rounded-2xl border px-1 py-3 text-xs font-semibold transition",
-              method === value ? "border-brand-800 bg-brand-50 text-brand-800" : "border-line bg-surface text-muted hover:text-ink",
+              "flex flex-col items-center gap-1.5 rounded-md border px-1 py-3 text-xs font-semibold transition",
+              method === value ? "border-ink bg-ink text-canvas" : "border-line bg-surface text-muted hover:text-ink",
             )}
           >
             <Glyph size={22} weight={method === value ? "fill" : "duotone"} />
@@ -150,13 +150,13 @@ function SettleForm({ trip }: { trip: TripDetail }) {
         <Card className="mt-5 flex flex-col items-center gap-3 p-4 text-center">
           <a
             href={upiUri}
-            className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-owed-700 py-3 font-bold text-white hover:opacity-95"
+            className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-owed-700 py-3 font-bold text-white hover:opacity-95"
           >
             <DeviceMobileIcon size={20} weight="bold" />
             {t("settle.payViaUpi", { amount: formatMoney(amount, "INR", i18n.language) })}
           </a>
           <p className="text-xs text-muted">{t("settle.scanUpiQr")}</p>
-          <div className="rounded-2xl bg-white p-3">
+          <div className="rounded-md border border-line bg-white p-3">
             <QRCodeSVG value={upiUri} size={136} />
           </div>
         </Card>

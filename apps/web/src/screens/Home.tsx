@@ -14,7 +14,7 @@ import { firstName } from "../lib/format";
 export function NewTripLink() {
   const { t } = useTranslation();
   return (
-    <Link to="/trips/new" className="inline-flex h-12 items-center gap-2 rounded-full bg-brand-800 px-6 font-bold text-white hover:bg-brand-700">
+    <Link to="/trips/new" className="inline-flex h-11 items-center gap-2 rounded-md bg-ink px-5 font-bold text-canvas transition hover:opacity-90">
       <PlusIcon size={18} weight="bold" />
       {t("trips.create")}
     </Link>
@@ -54,29 +54,29 @@ export function Home() {
     <Screen tabs addExpenseFor={hasTrips ? true : undefined}>
       <p className="px-1 text-sm font-medium text-muted">{t("home.greeting", { name: firstName(me.name) })}</p>
 
-      <div className="relative mt-3 overflow-hidden rounded-card bg-brand-800 p-5 text-white shadow-float dark:border dark:border-[#35335d] dark:bg-[#232244] dark:shadow-none">
-        <LogoArcs className="pointer-events-none absolute -right-14 -top-16 size-56 text-white/[0.045]" />
-        <p className="text-sm font-medium text-brand-200 dark:text-muted">
+      <div className="relative mt-3 overflow-hidden rounded-card border border-zinc-800 bg-[#09090b] p-5 text-white shadow-float dark:border-line dark:bg-surface dark:shadow-card">
+        <LogoArcs className="pointer-events-none absolute -right-14 -top-16 size-56 text-white/[0.04]" />
+        <p className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
           {mainNet === 0 ? t("home.allSettled") : mainNet > 0 ? t("home.overall") : t("home.overallOwe")}
         </p>
-        <p className="num mt-1 text-4xl font-extrabold tracking-tight">{formatMoney(Math.abs(mainNet), main, lang)}</p>
+        <p className="num mt-1 text-4xl font-extrabold tracking-tight text-white">{formatMoney(Math.abs(mainNet), main, lang)}</p>
 
         <div className="mt-5 grid grid-cols-2 gap-3">
-          <div className="rounded-2xl bg-white/[0.08] px-3.5 py-3 dark:border dark:border-white/[0.06] dark:bg-black/30">
-            <p className="text-xs font-medium text-brand-200 dark:text-muted">{t("home.youAreOwed")}</p>
+          <div className="rounded-md border border-white/[0.08] bg-white/[0.04] px-3.5 py-3">
+            <p className="text-xs font-medium text-zinc-400">{t("home.youAreOwed")}</p>
             <p className="num mt-0.5 text-lg font-bold text-owed-300">{formatMoney(owed[main] ?? 0, main, lang)}</p>
           </div>
-          <div className="rounded-2xl bg-white/[0.08] px-3.5 py-3 dark:border dark:border-white/[0.06] dark:bg-black/30">
-            <p className="text-xs font-medium text-brand-200 dark:text-muted">{t("home.youOwe")}</p>
+          <div className="rounded-md border border-white/[0.08] bg-white/[0.04] px-3.5 py-3">
+            <p className="text-xs font-medium text-zinc-400">{t("home.youOwe")}</p>
             <p className="num mt-0.5 text-lg font-bold text-owe-300">{formatMoney(owe[main] ?? 0, main, lang)}</p>
           </div>
         </div>
 
         {others.length > 0 && (
-          <p className="mt-4 flex flex-wrap items-center gap-2 text-xs text-brand-200 dark:text-muted">
+          <p className="mt-4 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
             {t("home.otherCurrencies")}
             {others.map(([cur, v]) => (
-              <span key={cur} className={`num rounded-full bg-white/[0.08] px-2.5 py-1 font-bold ${v > 0 ? "text-owed-300" : "text-owe-300"}`}>
+              <span key={cur} className={`num rounded border border-white/[0.08] bg-white/[0.04] px-2.5 py-1 font-bold ${v > 0 ? "text-owed-300" : "text-owe-300"}`}>
                 {formatMoney(v, cur, lang, { signed: true })}
               </span>
             ))}
@@ -90,9 +90,9 @@ export function Home() {
           e.preventDefault();
           if (aiQuery.trim()) navigate(`/explore?q=${encodeURIComponent(aiQuery.trim())}`);
         }}
-        className="mt-4 flex items-center gap-2 rounded-2xl border border-line bg-surface px-3.5 py-2 shadow-card"
+        className="mt-4 flex items-center gap-2 rounded-md border border-line bg-surface px-3.5 py-2.5 shadow-card"
       >
-        <SparkleIcon size={20} weight="duotone" className="shrink-0 text-saffron-400" />
+        <SparkleIcon size={18} weight="duotone" className="shrink-0 text-saffron-400" />
         <input
           value={aiQuery}
           onChange={(e) => setAiQuery(e.target.value)}
@@ -115,7 +115,7 @@ export function Home() {
                 <button
                   type="button"
                   onClick={() => setShowSettled((s) => !s)}
-                  className="inline-flex items-center gap-1 text-xs font-bold text-brand-700 hover:underline dark:text-brand-300"
+                  className="inline-flex items-center gap-1 text-xs font-bold text-ink hover:underline"
                 >
                   {showSettled ? (
                     <>

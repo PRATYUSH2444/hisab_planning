@@ -28,7 +28,7 @@ export function Trips() {
             <button
               type="button"
               onClick={() => setShowSettled((s) => !s)}
-              className="mr-1 inline-flex items-center gap-1 text-xs font-bold text-brand-700 hover:underline dark:text-brand-300"
+              className="mr-1 inline-flex items-center gap-1 text-xs font-bold text-ink hover:underline"
             >
               {showSettled ? <EyeSlashIcon size={14} weight="bold" /> : <EyeIcon size={14} weight="bold" />}
               {showSettled ? t("home.hideSettled") : t("home.showSettled", { count: settled.length })}
@@ -36,7 +36,7 @@ export function Trips() {
           )}
           <Link
             to="/trips/new"
-            className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-4 py-2 text-sm font-bold text-brand-800 hover:border-brand-300 dark:text-brand-300"
+            className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-3.5 py-2 text-sm font-bold text-ink hover:border-ink/40"
           >
             <PlusIcon size={16} weight="bold" />
             {t("trips.create")}

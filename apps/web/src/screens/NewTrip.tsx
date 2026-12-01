@@ -68,8 +68,8 @@ export function NewTrip() {
                   aria-checked={type === value}
                   onClick={() => setType(value)}
                   className={cn(
-                    "flex flex-col items-center gap-1.5 rounded-2xl border px-1 py-3 text-xs font-semibold transition",
-                    type === value ? "border-brand-800 bg-brand-50 text-brand-800" : "border-line bg-surface text-muted hover:text-ink",
+                    "flex flex-col items-center gap-1.5 rounded-md border px-1 py-3 text-xs font-semibold transition",
+                    type === value ? "border-ink bg-ink text-canvas" : "border-line bg-surface text-muted hover:text-ink",
                   )}
                 >
                   <Glyph size={22} weight={type === value ? "fill" : "duotone"} />

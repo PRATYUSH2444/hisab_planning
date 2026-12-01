@@ -55,7 +55,7 @@ export function Explore() {
             className={cn(inputClass, "pl-10")}
           />
         </div>
-        <button type="submit" className="rounded-xl bg-brand-800 px-4 font-bold text-white hover:bg-brand-700">
+        <button type="submit" className="rounded-md bg-ink px-4 font-bold text-canvas hover:opacity-90">
           Go
         </button>
       </form>
@@ -68,14 +68,14 @@ export function Explore() {
       />
 
       {category === "food" && (
-        <div className="mt-3 flex items-center justify-between rounded-2xl border border-line bg-surface px-4 py-2.5">
+        <div className="mt-3 flex items-center justify-between rounded-md border border-line bg-surface px-4 py-2.5">
           <span className="text-sm font-semibold">{t("explore.vegOnly")}</span>
           <Switch checked={vegOnly} onChange={setVegOnly} label={t("explore.vegOnly")} />
         </div>
       )}
 
       {addedToast && (
-        <p className="mt-3 rounded-xl bg-owed-50 px-3.5 py-2 text-sm font-bold text-owed-700">{addedToast}</p>
+        <p className="mt-3 rounded-md border border-owed-300/40 bg-owed-50 px-3.5 py-2 text-sm font-bold text-owed-700">{addedToast}</p>
       )}
 
       <div className="mt-4 space-y-3">
@@ -122,7 +122,7 @@ export function Explore() {
                     key={d}
                     type="button"
                     onClick={() => setDayNumber(d)}
-                    className={cn("size-9 rounded-full text-sm font-bold", dayNumber === d ? "bg-brand-800 text-white" : "border border-line bg-surface")}
+                    className={cn("size-9 rounded-md text-sm font-bold", dayNumber === d ? "bg-ink text-canvas" : "border border-line bg-surface")}
                   >
                     {d}
                   </button>

@@ -22,7 +22,7 @@ export function applyTheme(pref: ThemePreference): ResolvedTheme {
   document.documentElement.classList.toggle("dark", isDark);
   document.documentElement.classList.toggle("light", !isDark);
   const metaTheme = document.querySelector('meta[name="theme-color"]:not([media])');
-  if (metaTheme) metaTheme.setAttribute("content", isDark ? "#0F0E17" : "#F6F5F1");
+  if (metaTheme) metaTheme.setAttribute("content", isDark ? "#09090B" : "#F5F5F4");
   return resolved;
 }
 

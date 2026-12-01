@@ -111,7 +111,7 @@ function PaymentRow({ p, trip }: { p: Settlement; trip: Trip }) {
   return (
     <li className="flex items-center gap-3 py-2 pl-4 pr-2">
       <DateStack iso={p.date} />
-      <span aria-hidden="true" className="inline-flex size-10 shrink-0 items-center justify-center rounded-xl bg-owed-50 text-owed-700">
+      <span aria-hidden="true" className="inline-flex size-10 shrink-0 items-center justify-center rounded-md border border-owed-300/30 bg-owed-50 text-owed-700">
         <ArrowsLeftRightIcon size={20} weight="bold" />
       </span>
       <span className="min-w-0 flex-1 text-sm text-muted">
@@ -119,7 +119,7 @@ function PaymentRow({ p, trip }: { p: Settlement; trip: Trip }) {
         {p.note && <span className="block truncate text-xs">{p.note}</span>}
       </span>
       <Money minor={p.amount} currency={p.currency} className="text-sm font-semibold text-muted" />
-      <button type="button" aria-label={t("trips.deletePayment")} onClick={() => setConfirm(true)} className="inline-flex size-10 shrink-0 items-center justify-center rounded-full text-muted hover:bg-owe-50 hover:text-owe-600">
+      <button type="button" aria-label={t("trips.deletePayment")} onClick={() => setConfirm(true)} className="inline-flex size-9 shrink-0 items-center justify-center rounded-md text-muted hover:bg-owe-50 hover:text-owe-600">
         <TrashIcon size={18} />
       </button>
       <ConfirmSheet
@@ -151,7 +151,7 @@ function PeopleSheet({ trip, open, onClose }: { trip: Trip; open: boolean; onClo
     <Sheet open={open} onClose={onClose} label={t("trips.people")}>
       <div className="mb-4 flex items-center justify-between">
         <h2 className="text-xl font-extrabold">{t("trips.people")}</h2>
-        <button type="button" onClick={onClose} className="inline-flex size-9 items-center justify-center rounded-full text-muted">
+        <button type="button" onClick={onClose} className="inline-flex size-9 items-center justify-center rounded-md text-muted hover:bg-surface">
           <XIcon size={20} weight="bold" />
         </button>
       </div>
@@ -175,7 +175,7 @@ function PeopleSheet({ trip, open, onClose }: { trip: Trip; open: boolean; onClo
                     setName(f.name);
                     setEmail(f.email ?? "");
                   }}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line bg-canvas px-2.5 py-1 text-xs font-semibold"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-canvas px-2.5 py-1 text-xs font-semibold"
                 >
                   <Avatar id={f.userId ?? f.name} name={f.name} avatar={f.avatar} size="xs" />
                   {f.name}
@@ -211,7 +211,7 @@ function PeopleSheet({ trip, open, onClose }: { trip: Trip; open: boolean; onClo
                     <button type="button" onClick={() => setEditingId(null)} className="px-3 py-1 text-xs font-semibold text-muted">
                       {t("common.cancel")}
                     </button>
-                    <button type="submit" className="rounded-xl bg-brand-800 px-3 py-1.5 text-xs font-bold text-white">
+                    <button type="submit" className="rounded-md bg-ink px-3 py-1.5 text-xs font-bold text-canvas">
                       {t("common.save")}
                     </button>
                   </div>
@@ -235,11 +235,11 @@ function PeopleSheet({ trip, open, onClose }: { trip: Trip; open: boolean; onClo
                           setEditName(m.name);
                           setEditEmail(m.email ?? "");
                         }}
-                        className="inline-flex size-9 items-center justify-center rounded-full text-muted hover:bg-brand-50"
+                        className="inline-flex size-9 items-center justify-center rounded-md text-muted hover:bg-canvas hover:text-ink"
                       >
                         <PencilSimpleIcon size={16} />
                       </button>
-                      <button type="button" onClick={() => remove.mutate(m.id)} className="inline-flex size-9 items-center justify-center rounded-full text-muted hover:bg-owe-50 hover:text-owe-600">
+                      <button type="button" onClick={() => remove.mutate(m.id)} className="inline-flex size-9 items-center justify-center rounded-md text-muted hover:bg-owe-50 hover:text-owe-600">
                         <TrashIcon size={16} />
                       </button>
                     </div>
@@ -341,7 +341,7 @@ function TripView({ trip }: { trip: Trip }) {
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
             <h1 className="truncate text-2xl font-extrabold tracking-tight">{trip.name}</h1>
-            <button type="button" onClick={() => setConfirmDeleteTrip(true)} className="inline-flex size-9 items-center justify-center rounded-full text-muted hover:bg-owe-50 hover:text-owe-600">
+            <button type="button" onClick={() => setConfirmDeleteTrip(true)} className="inline-flex size-9 items-center justify-center rounded-md text-muted hover:bg-owe-50 hover:text-owe-600">
               <TrashIcon size={18} />
             </button>
           </div>
@@ -350,23 +350,23 @@ function TripView({ trip }: { trip: Trip }) {
             {trip.destination && ` · ${trip.destination}`}
           </p>
           {formatDateRange(trip.startDate, trip.endDate, i18n.language) && (
-            <p className="mt-0.5 text-xs font-semibold text-brand-800">{formatDateRange(trip.startDate, trip.endDate, i18n.language)}</p>
+            <p className="mt-0.5 text-xs font-semibold text-ink">{formatDateRange(trip.startDate, trip.endDate, i18n.language)}</p>
           )}
           <div className="mt-2.5 flex flex-wrap items-center gap-2">
             <AvatarStack people={trip.members} />
-            <button type="button" onClick={() => setPeopleOpen(true)} className="inline-flex items-center gap-1 rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-bold text-brand-800">
+            <button type="button" onClick={() => setPeopleOpen(true)} className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink hover:border-ink/40">
               <UserPlusIcon size={14} weight="bold" />
               {t("trips.invite")}
             </button>
             <button
               type="button"
               onClick={() => ("share" in navigator ? void navigator.share({ text: t("trips.shareText", { group: trip.name }), url: inviteLink }).catch(() => undefined) : handleCopy())}
-              className="inline-flex items-center gap-1 rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-bold text-brand-800"
+              className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink hover:border-ink/40"
             >
               <ShareNetworkIcon size={14} weight="bold" />
               {t("trips.share")}
             </button>
-            <button type="button" onClick={handleCopy} className="inline-flex items-center gap-1 rounded-full border border-line bg-surface px-2.5 py-1.5 text-xs font-bold text-muted">
+            <button type="button" onClick={handleCopy} className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs font-bold text-muted hover:text-ink">
               {copied ? <CheckIcon size={14} weight="bold" className="text-owed-700" /> : <CopyIcon size={14} weight="bold" />}
               {copied ? t("trips.copied") : t("trips.copyLink")}
             </button>
@@ -404,15 +404,15 @@ function TripView({ trip }: { trip: Trip }) {
               <span>{t("trips.budgetUsed", { spent: formatMoney(totalSpent, trip.currency, i18n.language), total: formatMoney(trip.budgetMinor, trip.currency, i18n.language) })}</span>
               <span className="num">{budgetPct}%</span>
             </div>
-            <div className="h-2 overflow-hidden rounded-full bg-line">
-              <div className={cn("h-full rounded-full transition-all", budgetPct >= 95 ? "bg-owe-600" : "bg-brand-800")} style={{ width: `${budgetPct}%` }} />
+            <div className="h-2 overflow-hidden rounded bg-line">
+              <div className={cn("h-full rounded transition-all", budgetPct >= 95 ? "bg-owe-600" : "bg-ink")} style={{ width: `${budgetPct}%` }} />
             </div>
           </div>
         )}
 
         <div className="flex items-center justify-between border-t border-line pt-3">
           <span className="truncate text-xs text-muted">{myOwe ? t("trips.youOweTo", { name: name(myOwe.to) }) : t("trips.settleHelp")}</span>
-          <Link to={settleUrl} className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-brand-800 px-4 py-2 text-xs font-bold text-white">
+          <Link to={settleUrl} className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-ink px-4 py-2 text-xs font-bold text-canvas hover:opacity-90">
             <ArrowsLeftRightIcon size={16} weight="bold" />
             {t("trips.settleUp")}
           </Link>
@@ -441,7 +441,7 @@ function TripView({ trip }: { trip: Trip }) {
             <button
               type="button"
               onClick={() => setAddStopOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-4 py-2 text-xs font-bold text-brand-800"
+              className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-4 py-2 text-xs font-bold text-ink hover:border-ink/40"
             >
               <PlusIcon size={14} weight="bold" />
               {t("plan.addStop")}
@@ -452,7 +452,7 @@ function TripView({ trip }: { trip: Trip }) {
                 setTab("ai");
                 setChatInput(`Plan a full day in ${trip.destination || trip.name}`);
               }}
-              className="inline-flex items-center gap-1.5 rounded-full bg-brand-50 px-4 py-2 text-xs font-bold text-brand-800"
+              className="inline-flex items-center gap-1.5 rounded-md border border-line bg-canvas px-4 py-2 text-xs font-bold text-ink hover:border-ink/40"
             >
               <SparkleIcon size={14} weight="bold" className="text-saffron-400" />
               {t("plan.optimizeDay")}
@@ -468,7 +468,7 @@ function TripView({ trip }: { trip: Trip }) {
                 <Card className="divide-y divide-line overflow-hidden">
                   {items.map((it) => (
                     <div key={it.id} className="flex items-start gap-3 p-4">
-                      <span className="rounded-lg bg-brand-50 px-2 py-1 text-[11px] font-bold uppercase text-brand-800">
+                      <span className="rounded border border-line bg-canvas px-2 py-1 text-[11px] font-bold uppercase text-ink">
                         {it.startTime || t(`plan.types.${it.type}`)}
                       </span>
                       <div className="min-w-0 flex-1">
@@ -486,7 +486,7 @@ function TripView({ trip }: { trip: Trip }) {
                               href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(it.address || it.title)}`}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-xs font-bold text-brand-800"
+                              className="inline-flex items-center gap-1 text-xs font-bold text-ink underline"
                             >
                               <MapPinIcon size={12} weight="bold" />
                               {t("plan.maps")}
@@ -514,8 +514,8 @@ function TripView({ trip }: { trip: Trip }) {
               <div key={idx} className={cn("space-y-2", msg.role === "user" ? "text-right" : "")}>
                 <div
                   className={cn(
-                    "inline-block max-w-[90%] rounded-2xl px-4 py-2.5 text-left text-sm",
-                    msg.role === "user" ? "bg-brand-800 text-white" : "border border-line bg-surface text-ink",
+                    "inline-block max-w-[90%] rounded-md px-4 py-2.5 text-left text-sm",
+                    msg.role === "user" ? "bg-ink text-canvas" : "border border-line bg-surface text-ink",
                   )}
                 >
                   {msg.text}
@@ -581,7 +581,7 @@ function TripView({ trip }: { trip: Trip }) {
                     return (
                       <Card key={cIdx} className="space-y-3 p-4 text-left">
                         <p className="font-bold">{card.draft.description}</p>
-                        <p className="num text-xl font-extrabold text-brand-800">{formatMoney(card.draft.amount, card.draft.currency, i18n.language)}</p>
+                        <p className="num text-xl font-extrabold text-ink">{formatMoney(card.draft.amount, card.draft.currency, i18n.language)}</p>
                         <PrimaryButton
                           onClick={() =>
                             navigate(
@@ -603,7 +603,7 @@ function TripView({ trip }: { trip: Trip }) {
 
           <form onSubmit={sendAi} className="flex gap-2 pt-2">
             <input value={chatInput} onChange={(e) => setChatInput(e.target.value)} placeholder={t("ai.placeholder")} className={inputClass} />
-            <button type="submit" disabled={aiChat.isPending || !chatInput.trim()} className="inline-flex size-12 shrink-0 items-center justify-center rounded-xl bg-brand-800 text-white">
+            <button type="submit" disabled={aiChat.isPending || !chatInput.trim()} className="inline-flex size-12 shrink-0 items-center justify-center rounded-md bg-ink text-canvas disabled:bg-line disabled:text-muted">
               <PaperPlaneRightIcon size={20} weight="bold" />
             </button>
           </form>
@@ -665,11 +665,11 @@ function TripView({ trip }: { trip: Trip }) {
                           <ArrowRightIcon size={14} className="text-muted" />
                           <span>{name(tr.to)}</span>
                         </p>
-                        <Money minor={tr.amount} currency={cur} className="text-base font-extrabold text-brand-800" />
+                        <Money minor={tr.amount} currency={cur} className="text-base font-extrabold text-ink" />
                       </div>
                       <Link
                         to={`/trips/${trip.id}/settle?from=${tr.from}&to=${tr.to}&amount=${tr.amount}&currency=${cur}`}
-                        className="rounded-full bg-brand-50 px-3.5 py-1.5 text-xs font-bold text-brand-800 hover:bg-brand-100"
+                        className="rounded-md border border-line bg-canvas px-3.5 py-1.5 text-xs font-bold text-ink hover:border-ink/40"
                       >
                         {t("trips.settleUp")}
                       </Link>

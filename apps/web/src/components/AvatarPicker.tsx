@@ -12,7 +12,7 @@ export const AVATAR_CATEGORIES = {
 } as const;
 
 export type AvatarCategory = keyof typeof AVATAR_CATEGORIES;
-export const AVATAR_COLORS = ["#4c1d95", "#065f46", "#881337", "#1e3a8a", "#78350f", "#334155", "#9a3412", "#0f766e"];
+export const AVATAR_COLORS = ["#09090b", "#27272a", "#52525b", "#047857", "#991b1b", "#b45309", "#1e293b", "#3f3f46"];
 
 export function AvatarPicker({
   open,
@@ -52,22 +52,22 @@ export function AvatarPicker({
               key={cat}
               type="button"
               onClick={() => setCategory(cat)}
-              className={`rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
-                category === cat ? "bg-brand-800 text-white" : "border border-line bg-surface text-muted hover:text-ink"
+              className={`rounded-md px-3.5 py-1.5 text-xs font-bold transition ${
+                category === cat ? "bg-ink text-canvas" : "border border-line bg-surface text-muted hover:text-ink"
               }`}
             >
               {t(`avatar.${cat}`)}
             </button>
           ))}
         </div>
-        <div className="grid max-h-52 grid-cols-6 gap-2 overflow-y-auto rounded-2xl border border-line bg-canvas/40 p-3">
+        <div className="grid max-h-52 grid-cols-6 gap-2 overflow-y-auto rounded-md border border-line bg-canvas/40 p-3">
           {AVATAR_CATEGORIES[category].map((emoji) => (
             <button
               key={emoji}
               type="button"
               onClick={() => setSelectedEmoji(emoji)}
-              className={`flex aspect-square items-center justify-center rounded-xl text-2xl transition hover:scale-110 ${
-                selectedEmoji === emoji ? "bg-brand-100 ring-2 ring-brand-600" : "hover:bg-surface/80"
+              className={`flex aspect-square items-center justify-center rounded-md text-2xl transition hover:scale-110 ${
+                selectedEmoji === emoji ? "bg-brand-100 ring-2 ring-ink" : "hover:bg-surface/80"
               }`}
             >
               {emoji}
@@ -83,7 +83,7 @@ export function AvatarPicker({
                 type="button"
                 onClick={() => setSelectedColor(color)}
                 style={{ backgroundColor: color }}
-                className={`size-8 rounded-full transition ${selectedColor === color ? "scale-110 ring-2 ring-brand-700 ring-offset-2 ring-offset-canvas" : ""}`}
+                className={`size-8 rounded-md transition ${selectedColor === color ? "scale-110 ring-2 ring-ink ring-offset-2 ring-offset-canvas" : ""}`}
                 aria-label={color}
               />
             ))}

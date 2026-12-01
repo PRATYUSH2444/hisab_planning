@@ -63,7 +63,7 @@ export function CurrencyPicker({
         aria-label={`${t("expense.currency")}: ${currencyName(value, lang)}`}
         className={
           variant === "chip"
-            ? "inline-flex items-center gap-1.5 rounded-full border border-line bg-canvas px-3 py-1.5 text-sm font-bold text-ink hover:border-brand-300"
+            ? "inline-flex items-center gap-1.5 rounded-md border border-line bg-canvas px-3 py-1.5 text-sm font-bold text-ink hover:border-ink/40"
             : "flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left"
         }
       >
@@ -87,7 +87,7 @@ export function CurrencyPicker({
       <dialog
         ref={dialog}
         aria-label={t("expense.currency")}
-        className="m-0 mt-auto h-[85dvh] max-h-none w-full max-w-none rounded-t-3xl bg-surface p-0 text-ink backdrop:bg-ink/40 sm:m-auto sm:h-[70dvh] sm:max-w-md sm:rounded-3xl"
+        className="m-0 mt-auto h-[85dvh] max-h-none w-full max-w-none rounded-t-lg border border-line bg-surface p-0 text-ink backdrop:bg-black/60 sm:m-auto sm:h-[70dvh] sm:max-w-md sm:rounded-lg"
       >
         <div className="flex h-full flex-col">
           <div className="flex items-center gap-2 border-b border-line p-4">
@@ -105,7 +105,7 @@ export function CurrencyPicker({
               type="button"
               onClick={() => dialog.current?.close()}
               aria-label={t("common.close")}
-              className="inline-flex size-11 items-center justify-center rounded-full text-muted hover:bg-line/60"
+              className="inline-flex size-10 items-center justify-center rounded-md text-muted hover:bg-line/60"
             >
               <XIcon size={20} weight="bold" />
             </button>
@@ -116,16 +116,16 @@ export function CurrencyPicker({
                 <button
                   type="button"
                   onClick={() => pick(c.code)}
-                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-canvas"
+                  className="flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left hover:bg-canvas"
                 >
-                  <span className="num inline-flex h-9 min-w-12 items-center justify-center rounded-lg bg-canvas px-2 text-sm font-bold text-brand-800">
+                  <span className="num inline-flex h-9 min-w-12 items-center justify-center rounded border border-line bg-canvas px-2 text-sm font-bold text-ink">
                     {c.symbol}
                   </span>
                   <span className="flex-1">
                     <span className="block font-semibold">{c.name}</span>
                     <span className="block text-xs text-muted">{c.code}</span>
                   </span>
-                  {c.code === value && <CheckIcon size={20} weight="bold" className="text-brand-700" />}
+                  {c.code === value && <CheckIcon size={20} weight="bold" className="text-ink" />}
                 </button>
               </li>
             ))}

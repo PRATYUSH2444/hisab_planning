@@ -306,7 +306,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
             type="button"
             disabled={ocrUploading || ocr.isPending}
             onClick={() => fileRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink shadow-sm transition hover:bg-canvas"
+            className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink shadow-sm transition hover:border-ink/40"
           >
             <CameraIcon size={16} weight="bold" />
             {ocrUploading || ocr.isPending
@@ -316,7 +316,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
           <button
             type="button"
             onClick={() => setPasteModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-bold text-muted transition hover:text-ink"
+            className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-bold text-muted transition hover:border-ink/40 hover:text-ink"
           >
             <FileTextIcon size={16} weight="bold" />
             {t("ocr.parseText")}
@@ -326,7 +326,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
               type="button"
               aria-label={t("expense.delete")}
               onClick={() => setConfirmDelete(true)}
-              className="inline-flex size-10 items-center justify-center rounded-full text-owe-600 hover:bg-owe-50"
+              className="inline-flex size-9 items-center justify-center rounded-md text-owe-600 hover:bg-owe-50"
             >
               <TrashIcon size={20} weight="bold" />
             </button>
@@ -335,9 +335,9 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
       </div>
 
       {ocrError && (
-        <div className="mb-3 flex items-center justify-between rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-semibold text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-300">
+        <div className="mb-3 flex items-center justify-between rounded-md border border-saffron-400/40 bg-saffron-100 px-4 py-2.5 text-xs font-semibold text-saffron-700">
           <span>{ocrError}</span>
-          <button type="button" onClick={() => setOcrError(null)} className="ml-2 text-amber-600 hover:text-amber-900">
+          <button type="button" onClick={() => setOcrError(null)} className="ml-2 hover:opacity-80">
             <XIcon size={14} weight="bold" />
           </button>
         </div>
@@ -384,8 +384,8 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
                 aria-pressed={selected}
                 onClick={() => setCategory(c)}
                 className={cn(
-                  "flex w-20 shrink-0 flex-col items-center gap-1.5 rounded-2xl border px-1 py-2.5 text-[11px] font-semibold transition",
-                  selected ? "border-brand-800 bg-brand-50 text-brand-800" : "border-line text-muted hover:text-ink",
+                  "flex w-20 shrink-0 flex-col items-center gap-1.5 rounded-md border px-1 py-2.5 text-[11px] font-semibold transition",
+                  selected ? "border-ink bg-ink text-canvas" : "border-line text-muted hover:text-ink",
                 )}
               >
                 <Glyph size={22} weight={selected ? "fill" : "duotone"} />
@@ -445,11 +445,11 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
       </div>
 
       {isMultiplePayer && (
-        <div className="mt-3 flex items-center justify-between rounded-2xl border border-line bg-canvas p-3.5">
+        <div className="mt-3 flex items-center justify-between rounded-md border border-line bg-canvas p-3.5">
           <p className={cn("text-xs font-semibold", sumMultiplePaid === total ? "text-owed-700" : "text-owe-600")}>
             {t("expense.totalPaid", { paid: fmt(sumMultiplePaid), total: total > 0 ? fmt(total) : "–" })}
           </p>
-          <button type="button" onClick={() => setPayerSheetOpen(true)} className="rounded-xl border border-line bg-surface px-3 py-1.5 text-xs font-bold text-brand-800">
+          <button type="button" onClick={() => setPayerSheetOpen(true)} className="rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink">
             {t("common.edit")}
           </button>
         </div>
@@ -484,7 +484,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
                       else next.delete(m);
                       setIncluded(next);
                     }}
-                    className="size-6 accent-brand-800"
+                    className="size-5 accent-ink"
                   />
                 )}
                 {mode === "exact" && (
@@ -510,11 +510,11 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
                 )}
                 {mode === "shares" && (
                   <span className="flex items-center gap-1">
-                    <button type="button" onClick={() => setShares({ ...shares, [m]: Math.max(0, (shares[m] ?? 0) - 1) })} className="inline-flex size-9 items-center justify-center rounded-full border border-line">
+                    <button type="button" onClick={() => setShares({ ...shares, [m]: Math.max(0, (shares[m] ?? 0) - 1) })} className="inline-flex size-9 items-center justify-center rounded-md border border-line hover:border-ink/40">
                       <MinusIcon size={16} weight="bold" />
                     </button>
                     <span className="num w-8 text-center text-lg font-bold">{shares[m] ?? 0}</span>
-                    <button type="button" onClick={() => setShares({ ...shares, [m]: (shares[m] ?? 0) + 1 })} className="inline-flex size-9 items-center justify-center rounded-full border border-line">
+                    <button type="button" onClick={() => setShares({ ...shares, [m]: (shares[m] ?? 0) + 1 })} className="inline-flex size-9 items-center justify-center rounded-md border border-line hover:border-ink/40">
                       <PlusIcon size={16} weight="bold" />
                     </button>
                   </span>
@@ -529,7 +529,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
       <Sheet open={payerSheetOpen} onClose={() => setPayerSheetOpen(false)} label={t("expense.multiplePaidTitle")}>
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-xl font-extrabold">{t("expense.multiplePaidTitle")}</h2>
-          <button type="button" onClick={() => setPayerSheetOpen(false)} className="inline-flex size-9 items-center justify-center rounded-full text-muted">
+          <button type="button" onClick={() => setPayerSheetOpen(false)} className="inline-flex size-9 items-center justify-center rounded-md text-muted hover:bg-surface">
             <XIcon size={20} weight="bold" />
           </button>
         </div>
@@ -550,7 +550,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
         </Card>
         <div className="mt-4 space-y-2">
           {total !== sumMultiplePaid && sumMultiplePaid > 0 && (
-            <button type="button" onClick={() => setAmountText(amountToText(sumMultiplePaid, currency))} className="w-full rounded-2xl border border-brand-200 bg-brand-50 py-2.5 text-xs font-bold text-brand-800">
+            <button type="button" onClick={() => setAmountText(amountToText(sumMultiplePaid, currency))} className="w-full rounded-md border border-line bg-surface py-2.5 text-xs font-bold text-ink hover:border-ink/40">
               {t("expense.useAsTotal", { amount: fmt(sumMultiplePaid) })}
             </button>
           )}
@@ -563,7 +563,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="text-lg font-extrabold">{t("ocr.pasteTitle")}</h2>
-            <button type="button" onClick={() => setPasteModalOpen(false)} className="inline-flex size-9 items-center justify-center rounded-full text-muted">
+            <button type="button" onClick={() => setPasteModalOpen(false)} className="inline-flex size-9 items-center justify-center rounded-md text-muted hover:bg-surface">
               <XIcon size={20} weight="bold" />
             </button>
           </div>
@@ -609,7 +609,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
                     <span className="text-xs font-semibold text-muted">• {ocrResult.items.length} items</span>
                   </div>
                 </div>
-                <button type="button" onClick={() => setOcrResult(null)} className="inline-flex size-9 items-center justify-center rounded-full text-muted hover:bg-canvas">
+                <button type="button" onClick={() => setOcrResult(null)} className="inline-flex size-9 items-center justify-center rounded-md text-muted hover:bg-surface">
                   <XIcon size={20} weight="bold" />
                 </button>
               </div>
@@ -646,7 +646,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
                               next[idx] = { ...item, priceMinor: nextMinor };
                               setOcrResult({ ...ocrResult, items: next });
                             }}
-                            className="num w-20 rounded border border-line bg-surface px-1.5 py-1 text-right text-sm font-bold text-ink focus:border-brand-600 focus:outline-none"
+                            className="num w-20 rounded border border-line bg-surface px-1.5 py-1 text-right text-sm font-bold text-ink focus:border-ink focus:outline-none"
                           />
                           <button
                             type="button"
@@ -676,9 +676,9 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
                                 setOcrAssignments((prev) => ({ ...prev, [idx]: next }));
                               }}
                               className={cn(
-                                "flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold transition",
+                                "flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-bold transition",
                                 active
-                                  ? "bg-ink text-surface dark:bg-white dark:text-ink shadow-sm"
+                                  ? "bg-ink text-canvas shadow-sm"
                                   : "border border-line bg-surface text-muted hover:border-ink/40",
                               )}
                             >
@@ -699,7 +699,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
                     setOcrResult({ ...ocrResult, items: [...ocrResult.items, newItem] });
                     setOcrAssignments((prev) => ({ ...prev, [ocrResult.items.length]: new Set(members) }));
                   }}
-                  className="flex w-full items-center justify-center gap-1.5 border-t border-line py-2.5 text-xs font-bold text-brand-800 hover:bg-brand-50/50"
+                  className="flex w-full items-center justify-center gap-1.5 border-t border-line py-2.5 text-xs font-bold text-ink hover:bg-canvas/60"
                 >
                   <PlusIcon size={14} weight="bold" />
                   {t("ocr.addItem")}
@@ -707,7 +707,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
               </Card>
 
               {/* Adjustments: Tax and Tip */}
-              <div className="rounded-2xl border border-line bg-surface/50 p-3.5 space-y-2 text-xs">
+              <div className="space-y-2 rounded-md border border-line bg-surface/50 p-3.5 text-xs">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-muted">{t("ocr.subtotal")}</span>
                   <span className="num font-bold text-ink">{fmt(foodSubtotal)}</span>
@@ -743,12 +743,12 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
 
                 <div className="pt-1">
                   {isReconciled ? (
-                    <div className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400">
+                    <div className="inline-flex items-center gap-1 rounded border border-owed-300/30 bg-owed-50 px-2.5 py-0.5 text-[11px] font-bold text-owed-700">
                       <CheckIcon size={12} weight="bold" />
                       {t("ocr.reconciled")}
                     </div>
                   ) : (
-                    <div className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-700 dark:bg-amber-950/40 dark:text-amber-400">
+                    <div className="inline-flex items-center gap-1 rounded border border-saffron-400/30 bg-saffron-100 px-2.5 py-0.5 text-[11px] font-bold text-saffron-700">
                       <span>•</span>
                       {t("ocr.mismatch")}: {fmt(Math.abs(computedTotal - ocrResult.totalMinor))}
                     </div>
@@ -889,7 +889,7 @@ export function NewExpenseRedirect() {
                   key={idx}
                   type="button"
                   onClick={() => handlePickSuggestion(s)}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1 text-xs font-semibold"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-1 text-xs font-semibold"
                 >
                   <Avatar id={s.userId ?? s.name} name={s.name} avatar={s.avatar} size="xs" />
                   {s.name}
@@ -916,7 +916,7 @@ export function NewExpenseRedirect() {
                 />
               </div>
             ))}
-            <button type="button" onClick={() => setFriends((p) => [...p, { id: String(Date.now()), name: "", email: "" }])} className="pt-2 text-xs font-bold text-brand-800">
+            <button type="button" onClick={() => setFriends((p) => [...p, { id: String(Date.now()), name: "", email: "" }])} className="pt-2 text-xs font-bold text-ink">
               + {t("trips.addPerson")}
             </button>
           </Card>

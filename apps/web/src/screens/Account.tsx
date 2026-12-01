@@ -39,9 +39,9 @@ export function Account() {
       <h1 className="mb-4 px-1 text-2xl font-extrabold tracking-tight">{t("account.title")}</h1>
 
       <Card className="flex items-center gap-4 p-4">
-        <button type="button" onClick={() => setAvatarPickerOpen(true)} className="group relative shrink-0 rounded-full" title={t("avatar.change")}>
+        <button type="button" onClick={() => setAvatarPickerOpen(true)} className="group relative shrink-0 rounded-md" title={t("avatar.change")}>
           <Avatar id={me.id} name={me.name} avatar={me.avatar} size="lg" />
-          <span className="absolute -bottom-1 -right-1 flex size-5 items-center justify-center rounded-full border-2 border-surface bg-brand-800 text-white">
+          <span className="absolute -bottom-1 -right-1 flex size-5 items-center justify-center rounded border-2 border-surface bg-ink text-canvas">
             <PencilSimpleIcon size={10} weight="bold" />
           </span>
         </button>
@@ -54,18 +54,18 @@ export function Account() {
               }}
               className="flex items-center gap-1.5"
             >
-              <input maxLength={80} value={name} onChange={(e) => setName(e.target.value)} className="min-w-0 flex-1 rounded-xl border border-brand-500 bg-surface px-3 py-1.5 text-base font-bold" autoFocus />
-              <button type="submit" className="inline-flex size-8 items-center justify-center rounded-full bg-brand-800 text-white">
+              <input maxLength={80} value={name} onChange={(e) => setName(e.target.value)} className="min-w-0 flex-1 rounded-md border border-ink bg-surface px-3 py-1.5 text-base font-bold" autoFocus />
+              <button type="submit" className="inline-flex size-8 items-center justify-center rounded-md bg-ink text-canvas">
                 <CheckIcon size={16} weight="bold" />
               </button>
-              <button type="button" onClick={() => setIsEditingName(false)} className="inline-flex size-8 items-center justify-center rounded-full text-muted">
+              <button type="button" onClick={() => setIsEditingName(false)} className="inline-flex size-8 items-center justify-center rounded-md text-muted hover:bg-canvas">
                 <XIcon size={16} weight="bold" />
               </button>
             </form>
           ) : (
             <div className="flex items-center gap-2">
               <p className="truncate text-lg font-bold">{me.name}</p>
-              <button type="button" onClick={() => setIsEditingName(true)} className="inline-flex size-7 items-center justify-center rounded-full text-muted hover:text-ink">
+              <button type="button" onClick={() => setIsEditingName(true)} className="inline-flex size-7 items-center justify-center rounded-md text-muted hover:text-ink">
                 <PencilSimpleIcon size={14} />
               </button>
             </div>
@@ -80,7 +80,7 @@ export function Account() {
       <Card className="mt-4 overflow-hidden">
         <Link to="/activity" className="flex items-center justify-between px-4 py-3.5 hover:bg-canvas/60">
           <span className="flex items-center gap-2.5 font-semibold">
-            <PulseIcon size={20} weight="duotone" className="text-brand-800" />
+            <PulseIcon size={20} weight="duotone" className="text-ink" />
             {t("activity.title")}
           </span>
           <CaretRightIcon size={16} className="text-muted" />
@@ -95,7 +95,7 @@ export function Account() {
             <button
               type="button"
               onClick={() => update.mutate({ upiId: upiId.trim() || null })}
-              className="shrink-0 rounded-xl bg-brand-800 px-4 font-bold text-white hover:bg-brand-700"
+              className="shrink-0 rounded-md bg-ink px-4 font-bold text-canvas hover:opacity-90"
             >
               {t("common.save")}
             </button>
@@ -136,7 +136,7 @@ export function Account() {
         type="button"
         disabled={signOut.isPending}
         onClick={() => signOut.mutate()}
-        className="mt-7 flex w-full items-center justify-center gap-2 rounded-2xl border border-line bg-surface py-3.5 font-bold text-owe-600 hover:bg-owe-50"
+        className="mt-7 flex w-full items-center justify-center gap-2 rounded-md border border-line bg-surface py-3.5 font-bold text-owe-600 hover:bg-owe-50"
       >
         <SignOutIcon size={20} weight="bold" />
         {t("account.signOut")}

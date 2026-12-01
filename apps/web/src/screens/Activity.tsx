@@ -61,10 +61,10 @@ function useDescribe() {
 }
 
 function iconFor(type: ActivityItem["type"]): { Glyph: Icon; tone: string } {
-  if (type.startsWith("payment")) return { Glyph: ArrowsLeftRightIcon, tone: "bg-owed-50 text-owed-700" };
-  if (type.startsWith("expense")) return { Glyph: ReceiptIcon, tone: "border border-line bg-canvas text-brand-700" };
-  if (type === "group_deleted") return { Glyph: TrashIcon, tone: "bg-owe-50 text-owe-600" };
-  return { Glyph: UsersThreeIcon, tone: "bg-brand-50 text-brand-700" };
+  if (type.startsWith("payment")) return { Glyph: ArrowsLeftRightIcon, tone: "border border-owed-300/30 bg-owed-50 text-owed-700" };
+  if (type.startsWith("expense")) return { Glyph: ReceiptIcon, tone: "border border-line bg-canvas text-ink" };
+  if (type === "group_deleted") return { Glyph: TrashIcon, tone: "border border-owe-300/30 bg-owe-50 text-owe-600" };
+  return { Glyph: UsersThreeIcon, tone: "border border-line bg-canvas text-ink" };
 }
 
 export function Activity() {
@@ -94,7 +94,7 @@ export function Activity() {
 
               const content = (
                 <>
-                  <span aria-hidden="true" className={cn("inline-flex size-10 shrink-0 items-center justify-center rounded-xl", tone)}>
+                  <span aria-hidden="true" className={cn("inline-flex size-10 shrink-0 items-center justify-center rounded-md", tone)}>
                     <Glyph size={20} weight={item.type.startsWith("payment") ? "bold" : "duotone"} />
                   </span>
                   <span className="min-w-0 flex-1">
@@ -116,7 +116,7 @@ export function Activity() {
                           e.stopPropagation();
                           revert.mutate(item.id);
                         }}
-                        className="inline-flex items-center gap-1 rounded-full border border-line bg-surface px-2.5 py-1 text-xs font-bold text-brand-800 hover:bg-brand-50"
+                        className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2.5 py-1 text-xs font-bold text-ink hover:border-ink/40"
                       >
                         <ArrowUUpLeftIcon size={14} weight="bold" />
                         {revert.isPending && revert.variables === item.id ? t("activity.reverting") : t("activity.revert")}

@@ -115,7 +115,7 @@ function CodeInput({ value, onChange }: { value: string; onChange: (v: string) =
             }
           }}
           onFocus={(e) => e.target.select()}
-          className="num h-14 w-full min-w-0 rounded-xl border border-line bg-surface text-center text-2xl font-bold text-ink focus:border-brand-600 focus:outline-none focus:ring-3 focus:ring-brand-100"
+          className="num h-14 w-full min-w-0 rounded-md border border-line bg-surface text-center text-2xl font-bold text-ink focus:border-ink focus:outline-none focus:ring-2 focus:ring-line"
         />
       ))}
     </div>
@@ -211,21 +211,21 @@ export function Login() {
 
       <main className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center px-5 pb-10 pt-2">
         <div className="mb-7 text-center">
-          <LogoMark size={64} className="mx-auto mb-4 rounded-2xl shadow-float" />
-          <h1 className="text-3xl font-extrabold tracking-tight text-brand-900">{t("app.name")}</h1>
+          <LogoMark size={56} className="mx-auto mb-4 rounded-md border border-line/40 shadow-float" />
+          <h1 className="text-3xl font-extrabold tracking-tight text-ink">{t("app.name")}</h1>
           <p className="mt-1.5 text-sm text-muted">{t("app.tagline")}</p>
         </div>
 
         <div className="rounded-card border border-line bg-surface p-5 shadow-card">
           {config.isPending && (
-            <div className="mb-4 flex items-center justify-center gap-2 rounded-xl border border-line bg-canvas/70 px-3 py-2 text-xs font-medium text-muted">
-              <span className="size-2 animate-pulse rounded-full bg-brand-600" />
+            <div className="mb-4 flex items-center justify-center gap-2 rounded-md border border-line bg-canvas/70 px-3 py-2 text-xs font-medium text-muted">
+              <span className="size-2 animate-pulse rounded-sm bg-saffron-400" />
               <span>{t("login.wakingServer")}</span>
             </div>
           )}
 
           {config.isError && (
-            <div className="mb-4 flex items-center justify-between rounded-xl border border-owe-300/60 bg-owe-50 px-3 py-2 text-xs font-medium text-owe-600">
+            <div className="mb-4 flex items-center justify-between rounded-md border border-owe-300/60 bg-owe-50 px-3 py-2 text-xs font-medium text-owe-600">
               <span>{t("errors.load")}</span>
               <button
                 type="button"
@@ -390,9 +390,9 @@ export function Login() {
                 <button
                   type="button"
                   onClick={() => switchFlow("otp")}
-                  className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-line bg-canvas/50 py-2.5 text-xs font-bold text-muted transition hover:border-brand-300 hover:text-ink"
+                  className="flex w-full items-center justify-center gap-1.5 rounded-md border border-line bg-canvas/50 py-2.5 text-xs font-bold text-muted transition hover:border-ink/40 hover:text-ink"
                 >
-                  <SparkleIcon size={14} weight="bold" />
+                  <SparkleIcon size={14} weight="bold" className="text-saffron-400" />
                   {t("login.useOtp")}
                 </button>
               )}
@@ -402,7 +402,7 @@ export function Login() {
               <button
                 type="button"
                 onClick={() => switchFlow("login")}
-                className="-ml-1 inline-flex items-center gap-1.5 rounded-lg px-1.5 py-1 text-xs font-bold text-brand-700 hover:bg-brand-50"
+                className="-ml-1 inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs font-bold text-ink hover:bg-canvas"
               >
                 <ArrowLeftIcon size={15} weight="bold" />
                 {t("login.usePassword")}
@@ -439,7 +439,7 @@ export function Login() {
                   setOtpStep("email");
                   verifyOtp.reset();
                 }}
-                className="-ml-1 mb-3 inline-flex items-center gap-1.5 rounded-lg px-1 py-1 text-sm font-semibold text-brand-700 hover:bg-brand-50"
+                className="-ml-1 mb-3 inline-flex items-center gap-1.5 rounded-md px-1 py-1 text-sm font-semibold text-ink hover:bg-canvas"
               >
                 <ArrowLeftIcon size={16} weight="bold" />
                 {t("login.changeEmail")}
@@ -464,7 +464,7 @@ export function Login() {
                       verifyOtp.reset();
                       startOtp.mutate();
                     }}
-                    className="font-semibold text-brand-700 hover:underline"
+                    className="font-semibold text-ink hover:underline"
                   >
                     {t("login.resend")}
                   </button>

@@ -1,12 +1,12 @@
 import { cn, initials } from "../lib/format";
 
 const TONES = [
-  "bg-brand-100 text-brand-800",
-  "bg-saffron-100 text-saffron-700",
-  "bg-owed-50 text-owed-700",
-  "bg-owe-50 text-owe-600",
-  "bg-[#ece6f6] text-[#553585] dark:bg-[#34244a] dark:text-[#c4a9eb]",
-  "bg-[#e4edf4] text-[#2a5170] dark:bg-[#1a3449] dark:text-[#9bc2e3]",
+  "border border-line bg-canvas text-ink",
+  "border border-line bg-surface text-ink",
+  "bg-ink text-canvas",
+  "border border-line bg-brand-100 text-ink",
+  "border border-saffron-400/30 bg-saffron-100 text-saffron-700",
+  "border border-owed-300/30 bg-owed-50 text-owed-700",
 ];
 
 function tone(id: string): string {
@@ -52,14 +52,14 @@ export function Avatar({
       <span
         aria-hidden="true"
         style={{ backgroundColor: bg }}
-        className={cn("inline-flex shrink-0 select-none items-center justify-center rounded-full shadow-inner", SIZES[size], className)}
+        className={cn("inline-flex shrink-0 select-none items-center justify-center rounded-md border border-line/40 shadow-inner", SIZES[size], className)}
       >
         <span className={cn("leading-none select-none", EMOJI_SIZES[size])}>{emoji}</span>
       </span>
     );
   }
   return (
-    <span aria-hidden="true" className={cn("inline-flex shrink-0 select-none items-center justify-center rounded-full font-bold", tone(id), SIZES[size], className)}>
+    <span aria-hidden="true" className={cn("inline-flex shrink-0 select-none items-center justify-center rounded-md font-bold", tone(id), SIZES[size], className)}>
       {initials(name)}
     </span>
   );
@@ -74,7 +74,7 @@ export function AvatarStack({ people, max = 4 }: { people: { id: string; name: s
         <Avatar key={p.id} id={p.id} name={p.name} avatar={p.avatar} size="sm" className="ring-2 ring-surface" />
       ))}
       {extra > 0 && (
-        <span className="inline-flex size-8 items-center justify-center rounded-full bg-line text-[11px] font-bold text-muted ring-2 ring-surface">
+        <span className="inline-flex size-8 items-center justify-center rounded-md border border-line bg-canvas text-[11px] font-bold text-muted ring-2 ring-surface">
           +{extra}
         </span>
       )}
