@@ -9,7 +9,7 @@ services:
     name: hisab-api
     env: node
     plan: free
-    buildCommand: corepack enable && corepack prepare pnpm@9.12.0 --activate && pnpm install
+    buildCommand: pnpm install
     startCommand: pnpm --filter @hisab/gateway start
     healthCheckPath: /api/health
     envVars:
