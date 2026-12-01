@@ -5,7 +5,7 @@
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "https://hisab-api.onrender.com/api/$1"
+      "destination": "https://hisab-planning.onrender.com/api/$1"
     },
     {
       "source": "/(.*)",
