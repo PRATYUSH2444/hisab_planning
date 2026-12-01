@@ -2,12 +2,18 @@ import { api, signedIn, useConfig, useMe } from "@hisab/api-client";
 import type { User } from "@hisab/contracts";
 import {
   ArrowLeftIcon,
+  ArrowRightIcon,
+  ArrowsLeftRightIcon,
   EnvelopeSimpleIcon,
   EyeIcon,
   EyeSlashIcon,
   LockKeyIcon,
+  MapPinIcon,
+  ReceiptIcon,
   SparkleIcon,
+  UserCircleIcon,
   UserPlusIcon,
+  UsersThreeIcon,
 } from "@phosphor-icons/react";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -68,7 +74,7 @@ function GoogleButton({ clientId, onCredential }: { clientId: string; onCredenti
         type: "standard",
         theme: "outline",
         size: "large",
-        shape: "pill",
+        shape: "rectangular",
         text: "continue_with",
         width: String(Math.min(ref.current.offsetWidth || 320, 380)),
       });
@@ -78,7 +84,7 @@ function GoogleButton({ clientId, onCredential }: { clientId: string; onCredenti
     };
   }, [clientId]);
 
-  return <div ref={ref} className="flex justify-center" />;
+  return <div ref={ref} className="flex justify-center overflow-hidden rounded-md" />;
 }
 
 function CodeInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
@@ -214,20 +220,44 @@ export function Login() {
 
   const emailOtpEnabled = config.data?.emailLogin ?? false;
 
+  const pillars = [
+    { key: "plan", icon: MapPinIcon },
+    { key: "scan", icon: ReceiptIcon },
+    { key: "split", icon: UsersThreeIcon },
+    { key: "settle", icon: ArrowsLeftRightIcon },
+  ] as const;
+
   return (
-    <div className="flex min-h-dvh flex-col bg-canvas text-ink">
-      <div className="mx-auto flex w-full max-w-sm items-center justify-end gap-2 px-5 pt-4">
+    <div className="relative flex min-h-dvh flex-col overflow-x-hidden bg-canvas text-ink">
+      {/* Subtle monochrome atmospheric top glow */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 h-72 bg-[radial-gradient(ellipse_at_top,rgba(244,169,59,0.11),transparent_70%)] dark:bg-[radial-gradient(ellipse_at_top,rgba(244,169,59,0.14),transparent_70%)]"
+      />
+
+      <div className="relative mx-auto flex w-full max-w-md items-center justify-end gap-2 px-5 pt-4">
         <ThemeToggle />
         <LanguageToggle />
       </div>
 
-      <main className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center px-5 pb-10 pt-2">
-        <div className="mb-7 text-center">
-          <LogoMark size={56} className="mx-auto mb-4 rounded-md border border-line/40 shadow-float" />
+      <main className="relative mx-auto flex w-full max-w-md flex-1 flex-col justify-center px-5 pb-10 pt-2">
+        {/* Hero Brand & Subtle 4-Pillar Strip */}
+        <div className="mb-5 text-center">
+          <LogoMark size={52} className="mx-auto mb-3.5 rounded-md border border-line/40 shadow-float" />
           <h1 className="text-3xl font-extrabold tracking-tight text-ink">{t("app.name")}</h1>
-          <p className="mt-1.5 text-sm text-muted">{t("app.tagline")}</p>
+          <p className="mx-auto mt-1.5 max-w-xs text-xs leading-relaxed text-muted">{t("app.tagline")}</p>
+
+          <div className="mt-5 grid grid-cols-4 gap-2">
+            {pillars.map(({ key, icon: Glyph }) => (
+              <div key={key} className="flex flex-col items-center gap-1.5 rounded-md border border-line bg-surface/80 px-1.5 py-2.5 shadow-card">
+                <Glyph size={17} weight="duotone" className="text-saffron-400" />
+                <span className="truncate text-[10px] font-bold tracking-tight text-ink">{t(`login.pillars.${key}`)}</span>
+              </div>
+            ))}
+          </div>
         </div>
 
+        {/* Auth Card */}
         <div className="rounded-card border border-line bg-surface p-5 shadow-card">
           {config.isPending && (
             <div className="mb-4 flex items-center justify-center gap-2 rounded-md border border-line bg-canvas/70 px-3 py-2 text-xs font-medium text-muted">
@@ -239,25 +269,21 @@ export function Login() {
           {config.isError && (
             <div className="mb-4 flex items-center justify-between rounded-md border border-owe-300/60 bg-owe-50 px-3 py-2 text-xs font-medium text-owe-600">
               <span>{t("errors.load")}</span>
-              <button
-                type="button"
-                onClick={() => void config.refetch()}
-                className="font-bold underline"
-              >
+              <button type="button" onClick={() => void config.refetch()} className="font-bold underline">
                 {t("common.retry")}
               </button>
             </div>
           )}
 
           {flow !== "otp" ? (
-            <div className="space-y-5">
+            <div className="space-y-4">
               {config.data?.googleClientId && (
                 <>
-                  <div className="space-y-3">
+                  <div className="space-y-2.5">
                     <GoogleButton clientId={config.data.googleClientId} onCredential={(c) => google.mutate(c)} />
                     <ErrorNote error={google.error} />
                   </div>
-                  <div className="flex items-center gap-3 text-xs font-semibold uppercase tracking-wider text-muted">
+                  <div className="flex items-center gap-3 text-[11px] font-bold uppercase tracking-wider text-muted">
                     <span className="h-px flex-1 bg-line" />
                     {t("login.or")}
                     <span className="h-px flex-1 bg-line" />
@@ -278,7 +304,8 @@ export function Login() {
               {flow === "login" ? (
                 <form onSubmit={submit(() => passwordSignIn.mutate())} className="space-y-3.5">
                   <div>
-                    <label htmlFor="login-email" className="mb-1.5 block px-1 text-xs font-semibold uppercase tracking-wide text-muted">
+                    <label htmlFor="login-email" className="mb-1.5 flex items-center gap-1.5 px-0.5 text-[11px] font-bold uppercase tracking-wider text-muted">
+                      <EnvelopeSimpleIcon size={13} weight="bold" />
                       {t("login.emailLabel")}
                     </label>
                     <input
@@ -294,7 +321,8 @@ export function Login() {
                   </div>
 
                   <div>
-                    <label htmlFor="login-password" className="mb-1.5 block px-1 text-xs font-semibold uppercase tracking-wide text-muted">
+                    <label htmlFor="login-password" className="mb-1.5 flex items-center gap-1.5 px-0.5 text-[11px] font-bold uppercase tracking-wider text-muted">
+                      <LockKeyIcon size={13} weight="bold" />
                       {t("login.passwordLabel")}
                     </label>
                     <div className="relative">
@@ -312,7 +340,7 @@ export function Login() {
                         type="button"
                         onClick={() => setShowPassword((v) => !v)}
                         aria-label={showPassword ? t("login.hidePassword") : t("login.showPassword")}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-muted transition hover:text-ink"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-muted transition hover:text-ink"
                       >
                         {showPassword ? <EyeSlashIcon size={18} weight="bold" /> : <EyeIcon size={18} weight="bold" />}
                       </button>
@@ -322,14 +350,15 @@ export function Login() {
                   <ErrorNote error={passwordSignIn.error} />
 
                   <PrimaryButton type="submit" disabled={passwordSignIn.isPending || !email.trim() || !password}>
-                    <LockKeyIcon size={18} weight="bold" />
+                    <LockKeyIcon size={17} weight="bold" />
                     {passwordSignIn.isPending ? t("login.signingIn") : t("login.signInButton")}
                   </PrimaryButton>
                 </form>
               ) : (
                 <form onSubmit={submit(() => passwordRegister.mutate())} className="space-y-3.5">
                   <div>
-                    <label htmlFor="reg-name" className="mb-1.5 block px-1 text-xs font-semibold uppercase tracking-wide text-muted">
+                    <label htmlFor="reg-name" className="mb-1.5 flex items-center gap-1.5 px-0.5 text-[11px] font-bold uppercase tracking-wider text-muted">
+                      <UserCircleIcon size={13} weight="bold" />
                       {t("login.nameLabel")}
                     </label>
                     <input
@@ -346,7 +375,8 @@ export function Login() {
                   </div>
 
                   <div>
-                    <label htmlFor="reg-email" className="mb-1.5 block px-1 text-xs font-semibold uppercase tracking-wide text-muted">
+                    <label htmlFor="reg-email" className="mb-1.5 flex items-center gap-1.5 px-0.5 text-[11px] font-bold uppercase tracking-wider text-muted">
+                      <EnvelopeSimpleIcon size={13} weight="bold" />
                       {t("login.emailLabel")}
                     </label>
                     <input
@@ -362,7 +392,8 @@ export function Login() {
                   </div>
 
                   <div>
-                    <label htmlFor="reg-password" className="mb-1.5 block px-1 text-xs font-semibold uppercase tracking-wide text-muted">
+                    <label htmlFor="reg-password" className="mb-1.5 flex items-center gap-1.5 px-0.5 text-[11px] font-bold uppercase tracking-wider text-muted">
+                      <LockKeyIcon size={13} weight="bold" />
                       {t("login.passwordLabel")}
                     </label>
                     <div className="relative">
@@ -382,7 +413,7 @@ export function Login() {
                         type="button"
                         onClick={() => setShowPassword((v) => !v)}
                         aria-label={showPassword ? t("login.hidePassword") : t("login.showPassword")}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-muted transition hover:text-ink"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-muted transition hover:text-ink"
                       >
                         {showPassword ? <EyeSlashIcon size={18} weight="bold" /> : <EyeIcon size={18} weight="bold" />}
                       </button>
@@ -392,7 +423,7 @@ export function Login() {
                   <ErrorNote error={passwordRegister.error} />
 
                   <PrimaryButton type="submit" disabled={passwordRegister.isPending || !email.trim() || password.length < 8}>
-                    <UserPlusIcon size={18} weight="bold" />
+                    <UserPlusIcon size={17} weight="bold" />
                     {passwordRegister.isPending ? t("login.creatingAccount") : t("login.createButton")}
                   </PrimaryButton>
                 </form>
@@ -402,7 +433,7 @@ export function Login() {
                 <button
                   type="button"
                   onClick={() => switchFlow("otp")}
-                  className="flex w-full items-center justify-center gap-1.5 rounded-md border border-line bg-canvas/50 py-2.5 text-xs font-bold text-muted transition hover:border-ink/40 hover:text-ink"
+                  className="flex w-full items-center justify-center gap-1.5 rounded-md border border-line bg-canvas/60 py-2.5 text-xs font-bold text-ink transition hover:border-ink/40"
                 >
                   <SparkleIcon size={14} weight="bold" className="text-saffron-400" />
                   {t("login.useOtp")}
@@ -421,7 +452,8 @@ export function Login() {
               </button>
 
               <div>
-                <label htmlFor="otp-email" className="mb-1.5 block px-1 text-xs font-semibold uppercase tracking-wide text-muted">
+                <label htmlFor="otp-email" className="mb-1.5 flex items-center gap-1.5 px-0.5 text-[11px] font-bold uppercase tracking-wider text-muted">
+                  <EnvelopeSimpleIcon size={13} weight="bold" />
                   {t("login.emailLabel")}
                 </label>
                 <input
@@ -439,7 +471,7 @@ export function Login() {
               <ErrorNote error={startOtp.error} />
 
               <PrimaryButton type="submit" disabled={startOtp.isPending || !email.trim()}>
-                <EnvelopeSimpleIcon size={18} weight="bold" />
+                <EnvelopeSimpleIcon size={17} weight="bold" />
                 {t("login.sendCode")}
               </PrimaryButton>
             </form>
@@ -486,16 +518,25 @@ export function Login() {
           )}
         </div>
 
-        {/* Instant Demo Workspace Card */}
+        {/* Try Hisab Instantly — Demo Card */}
         <div className="mt-4 rounded-card border border-line bg-surface p-4 shadow-card space-y-3">
-          <div className="flex items-start justify-between gap-2">
-            <div>
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
               <p className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-ink">
                 <SparkleIcon size={14} weight="fill" className="text-saffron-400" />
                 {t("login.tryDemo")}
               </p>
               <p className="mt-0.5 text-xs text-muted">{t("login.demoSubtitle")}</p>
             </div>
+            <button
+              type="button"
+              disabled={demoLogin.isPending}
+              onClick={() => demoLogin.mutate()}
+              aria-label={t("login.demoButton")}
+              className="inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-ink bg-ink text-canvas transition hover:opacity-90 disabled:opacity-50"
+            >
+              <ArrowRightIcon size={16} weight="bold" />
+            </button>
           </div>
 
           <div className="flex items-center justify-between rounded-md border border-line bg-canvas px-3 py-2 text-xs">
@@ -522,9 +563,9 @@ export function Login() {
             type="button"
             disabled={demoLogin.isPending}
             onClick={() => demoLogin.mutate()}
-            className="flex w-full items-center justify-center gap-2 rounded-md border border-ink bg-canvas py-2.5 text-xs font-extrabold text-ink transition hover:bg-ink hover:text-canvas disabled:opacity-50"
+            className="flex w-full items-center justify-center gap-2 rounded-md border border-line bg-canvas py-2.5 text-xs font-extrabold text-ink transition hover:border-ink hover:bg-ink hover:text-canvas disabled:opacity-50"
           >
-            <SparkleIcon size={15} weight="bold" className="text-saffron-400" />
+            <SparkleIcon size={14} weight="bold" className="text-saffron-400" />
             {demoLogin.isPending ? t("login.demoStarting") : t("login.demoButton")}
           </button>
         </div>

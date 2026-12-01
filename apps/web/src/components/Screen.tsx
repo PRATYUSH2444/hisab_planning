@@ -3,6 +3,7 @@ import {
   CompassIcon,
   HouseIcon,
   PlusIcon,
+  PulseIcon,
   SuitcaseRollingIcon,
   UserCircleIcon,
   type Icon,
@@ -40,38 +41,50 @@ export function Screen({
 
   return (
     <div className="min-h-dvh">
-      <header className="sticky top-0 z-20 border-b border-line/70 bg-canvas/90 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-md items-center gap-3 px-4">
+      <header className="sticky top-0 z-20 border-b border-line/80 bg-canvas/85 backdrop-blur-md">
+        <div className="mx-auto flex h-14 max-w-lg items-center gap-2.5 px-4">
           {back ? (
             <button
               type="button"
               onClick={() => (history.length > 1 ? navigate(-1) : navigate(back))}
               aria-label={t("nav.back")}
-              className="-ml-2 inline-flex size-10 items-center justify-center rounded-md text-ink hover:bg-line/60"
+              className="-ml-2 inline-flex size-9 items-center justify-center rounded-md text-ink transition hover:bg-surface"
             >
-              <ArrowLeftIcon size={22} weight="bold" />
+              <ArrowLeftIcon size={20} weight="bold" />
             </button>
           ) : (
-            <LogoMark size={32} />
+            <LogoMark size={30} />
           )}
-          <p className="flex-1 text-lg font-extrabold tracking-tight text-ink">{t("app.name")}</p>
+          <p className="flex-1 text-base font-extrabold tracking-tight text-ink">{t("app.name")}</p>
+          {tabs && (
+            <Link
+              to="/activity"
+              aria-label={t("nav.activity")}
+              title={t("nav.activity")}
+              className="inline-flex size-9 items-center justify-center rounded-md border border-line bg-surface text-ink transition hover:border-ink/40"
+            >
+              <PulseIcon size={17} weight="bold" />
+            </Link>
+          )}
           <ThemeToggle />
           <LanguageToggle />
         </div>
       </header>
 
-      <main className={cn("mx-auto max-w-md px-4 pt-4", tabs ? "pb-44" : action ? "pb-28" : "pb-10")}>
+      <main className={cn("mx-auto max-w-lg px-4 pt-4", tabs ? "pb-44" : action ? "pb-28" : "pb-10")}>
         {children}
       </main>
 
       {addExpenseFor && (
         <div className={cn("pointer-events-none fixed inset-x-0 z-20", tabs ? "bottom-[calc(5.25rem+env(safe-area-inset-bottom))]" : "bottom-6")}>
-          <div className="mx-auto flex max-w-md justify-end px-4">
+          <div className="mx-auto flex max-w-lg justify-end px-4">
             <Link
               to={addExpenseFor === true ? "/expense/new" : `/trips/${addExpenseFor}/expenses/new`}
-              className="pointer-events-auto inline-flex h-12 items-center gap-2 rounded-md border border-ink bg-ink px-5 font-bold text-canvas shadow-float transition hover:opacity-90 active:scale-[0.98]"
+              className="pointer-events-auto inline-flex h-11 items-center gap-2 rounded-md border border-ink bg-ink pl-2 pr-4 text-sm font-bold text-canvas shadow-float transition hover:opacity-95 active:scale-[0.98]"
             >
-              <PlusIcon size={18} weight="bold" />
+              <span className="inline-flex size-7 items-center justify-center rounded bg-saffron-400 text-zinc-950">
+                <PlusIcon size={15} weight="bold" />
+              </span>
               {t("expense.title")}
             </Link>
           </div>
@@ -80,13 +93,13 @@ export function Screen({
 
       {action && (
         <div className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-canvas/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md">
-          <div className="mx-auto max-w-md px-4 py-3">{action}</div>
+          <div className="mx-auto max-w-lg px-4 py-3">{action}</div>
         </div>
       )}
 
       {tabs && (
         <nav aria-label={t("nav.main")} className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md">
-          <ul className="mx-auto grid h-16 max-w-md grid-cols-4">
+          <ul className="mx-auto grid h-16 max-w-lg grid-cols-4">
             {TABS.map(({ to, key, icon: Glyph }) => (
               <li key={to}>
                 <NavLink
@@ -94,15 +107,16 @@ export function Screen({
                   end={to === "/"}
                   className={({ isActive }) =>
                     cn(
-                      "flex h-full flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors",
+                      "relative flex h-full flex-col items-center justify-center gap-1 text-[11px] font-semibold transition-colors",
                       isActive ? "text-ink" : "text-muted hover:text-ink",
                     )
                   }
                 >
                   {({ isActive }) => (
                     <>
-                      <Glyph size={24} weight={isActive ? "fill" : "regular"} />
-                      {t(`nav.${key}`)}
+                      {isActive && <span aria-hidden="true" className="absolute top-0 h-0.5 w-7 rounded-b bg-ink" />}
+                      <Glyph size={22} weight={isActive ? "fill" : "regular"} />
+                      <span className={cn(isActive && "font-bold")}>{t(`nav.${key}`)}</span>
                     </>
                   )}
                 </NavLink>
@@ -131,7 +145,7 @@ export function PrimaryButton({
       type={type}
       disabled={disabled}
       onClick={onClick}
-      className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-md bg-ink px-5 py-2.5 text-center font-bold text-canvas transition hover:opacity-90 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-line disabled:text-muted"
+      className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-md bg-ink px-5 py-2.5 text-center text-sm font-bold text-canvas transition hover:opacity-90 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-line disabled:text-muted"
     >
       {children}
     </button>
@@ -140,8 +154,8 @@ export function PrimaryButton({
 
 export function SectionTitle({ children, aside }: { children: ReactNode; aside?: ReactNode }) {
   return (
-    <div className="mb-2 mt-7 flex items-baseline justify-between px-1">
-      <h2 className="text-sm font-bold uppercase tracking-wide text-muted">{children}</h2>
+    <div className="mb-2.5 mt-7 flex items-baseline justify-between px-1">
+      <h2 className="text-xs font-bold uppercase tracking-wider text-muted">{children}</h2>
       {aside}
     </div>
   );

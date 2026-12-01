@@ -79,9 +79,14 @@ export function Sheet({ open, onClose, label, children }: { open: boolean; onClo
       aria-label={label}
       onClose={onClose}
       onClick={(e) => e.target === ref.current && onClose()}
-      className="m-0 mt-auto max-h-[90dvh] w-full max-w-none overflow-y-auto rounded-t-lg border border-line bg-canvas p-0 text-ink backdrop:bg-black/60 sm:m-auto sm:max-w-md sm:rounded-lg"
+      className="m-0 mt-auto max-h-[90dvh] w-full max-w-none overflow-y-auto rounded-t-lg border border-line bg-canvas p-0 text-ink shadow-float backdrop:bg-black/65 backdrop:backdrop-blur-[2px] sm:m-auto sm:max-w-lg sm:rounded-lg"
     >
-      {open && <div className="p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))]">{children}</div>}
+      {open && (
+        <div className="p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))]">
+          <div aria-hidden="true" className="mx-auto mb-4 h-1 w-10 rounded-full bg-line sm:hidden" />
+          {children}
+        </div>
+      )}
     </dialog>
   );
 }

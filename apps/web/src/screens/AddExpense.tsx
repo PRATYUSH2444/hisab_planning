@@ -362,7 +362,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
         </div>
       }
     >
-      <div className="mb-4 flex items-center justify-between px-1">
+      <div className="mb-3 flex items-center justify-between px-1">
         <h1 className="text-2xl font-extrabold tracking-tight">{t(expense ? "expense.editTitle" : "expense.title")}</h1>
         <div className="flex items-center gap-2">
           <input
@@ -381,7 +381,12 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
             type="button"
             disabled={ocrUploading || ocr.isPending}
             onClick={() => fileRef.current?.click()}
-            className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink shadow-sm transition hover:border-ink/40"
+            className={cn(
+              "inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-bold shadow-sm transition",
+              params.get("scan") === "1"
+                ? "border-saffron-400 bg-saffron-100 text-saffron-700"
+                : "border-line bg-surface text-ink hover:border-ink/40",
+            )}
           >
             <CameraIcon size={16} weight="bold" />
             {ocrUploading || ocr.isPending
@@ -408,6 +413,23 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
           )}
         </div>
       </div>
+
+      {params.get("scan") === "1" && !ocrResult && (
+        <button
+          type="button"
+          onClick={() => fileRef.current?.click()}
+          className="mb-3 flex w-full items-center justify-between rounded-card border border-dashed border-saffron-400/70 bg-saffron-100/50 px-4 py-3 text-left transition hover:bg-saffron-100"
+        >
+          <span className="flex items-center gap-2.5">
+            <CameraIcon size={20} weight="duotone" className="text-saffron-700" />
+            <span>
+              <span className="block text-xs font-extrabold text-ink">{t("ocr.upload")}</span>
+              <span className="block text-[11px] text-muted">{t("ocr.subtitle")}</span>
+            </span>
+          </span>
+          <CaretRightIcon size={16} className="text-saffron-700" />
+        </button>
+      )}
 
       {ocrError && (
         <div className="mb-3 flex items-center justify-between rounded-md border border-saffron-400/40 bg-saffron-100 px-4 py-2.5 text-xs font-semibold text-saffron-700">
@@ -542,57 +564,69 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
         <ul className="divide-y divide-line">
           {trip.members.map(({ id: m, name: fullName, avatar }) => {
             const share = split.amounts[m];
+            const pct = total > 0 && share ? Math.min(100, Math.round((share / total) * 100)) : 0;
             return (
-              <li key={m} className="flex items-center gap-3 px-4 py-3">
-                <Avatar id={m} name={fullName} avatar={avatar} />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate font-semibold">{name(m)}</span>
-                  {mode !== "exact" && <span className="num block text-sm text-muted">{share !== undefined && total > 0 ? fmt(share) : "–"}</span>}
-                </span>
-                {mode === "equal" && (
-                  <input
-                    type="checkbox"
-                    checked={included.has(m)}
-                    onChange={(e) => {
-                      const next = new Set(included);
-                      if (e.target.checked) next.add(m);
-                      else next.delete(m);
-                      setIncluded(next);
-                    }}
-                    className="size-5 accent-ink"
-                  />
-                )}
-                {mode === "exact" && (
-                  <input
-                    inputMode="decimal"
-                    placeholder="0"
-                    value={exact[m] ?? ""}
-                    onChange={(e) => setExact({ ...exact, [m]: e.target.value.replace(/[^\d.]/g, "") })}
-                    className={cn(inputBase, "num w-28 text-right")}
-                  />
-                )}
-                {mode === "percent" && (
-                  <span className="relative">
+              <li key={m} className="px-4 py-3">
+                <div className="flex items-center gap-3">
+                  <Avatar id={m} name={fullName} avatar={avatar} />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate font-semibold text-ink">{name(m)}</span>
+                    {mode !== "exact" && (
+                      <span className="num block text-xs text-muted">
+                        {share !== undefined && total > 0 ? `${fmt(share)}${pct > 0 ? ` · ${pct}%` : ""}` : "–"}
+                      </span>
+                    )}
+                  </span>
+                  {mode === "equal" && (
+                    <input
+                      type="checkbox"
+                      checked={included.has(m)}
+                      onChange={(e) => {
+                        const next = new Set(included);
+                        if (e.target.checked) next.add(m);
+                        else next.delete(m);
+                        setIncluded(next);
+                      }}
+                      className="size-5 accent-ink"
+                    />
+                  )}
+                  {mode === "exact" && (
                     <input
                       inputMode="decimal"
                       placeholder="0"
-                      value={percent[m] ?? ""}
-                      onChange={(e) => setPercent({ ...percent, [m]: e.target.value.replace(/[^\d.]/g, "") })}
-                      className={cn(inputBase, "num w-24 pr-8 text-right")}
+                      value={exact[m] ?? ""}
+                      onChange={(e) => setExact({ ...exact, [m]: e.target.value.replace(/[^\d.]/g, "") })}
+                      className={cn(inputBase, "num w-28 text-right")}
                     />
-                    <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted">%</span>
-                  </span>
-                )}
-                {mode === "shares" && (
-                  <span className="flex items-center gap-1">
-                    <button type="button" onClick={() => setShares({ ...shares, [m]: Math.max(0, (shares[m] ?? 0) - 1) })} className="inline-flex size-9 items-center justify-center rounded-md border border-line hover:border-ink/40">
-                      <MinusIcon size={16} weight="bold" />
-                    </button>
-                    <span className="num w-8 text-center text-lg font-bold">{shares[m] ?? 0}</span>
-                    <button type="button" onClick={() => setShares({ ...shares, [m]: (shares[m] ?? 0) + 1 })} className="inline-flex size-9 items-center justify-center rounded-md border border-line hover:border-ink/40">
-                      <PlusIcon size={16} weight="bold" />
-                    </button>
-                  </span>
+                  )}
+                  {mode === "percent" && (
+                    <span className="relative">
+                      <input
+                        inputMode="decimal"
+                        placeholder="0"
+                        value={percent[m] ?? ""}
+                        onChange={(e) => setPercent({ ...percent, [m]: e.target.value.replace(/[^\d.]/g, "") })}
+                        className={cn(inputBase, "num w-24 pr-8 text-right")}
+                      />
+                      <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted">%</span>
+                    </span>
+                  )}
+                  {mode === "shares" && (
+                    <span className="flex items-center gap-1">
+                      <button type="button" onClick={() => setShares({ ...shares, [m]: Math.max(0, (shares[m] ?? 0) - 1) })} className="inline-flex size-9 items-center justify-center rounded-md border border-line hover:border-ink/40">
+                        <MinusIcon size={16} weight="bold" />
+                      </button>
+                      <span className="num w-8 text-center text-lg font-bold">{shares[m] ?? 0}</span>
+                      <button type="button" onClick={() => setShares({ ...shares, [m]: (shares[m] ?? 0) + 1 })} className="inline-flex size-9 items-center justify-center rounded-md border border-line hover:border-ink/40">
+                        <PlusIcon size={16} weight="bold" />
+                      </button>
+                    </span>
+                  )}
+                </div>
+                {total > 0 && pct > 0 && (
+                  <div className="mt-2 h-1 overflow-hidden rounded-full bg-canvas">
+                    <div className="h-full rounded-full bg-ink/80 transition-all duration-200" style={{ width: `${pct}%` }} />
+                  </div>
                 )}
               </li>
             );

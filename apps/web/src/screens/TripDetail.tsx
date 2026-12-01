@@ -26,6 +26,7 @@ import {
   PencilSimpleIcon,
   PhoneIcon,
   PlusIcon,
+  ReceiptIcon,
   ShareNetworkIcon,
   SparkleIcon,
   TrashIcon,
@@ -54,8 +55,8 @@ function DateStack({ iso }: { iso: string }) {
   const { i18n } = useTranslation();
   const [day, month] = formatDay(iso, i18n.language).split(" ");
   return (
-    <span className="w-9 shrink-0 text-center text-xs font-semibold uppercase leading-tight text-muted">
-      <span className="num block text-lg font-bold text-ink">{day}</span>
+    <span className="w-10 shrink-0 rounded border border-line bg-canvas px-1 py-1 text-center text-[10px] font-bold uppercase leading-tight text-muted">
+      <span className="num block text-base font-extrabold text-ink">{day}</span>
       <span className="block">{month}</span>
     </span>
   );
@@ -77,22 +78,25 @@ function ExpenseRow({ e, trip }: { e: Expense; trip: Trip }) {
 
   return (
     <li>
-      <Link to={`/trips/${trip.id}/expenses/${e.id}`} className="flex items-center gap-3 px-4 py-3.5 hover:bg-canvas/60">
+      <Link to={`/trips/${trip.id}/expenses/${e.id}`} className="flex items-center gap-3 px-4 py-3.5 transition hover:bg-canvas/70">
         <DateStack iso={e.date} />
         <CategoryIcon category={e.category} />
         <span className="min-w-0 flex-1">
-          <span className="block truncate font-semibold">{e.description}</span>
-          <span className="block truncate text-sm text-muted">{payerText}</span>
+          <span className="flex items-center gap-1.5">
+            <span className="truncate font-semibold text-ink">{e.description}</span>
+            {e.receiptKey && <ReceiptIcon size={13} weight="bold" className="shrink-0 text-saffron-400" />}
+          </span>
+          <span className="block truncate text-xs text-muted">{payerText}</span>
         </span>
         <span className="text-right">
           {!share ? (
             <span className="text-xs text-muted">{t("trips.notInvolved")}</span>
           ) : (
             <>
-              <span className={cn("block text-xs", share > 0 ? "text-owed-700" : "text-owe-600")}>
+              <span className={cn("block text-[11px] font-semibold", share > 0 ? "text-owed-700" : "text-owe-600")}>
                 {t(share > 0 ? "trips.youLent" : "trips.youBorrowed")}
               </span>
-              <Money minor={share} currency={e.currency} tone="auto" className="font-bold" />
+              <Money minor={share} currency={e.currency} tone="auto" className="text-sm font-extrabold" />
             </>
           )}
         </span>
@@ -376,19 +380,19 @@ function TripView({ trip }: { trip: Trip }) {
 
       {/* Summary & Budget Card */}
       <Card className="mt-5 space-y-3 p-4">
-        <div className="grid grid-cols-2 gap-4">
-          <div className="border-r border-line pr-2">
+        <div className="grid grid-cols-2 gap-3">
+          <div className="rounded-md border border-line bg-canvas p-3">
             <p className="text-[11px] font-bold uppercase tracking-wider text-muted">{t("trips.totalSpending")}</p>
-            <p className="num mt-1 text-xl font-extrabold">{formatMoney(totalSpent, trip.currency, i18n.language)}</p>
+            <p className="num mt-1 text-xl font-extrabold text-ink">{formatMoney(totalSpent, trip.currency, i18n.language)}</p>
           </div>
-          <div className="pl-1">
+          <div className="rounded-md border border-line bg-canvas p-3">
             <p className="text-[11px] font-bold uppercase tracking-wider text-muted">{t("trips.yourBalance")}</p>
             {mine.length === 0 ? (
               <p className="mt-1 text-sm font-bold text-muted">{trip.settlements.length > 0 ? t("balance.settled") : t("balance.noExpenses")}</p>
             ) : (
               mine.map(([cur, v]) => (
                 <div key={cur}>
-                  <span className={cn("text-xs font-bold", v > 0 ? "text-owed-700" : "text-owe-600")}>
+                  <span className={cn("text-[11px] font-bold", v > 0 ? "text-owed-700" : "text-owe-600")}>
                     {t(v > 0 ? "balance.getBack" : "balance.owe")}
                   </span>
                   <Money minor={Math.abs(v)} currency={cur} tone={v > 0 ? "owed" : "owe"} className="block text-xl font-extrabold" />
@@ -601,7 +605,27 @@ function TripView({ trip }: { trip: Trip }) {
             {aiChat.isPending && <Loading className="py-4" />}
           </div>
 
-          <form onSubmit={sendAi} className="flex gap-2 pt-2">
+          {messages.length <= 2 && (
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              {[
+                `Find stays in ${trip.destination || trip.name}`,
+                `Best veg food in ${trip.destination || trip.name}`,
+                `Plan day 1 in ${trip.destination || trip.name}`,
+                "Paid 600 for lunch",
+              ].map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  onClick={() => setChatInput(prompt)}
+                  className="rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs font-semibold text-muted transition hover:border-ink/40 hover:text-ink"
+                >
+                  {prompt}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <form onSubmit={sendAi} className="flex gap-2 pt-1">
             <input value={chatInput} onChange={(e) => setChatInput(e.target.value)} placeholder={t("ai.placeholder")} className={inputClass} />
             <button type="submit" disabled={aiChat.isPending || !chatInput.trim()} className="inline-flex size-12 shrink-0 items-center justify-center rounded-md bg-ink text-canvas disabled:bg-line disabled:text-muted">
               <PaperPlaneRightIcon size={20} weight="bold" />
@@ -660,16 +684,17 @@ function TripView({ trip }: { trip: Trip }) {
                     <div key={`${tr.from}-${tr.to}`} className="flex items-center gap-3 p-4">
                       <Avatar id={tr.from} name={fromMem?.name ?? "?"} avatar={fromMem?.avatar} size="sm" />
                       <div className="min-w-0 flex-1">
-                        <p className="flex items-center gap-1.5 text-sm font-semibold">
+                        <p className="flex items-center gap-1.5 text-sm font-semibold text-ink">
                           <span>{name(tr.from)}</span>
-                          <ArrowRightIcon size={14} className="text-muted" />
+                          <ArrowRightIcon size={13} weight="bold" className="text-saffron-400" />
                           <span>{name(tr.to)}</span>
                         </p>
                         <Money minor={tr.amount} currency={cur} className="text-base font-extrabold text-ink" />
                       </div>
+                      <Avatar id={tr.to} name={toMem?.name ?? "?"} avatar={toMem?.avatar} size="sm" className="hidden sm:inline-flex" />
                       <Link
                         to={`/trips/${trip.id}/settle?from=${tr.from}&to=${tr.to}&amount=${tr.amount}&currency=${cur}`}
-                        className="rounded-md border border-line bg-canvas px-3.5 py-1.5 text-xs font-bold text-ink hover:border-ink/40"
+                        className="rounded-md bg-ink px-3.5 py-2 text-xs font-bold text-canvas transition hover:opacity-90"
                       >
                         {t("trips.settleUp")}
                       </Link>

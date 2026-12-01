@@ -20,6 +20,7 @@ export function Explore() {
   const [query, setQuery] = useState(params.get("q") ?? "Goa");
   const [category, setCategory] = useState<DiscoveryCategory>("stay");
   const [vegOnly, setVegOnly] = useState(false);
+  const [topRatedOnly, setTopRatedOnly] = useState(false);
   const [selectedPlace, setSelectedPlace] = useState<PlaceSuggestion | null>(null);
   const [targetTripId, setTargetTripId] = useState<string>("");
   const [dayNumber, setDayNumber] = useState(1);
@@ -67,12 +68,37 @@ export function Explore() {
         options={DISCOVERY_CATEGORIES.map((c) => ({ value: c, label: t(`explore.categories.${c}`) }))}
       />
 
-      {category === "food" && (
-        <div className="mt-3 flex items-center justify-between rounded-md border border-line bg-surface px-4 py-2.5">
-          <span className="text-sm font-semibold">{t("explore.vegOnly")}</span>
-          <Switch checked={vegOnly} onChange={setVegOnly} label={t("explore.vegOnly")} />
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setTopRatedOnly(false)}
+            className={cn(
+              "rounded-md border px-3 py-1.5 text-xs font-bold transition",
+              !topRatedOnly ? "border-ink bg-ink text-canvas" : "border-line bg-surface text-muted hover:text-ink",
+            )}
+          >
+            {t("explore.filterAll")}
+          </button>
+          <button
+            type="button"
+            onClick={() => setTopRatedOnly(true)}
+            className={cn(
+              "rounded-md border px-3 py-1.5 text-xs font-bold transition",
+              topRatedOnly ? "border-ink bg-ink text-canvas" : "border-line bg-surface text-muted hover:text-ink",
+            )}
+          >
+            {t("explore.filterTopRated")}
+          </button>
         </div>
-      )}
+
+        {category === "food" && (
+          <div className="flex items-center gap-2.5 rounded-md border border-line bg-surface px-3 py-1.5">
+            <span className="text-xs font-semibold text-ink">{t("explore.vegOnly")}</span>
+            <Switch checked={vegOnly} onChange={setVegOnly} label={t("explore.vegOnly")} />
+          </div>
+        )}
+      </div>
 
       {addedToast && (
         <p className="mt-3 rounded-md border border-owed-300/40 bg-owed-50 px-3.5 py-2 text-sm font-bold text-owed-700">{addedToast}</p>
@@ -82,24 +108,26 @@ export function Explore() {
         {search.isPending ? (
           <Loading />
         ) : (
-          (search.data ?? []).map((p) => (
-            <PlaceCard
-              key={p.placeId}
-              place={p}
-              onAddToPlan={(pl) => {
-                if (!trips.data?.length) {
-                  navigate("/trips/new");
-                  return;
-                }
-                setSelectedPlace(pl);
-              }}
-              onLogExpense={(pl) => {
-                const tid = trips.data?.[0]?.id;
-                if (tid) navigate(`/trips/${tid}/expenses/new?desc=${encodeURIComponent(pl.name)}`);
-                else navigate("/expense/new");
-              }}
-            />
-          ))
+          (search.data ?? [])
+            .filter((p) => !topRatedOnly || p.rating >= 4)
+            .map((p) => (
+              <PlaceCard
+                key={p.placeId}
+                place={p}
+                onAddToPlan={(pl) => {
+                  if (!trips.data?.length) {
+                    navigate("/trips/new");
+                    return;
+                  }
+                  setSelectedPlace(pl);
+                }}
+                onLogExpense={(pl) => {
+                  const tid = trips.data?.[0]?.id;
+                  if (tid) navigate(`/trips/${tid}/expenses/new?desc=${encodeURIComponent(pl.name)}`);
+                  else navigate("/expense/new");
+                }}
+              />
+            ))
         )}
       </div>
 

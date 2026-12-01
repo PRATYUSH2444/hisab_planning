@@ -79,6 +79,12 @@ const hi: DeepString<Translations> = {
     resend: "कोड फिर से भेजें",
     resendIn: "{{seconds}} सेकंड में फिर भेजें",
     unavailable: "सर्वर पर साइन-इन कॉन्फ़िगर नहीं है।",
+    pillars: {
+      plan: "ट्रिप प्लान",
+      scan: "रसीद स्कैन",
+      split: "सही बंटवारा",
+      settle: "तुरंत सेटल",
+    },
   },
   home: {
     greeting: "नमस्ते, {{name}}",
@@ -96,6 +102,12 @@ const hi: DeepString<Translations> = {
     hideSettled: "चुकता छुपाएं",
     allSettledTitle: "सब चुकता!",
     allSettledText: "आपकी सभी ट्रिप्स और ग्रुप्स का हिसाब बराबर है।",
+    actions: {
+      add: "बिल जोड़ें",
+      scan: "रसीद स्कैन",
+      settle: "हिसाब करें",
+      explore: "एक्सप्लोर",
+    },
   },
   trips: {
     title: "ट्रिप्स और ग्रुप्स",
@@ -197,6 +209,8 @@ const hi: DeepString<Translations> = {
     cons: "ध्यान दें",
     reviewsCount: "{{count}} रिव्यू",
     addedToTrip: "{{trip}} दिन {{day}} में जोड़ा गया",
+    filterAll: "सभी",
+    filterTopRated: "4.0★+",
   },
   ai: {
     welcome: "नमस्ते! मुझसे ट्रिप प्लान करने, रिव्यू व कीमत के साथ होटल/खाना खोजने, या खर्च बांटने को कहें।",
@@ -368,6 +382,8 @@ const hi: DeepString<Translations> = {
       payment: "भुगतान दर्ज होने या हटने पर",
     },
     signOut: "साइन आउट",
+    saved: "सेव हो गया",
+    activitySubtitle: "बदलाव, भुगतान और 1-टैप रिवर्स देखें",
     free: "हिसाब · स्मार्ट ट्रिप OS और खर्च बंटवारा",
   },
   avatar: {

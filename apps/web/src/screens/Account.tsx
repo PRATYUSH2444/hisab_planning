@@ -26,6 +26,7 @@ export function Account() {
   const [isEditingName, setIsEditingName] = useState(false);
   const [name, setName] = useState(me.name);
   const [upiId, setUpiId] = useState(me.upiId ?? "");
+  const [savedUpi, setSavedUpi] = useState(false);
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
 
   const saveName = () => {
@@ -78,10 +79,15 @@ export function Account() {
       </div>
 
       <Card className="mt-4 overflow-hidden">
-        <Link to="/activity" className="flex items-center justify-between px-4 py-3.5 hover:bg-canvas/60">
-          <span className="flex items-center gap-2.5 font-semibold">
-            <PulseIcon size={20} weight="duotone" className="text-ink" />
-            {t("activity.title")}
+        <Link to="/activity" className="flex items-center justify-between px-4 py-3.5 transition hover:bg-canvas/60">
+          <span className="flex items-center gap-3">
+            <span className="inline-flex size-9 items-center justify-center rounded-md border border-line bg-canvas text-ink">
+              <PulseIcon size={18} weight="duotone" />
+            </span>
+            <span>
+              <span className="block font-bold text-ink">{t("activity.title")}</span>
+              <span className="block text-xs text-muted">{t("account.activitySubtitle")}</span>
+            </span>
           </span>
           <CaretRightIcon size={16} className="text-muted" />
         </Link>
@@ -94,10 +100,21 @@ export function Account() {
             <input id="upi" value={upiId} onChange={(e) => setUpiId(e.target.value)} placeholder={t("account.upiPlaceholder")} className={inputClass} />
             <button
               type="button"
-              onClick={() => update.mutate({ upiId: upiId.trim() || null })}
-              className="shrink-0 rounded-md bg-ink px-4 font-bold text-canvas hover:opacity-90"
+              onClick={() =>
+                update.mutate(
+                  { upiId: upiId.trim() || null },
+                  {
+                    onSuccess: () => {
+                      setSavedUpi(true);
+                      setTimeout(() => setSavedUpi(false), 2000);
+                    },
+                  },
+                )
+              }
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-ink px-4 text-sm font-bold text-canvas transition hover:opacity-90"
             >
-              {t("common.save")}
+              {savedUpi ? <CheckIcon size={15} weight="bold" /> : null}
+              {savedUpi ? t("account.saved") : t("common.save")}
             </button>
           </div>
         </Field>

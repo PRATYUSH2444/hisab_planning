@@ -155,9 +155,11 @@ function SettleForm({ trip }: { trip: TripDetail }) {
             <DeviceMobileIcon size={20} weight="bold" />
             {t("settle.payViaUpi", { amount: formatMoney(amount, "INR", i18n.language) })}
           </a>
-          <p className="text-xs text-muted">{t("settle.scanUpiQr")}</p>
-          <div className="rounded-md border border-line bg-white p-3">
-            <QRCodeSVG value={upiUri} size={136} />
+          <div className="receipt-divider w-full pt-3">
+            <p className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-muted">{t("settle.scanUpiQr")}</p>
+            <div className="inline-block rounded-md border border-line bg-white p-3 shadow-card">
+              <QRCodeSVG value={upiUri} size={136} />
+            </div>
           </div>
         </Card>
       )}

@@ -1,10 +1,22 @@
 import { useTrips, useUser } from "@hisab/api-client";
 import { isTripSettled } from "@hisab/contracts";
 import { formatMoney } from "@hisab/core";
-import { CheckCircleIcon, EyeIcon, EyeSlashIcon, PlusIcon, SparkleIcon } from "@phosphor-icons/react";
+import {
+  ArrowRightIcon,
+  ArrowsLeftRightIcon,
+  CameraIcon,
+  CheckCircleIcon,
+  CompassIcon,
+  EyeIcon,
+  EyeSlashIcon,
+  PlusIcon,
+  ReceiptIcon,
+  SparkleIcon,
+} from "@phosphor-icons/react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useNavigate } from "react-router";
+import { Avatar } from "../components/Avatar";
 import { EmptyState, LoadError, Loading } from "../components/feedback";
 import { LogoArcs } from "../components/Logo";
 import { Card, Screen, SectionTitle } from "../components/Screen";
@@ -14,8 +26,8 @@ import { firstName } from "../lib/format";
 export function NewTripLink() {
   const { t } = useTranslation();
   return (
-    <Link to="/trips/new" className="inline-flex h-11 items-center gap-2 rounded-md bg-ink px-5 font-bold text-canvas transition hover:opacity-90">
-      <PlusIcon size={18} weight="bold" />
+    <Link to="/trips/new" className="inline-flex h-11 items-center gap-2 rounded-md bg-ink px-5 text-sm font-bold text-canvas transition hover:opacity-90">
+      <PlusIcon size={17} weight="bold" />
       {t("trips.create")}
     </Link>
   );
@@ -49,39 +61,101 @@ export function Home() {
   const hasTrips = allTrips.length > 0;
   const settled = allTrips.filter(isTripSettled);
   const active = allTrips.filter((g) => !isTripSettled(g));
+  const primaryTrip = active[0] ?? allTrips[0];
+
+  const quickActions = [
+    {
+      key: "add",
+      icon: ReceiptIcon,
+      to: primaryTrip ? `/trips/${primaryTrip.id}/expenses/new` : "/trips/new",
+    },
+    {
+      key: "scan",
+      icon: CameraIcon,
+      to: primaryTrip ? `/trips/${primaryTrip.id}/expenses/new?scan=1` : "/trips/new",
+    },
+    {
+      key: "settle",
+      icon: ArrowsLeftRightIcon,
+      to: primaryTrip ? `/trips/${primaryTrip.id}/settle` : "/trips",
+    },
+    {
+      key: "explore",
+      icon: CompassIcon,
+      to: "/explore",
+    },
+  ] as const;
 
   return (
     <Screen tabs addExpenseFor={hasTrips ? true : undefined}>
-      <p className="px-1 text-sm font-medium text-muted">{t("home.greeting", { name: firstName(me.name) })}</p>
+      {/* Personalized Greeting Header */}
+      <Link to="/account" className="group flex items-center gap-3 px-1">
+        <Avatar id={me.id} name={me.name} avatar={me.avatar} size="md" />
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-base font-extrabold tracking-tight text-ink group-hover:underline">
+            {t("home.greeting", { name: firstName(me.name) })}
+          </p>
+          <p className="truncate text-xs text-muted">{me.email}</p>
+        </div>
+      </Link>
 
-      <div className="relative mt-3 overflow-hidden rounded-card border border-zinc-800 bg-[#09090b] p-5 text-white shadow-float dark:border-line dark:bg-surface dark:shadow-card">
-        <LogoArcs className="pointer-events-none absolute -right-14 -top-16 size-56 text-white/[0.04]" />
-        <p className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
-          {mainNet === 0 ? t("home.allSettled") : mainNet > 0 ? t("home.overall") : t("home.overallOwe")}
-        </p>
-        <p className="num mt-1 text-4xl font-extrabold tracking-tight text-white">{formatMoney(Math.abs(mainNet), main, lang)}</p>
+      {/* Inverted Obsidian Balance Hero Card */}
+      <div className="relative mt-4 overflow-hidden rounded-card border border-zinc-800 bg-[#0b0b0e] p-5 text-white shadow-float dark:border-line dark:bg-surface dark:shadow-card">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -left-10 -top-12 size-44 rounded-full bg-saffron-400/[0.06] blur-2xl"
+        />
+        <LogoArcs className="pointer-events-none absolute -right-12 -top-14 size-52 text-white/[0.04]" />
 
-        <div className="mt-5 grid grid-cols-2 gap-3">
-          <div className="rounded-md border border-white/[0.08] bg-white/[0.04] px-3.5 py-3">
-            <p className="text-xs font-medium text-zinc-400">{t("home.youAreOwed")}</p>
-            <p className="num mt-0.5 text-lg font-bold text-owed-300">{formatMoney(owed[main] ?? 0, main, lang)}</p>
+        <div className="relative flex items-start justify-between gap-2">
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+              {mainNet === 0 ? t("home.allSettled") : mainNet > 0 ? t("home.overall") : t("home.overallOwe")}
+            </p>
+            <p className="num mt-1 text-4xl font-extrabold tracking-tight text-white">{formatMoney(Math.abs(mainNet), main, lang)}</p>
           </div>
-          <div className="rounded-md border border-white/[0.08] bg-white/[0.04] px-3.5 py-3">
-            <p className="text-xs font-medium text-zinc-400">{t("home.youOwe")}</p>
-            <p className="num mt-0.5 text-lg font-bold text-owe-300">{formatMoney(owe[main] ?? 0, main, lang)}</p>
+          <span className="rounded border border-white/10 bg-white/[0.06] px-2 py-0.5 text-[11px] font-bold tracking-wider text-zinc-300">
+            {main}
+          </span>
+        </div>
+
+        <div className="relative mt-5 grid grid-cols-2 gap-3">
+          <div className="rounded-md border border-white/[0.08] bg-white/[0.04] px-3.5 py-2.5">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-zinc-400">{t("home.youAreOwed")}</p>
+            <p className="num mt-0.5 text-lg font-extrabold text-owed-300">{formatMoney(owed[main] ?? 0, main, lang)}</p>
+          </div>
+          <div className="rounded-md border border-white/[0.08] bg-white/[0.04] px-3.5 py-2.5">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-zinc-400">{t("home.youOwe")}</p>
+            <p className="num mt-0.5 text-lg font-extrabold text-owe-300">{formatMoney(owe[main] ?? 0, main, lang)}</p>
           </div>
         </div>
 
         {others.length > 0 && (
-          <p className="mt-4 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+          <p className="relative mt-4 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
             {t("home.otherCurrencies")}
             {others.map(([cur, v]) => (
-              <span key={cur} className={`num rounded border border-white/[0.08] bg-white/[0.04] px-2.5 py-1 font-bold ${v > 0 ? "text-owed-300" : "text-owe-300"}`}>
+              <span key={cur} className={`num rounded border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 font-bold ${v > 0 ? "text-owed-300" : "text-owe-300"}`}>
                 {formatMoney(v, cur, lang, { signed: true })}
               </span>
             ))}
           </p>
         )}
+      </div>
+
+      {/* 4 Quick Actions Grid */}
+      <div className="mt-4 grid grid-cols-4 gap-2">
+        {quickActions.map(({ key, icon: Glyph, to }) => (
+          <Link
+            key={key}
+            to={to}
+            className="group flex flex-col items-center gap-1.5 rounded-card border border-line bg-surface px-1.5 py-3 text-center shadow-card transition hover:border-ink/40 active:scale-[0.98]"
+          >
+            <span className="inline-flex size-9 items-center justify-center rounded-md border border-line bg-canvas text-ink transition group-hover:bg-ink group-hover:text-canvas">
+              <Glyph size={18} weight="duotone" />
+            </span>
+            <span className="truncate text-[11px] font-bold text-ink">{t(`home.actions.${key}`)}</span>
+          </Link>
+        ))}
       </div>
 
       {/* Quick AI Bar */}
@@ -90,15 +164,22 @@ export function Home() {
           e.preventDefault();
           if (aiQuery.trim()) navigate(`/explore?q=${encodeURIComponent(aiQuery.trim())}`);
         }}
-        className="mt-4 flex items-center gap-2 rounded-md border border-line bg-surface px-3.5 py-2.5 shadow-card"
+        className="mt-4 flex items-center gap-2 rounded-card border border-line bg-surface p-1.5 pl-3.5 shadow-card focus-within:border-ink"
       >
-        <SparkleIcon size={18} weight="duotone" className="shrink-0 text-saffron-400" />
+        <SparkleIcon size={17} weight="duotone" className="shrink-0 text-saffron-400" />
         <input
           value={aiQuery}
           onChange={(e) => setAiQuery(e.target.value)}
           placeholder={t("home.askAiPlaceholder")}
           className="min-w-0 flex-1 bg-transparent text-sm text-ink placeholder:text-muted focus:outline-none"
         />
+        <button
+          type="submit"
+          aria-label={t("ai.send")}
+          className="inline-flex size-8 shrink-0 items-center justify-center rounded border border-line bg-canvas text-ink transition hover:border-ink hover:bg-ink hover:text-canvas"
+        >
+          <ArrowRightIcon size={14} weight="bold" />
+        </button>
       </form>
 
       {trips.isPending ? (

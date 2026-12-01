@@ -73,6 +73,12 @@ const en = {
     resend: "Resend code",
     resendIn: "Resend in {{seconds}}s",
     unavailable: "Sign-in is not configured on the server.",
+    pillars: {
+      plan: "Plan Trips",
+      scan: "Scan Bills",
+      split: "Split Fairly",
+      settle: "Settle Fast",
+    },
   },
   home: {
     greeting: "Hi, {{name}}",
@@ -90,6 +96,12 @@ const en = {
     hideSettled: "Hide settled",
     allSettledTitle: "All caught up!",
     allSettledText: "All your trips and groups are settled.",
+    actions: {
+      add: "Add Bill",
+      scan: "Scan OCR",
+      settle: "Settle",
+      explore: "Explore",
+    },
   },
   trips: {
     title: "Trips & Groups",
@@ -191,6 +203,8 @@ const en = {
     cons: "Watch out",
     reviewsCount: "{{count}} reviews",
     addedToTrip: "Added to {{trip}} Day {{day}}",
+    filterAll: "All",
+    filterTopRated: "4.0★+",
   },
   ai: {
     welcome: "Hi! Ask me to plan your days, find stays or lunch spots with reviews & prices, or split an expense.",
@@ -362,6 +376,8 @@ const en = {
       payment: "Payment recorded or deleted",
     },
     signOut: "Sign out",
+    saved: "Saved",
+    activitySubtitle: "View edits, payments, and 1-tap undo",
     free: "Hisab · Smart Trip OS & Expense Splitting",
   },
   avatar: {
