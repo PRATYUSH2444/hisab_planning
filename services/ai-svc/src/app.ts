@@ -210,23 +210,8 @@ export function createAiApp() {
       }
     }
 
-    // 3. Deterministic zero-cost parsed bill output
-    const today = new Date().toISOString().slice(0, 10);
-    return c.json<OcrReceiptResult>({
-      merchant: "Cafe & Kitchen",
-      date: today,
-      currency,
-      subtotalMinor: 130000,
-      taxMinor: 6500,
-      tipMinor: 0,
-      totalMinor: 136500,
-      confidence: "medium",
-      items: [
-        { id: "item_1", name: "Paneer Tikka Platter", qty: 1, quantity: 1, priceMinor: 42000 },
-        { id: "item_2", name: "Wood-Fired Margherita", qty: 1, quantity: 1, priceMinor: 54000 },
-        { id: "item_3", name: "Cold Coffee x2", qty: 2, quantity: 2, priceMinor: 34000 },
-      ],
-    });
+    // 3. No readable text extracted and no vision provider configured
+    throw new ApiError(400, "ocr_unreadable");
   });
 
   return attachErrorHandler(app);

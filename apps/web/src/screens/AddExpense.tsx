@@ -55,6 +55,7 @@ import { CATEGORY_ICONS, GroupIcon } from "../components/icons";
 import { Money } from "../components/Money";
 import { Card, PrimaryButton, Screen } from "../components/Screen";
 import { cn, todayIso } from "../lib/format";
+import { extractReceiptText } from "../lib/ocrClient";
 import { TripLoader, useMemberName } from "./TripDetail";
 
 function computeSplit(
@@ -129,6 +130,8 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
   const [ocrResult, setOcrResult] = useState<OcrReceiptResult | null>(null);
   const [ocrAssignments, setOcrAssignments] = useState<Record<number, Set<string>>>({});
   const [ocrUploading, setOcrUploading] = useState(false);
+  const [ocrProgress, setOcrProgress] = useState<number>(0);
+  const [ocrError, setOcrError] = useState<string | null>(null);
   const [pasteModalOpen, setPasteModalOpen] = useState(false);
   const [pasteText, setPasteText] = useState("");
 
@@ -167,14 +170,50 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
 
   const handleReceiptPick = async (file: File) => {
     setOcrUploading(true);
+    setOcrProgress(0);
+    setOcrError(null);
     try {
-      const { r2Key } = await uploadReceipt(file);
-      setReceiptKey(r2Key);
-      const parsed = await ocr.mutateAsync({ r2Key, currency });
-      setOcrResult(parsed);
-      setOcrAssignments(Object.fromEntries(parsed.items.map((_item: unknown, i: number) => [i, new Set(members)])));
+      const [uploadRes, scanRes] = await Promise.all([
+        uploadReceipt(file).catch(() => null),
+        extractReceiptText(file, setOcrProgress).catch(() => ({ text: "", confidence: 0 })),
+      ]);
+      const r2Key = uploadRes?.r2Key ?? undefined;
+      if (r2Key) setReceiptKey(r2Key);
+
+      const rawText = scanRes.text.trim();
+      if (rawText) {
+        let parsed: OcrReceiptResult;
+        try {
+          parsed = await ocr.mutateAsync({ r2Key, text: rawText, currency });
+        } catch {
+          parsed = parseReceiptText(rawText, currency);
+        }
+
+        if (parsed.items.length > 0) {
+          setOcrResult(parsed);
+          setOcrAssignments(Object.fromEntries(parsed.items.map((_item: unknown, i: number) => [i, new Set(members)])));
+          return;
+        }
+        // OCR extracted raw text, but lines didn't match prices cleanly: prefill editor for instant review
+        setPasteText(rawText);
+        setPasteModalOpen(true);
+        return;
+      }
+
+      // If client OCR saw nothing and backend has optional Vision configured, try backend
+      if (r2Key) {
+        const parsed = await ocr.mutateAsync({ r2Key, currency });
+        setOcrResult(parsed);
+        setOcrAssignments(Object.fromEntries(parsed.items.map((_item: unknown, i: number) => [i, new Set(members)])));
+        return;
+      }
+
+      setOcrError("Could not read text clearly from this image. Try better lighting or paste the bill text.");
+    } catch {
+      setOcrError("Could not read text clearly from this image. Try better lighting or paste the bill text.");
     } finally {
       setOcrUploading(false);
+      setOcrProgress(0);
     }
   };
 
@@ -259,6 +298,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];
+              e.target.value = "";
               if (f) void handleReceiptPick(f);
             }}
           />
@@ -269,7 +309,9 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
             className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink shadow-sm transition hover:bg-canvas"
           >
             <CameraIcon size={16} weight="bold" />
-            {ocrUploading || ocr.isPending ? t("ocr.scanning") : t("ocr.title")}
+            {ocrUploading || ocr.isPending
+              ? `${t("ocr.scanning")}${ocrProgress > 0 ? ` ${ocrProgress}%` : ""}`
+              : t("ocr.title")}
           </button>
           <button
             type="button"
@@ -291,6 +333,15 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
           )}
         </div>
       </div>
+
+      {ocrError && (
+        <div className="mb-3 flex items-center justify-between rounded-2xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-semibold text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/40 dark:text-amber-300">
+          <span>{ocrError}</span>
+          <button type="button" onClick={() => setOcrError(null)} className="ml-2 text-amber-600 hover:text-amber-900">
+            <XIcon size={14} weight="bold" />
+          </button>
+        </div>
+      )}
 
       <Card className="p-4">
         <div className="flex items-center justify-between">

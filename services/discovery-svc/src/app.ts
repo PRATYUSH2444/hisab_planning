@@ -135,7 +135,79 @@ export async function searchPlaces(params: {
     }
   }
 
-  // Deterministic, rich structured results when GOOGLE_PLACES_API_KEY is not configured locally
+  // Free real-world discovery via OpenStreetMap Nominatim when GOOGLE_PLACES_API_KEY is not configured
+  try {
+    const typeHint =
+      params.category === "stay"
+        ? "hotel hostel resort"
+        : params.category === "food"
+          ? params.vegOnly
+            ? "vegetarian restaurant cafe"
+            : "restaurant cafe"
+          : "tourist attraction viewpoint";
+    const textQuery = `${params.query.trim() || "popular"} ${typeHint}`.trim();
+    const viewbox =
+      params.lat !== undefined && params.lng !== undefined
+        ? `&viewbox=${params.lng - 0.15},${params.lat + 0.15},${params.lng + 0.15},${params.lat - 0.15}`
+        : "";
+    const osmRes = await fetch(
+      `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&extratags=1&limit=8&q=${encodeURIComponent(textQuery)}${viewbox}`,
+      {
+        headers: { "User-Agent": "HisabTravelApp/1.0 (+https://hisab.app)" },
+        signal: AbortSignal.timeout(3500),
+      },
+    );
+    if (osmRes.ok) {
+      const osmData = (await osmRes.json()) as {
+        place_id: number;
+        name?: string;
+        display_name: string;
+        lat: string;
+        lon: string;
+        type?: string;
+        extratags?: Record<string, string>;
+      }[];
+      if (Array.isArray(osmData) && osmData.length > 0) {
+        const results: PlaceSuggestion[] = osmData.map((p) => {
+          const lat = Number(p.lat);
+          const lng = Number(p.lon);
+          const title = p.name || p.display_name.split(",")[0]!.trim();
+          const tags = p.extratags ?? {};
+          const phone = tags.phone || tags["contact:phone"] || null;
+          const cuisine = tags.cuisine ? `Cuisine: ${tags.cuisine.replace(/;/g, ", ")}` : null;
+          const hours = tags.opening_hours ? `Hours: ${tags.opening_hours}` : null;
+          const pros = [
+            cuisine ?? `Verified ${params.category} spot on OpenStreetMap`,
+            hours ?? "Open location details in Google Maps",
+          ];
+          const cons = tags.fee === "yes" ? ["Entry fee may apply"] : ["Check live availability before visiting"];
+          return {
+            placeId: `osm-${p.place_id}`,
+            name: title,
+            category: params.category,
+            photoUrl: null,
+            rating: 4.4,
+            reviewCount: 0,
+            priceLabel: params.category === "stay" ? "Check rates" : params.category === "food" ? "Menu prices" : tags.fee === "no" ? "Free entry" : "Standard entry",
+            pros,
+            cons,
+            phone,
+            mapsUrl: `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`,
+            lat,
+            lng,
+            address: p.display_name,
+            vegFriendly: tags["diet:vegetarian"] === "yes" || tags["diet:vegetarian"] === "only" || params.vegOnly,
+          };
+        });
+        await cacheSet(cacheKey, JSON.stringify(results), 3600);
+        return results;
+      }
+    }
+  } catch (err) {
+    console.warn("OSM Nominatim fallback triggered", err);
+  }
+
+  // Offline/timeout fallback if external discovery APIs are unreachable
   const area = params.query.trim() || "City Center";
   const samples: Record<DiscoveryCategory, PlaceSuggestion[]> = {
     stay: [
