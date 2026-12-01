@@ -151,6 +151,40 @@ describe("Hisab Microservices E2E", () => {
     expect(ocrRes.body.tipMinor).toBe(5000); // 50.00 -> 5000
     expect(ocrRes.body.totalMinor).toBe(104750); // 1047.50 -> 104750
 
+    // Multi-column Indian receipt with address, metadata, 0% tax, and ₹->2 OCR artifacts
+    const indianOcrBill = `
+      MetroFuel Junction
+      23 Hilltop Colony, Hyderabad, Karnataka 894963
+      RECEIPT
+      Name: Rohan Gupta  Invoice No: INV-2025-1315
+      Table: #5  Date: 26/12/2025
+      Item  Price  Qty  Total
+      Cold Coffee  2427.00  2854.00
+      Cold Coffee  2280.00  2560.00
+      Veg Biryani  2320.00  2640.00
+      Masala Dosa  2338.00  2676.00
+      Hakka Noodles  2336.00  2672.00
+      Hakka Noodles  2336.00  21,008.00
+      Sub-Total: 24,410.00
+      CGST: SGST: 0% 20.00
+      Mode: online Total: 4,410.00
+      GSTIN: 34GXO0B8279P7Z5
+    `;
+    const indianOcrRes = await A("POST", "/ai/ocr-receipt", {
+      text: indianOcrBill,
+      currency: "INR",
+      source: "tesseract",
+    });
+    expect(indianOcrRes.status).toBe(200);
+    expect(indianOcrRes.body.merchant).toBe("MetroFuel Junction");
+    expect(indianOcrRes.body.address).toContain("Hilltop Colony");
+    expect(indianOcrRes.body.invoiceNo).toBe("INV-2025-1315");
+    expect(indianOcrRes.body.tableNo).toBe("#5");
+    expect(indianOcrRes.body.items.length).toBe(6);
+    expect(indianOcrRes.body.taxMinor).toBe(0);
+    expect(indianOcrRes.body.totalMinor).toBe(441000);
+    expect(indianOcrRes.body.extractionSource).toBe("tesseract");
+
     // Soft delete + 1-tap Revert
     expect((await A("DELETE", `/expenses/${exp.body.id}`)).status).toBe(200);
     const act = await A("GET", "/activity");

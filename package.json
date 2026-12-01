@@ -16,5 +16,9 @@
     "@types/node": "^22.13.10",
     "turbo": "^2.4.4",
     "typescript": "^5.8.2"
+  },
+  "dependencies": {
+    "@neon/config": "^1.14.13",
+    "@neon/env": "^2.1.16"
   }
 }

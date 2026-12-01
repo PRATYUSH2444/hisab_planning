@@ -1,5 +1,5 @@
 import type { AiCard, AiChatResponse, Category, DiscoveryCategory, OcrReceiptResult } from "@hisab/contracts";
-import { parseReceiptText } from "@hisab/core";
+import { normalizeOcrResult, parseReceiptText } from "@hisab/core";
 import { searchPlaces } from "@hisab/discovery-svc";
 import { localReceiptStore } from "@hisab/ledger-svc";
 import { ApiError, attachErrorHandler, readRawJson, requireUserId, type ServiceEnv } from "@hisab/service-kit";
@@ -150,67 +150,88 @@ export function createAiApp() {
     const r2Key = typeof body.r2Key === "string" ? body.r2Key : "";
     const rawText = typeof body.text === "string" ? body.text : "";
     const currency = typeof body.currency === "string" ? body.currency : "INR";
+    const clientSource = body.source === "tesseract" ? "tesseract" : "regex";
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
 
-    // 1. Direct text provided from client-side OCR or manual paste
-    if (rawText.trim()) {
-      const parsed = parseReceiptText(rawText, currency);
-      return c.json<OcrReceiptResult>({
-        merchant: parsed.merchant,
-        date: parsed.date,
-        currency: parsed.currency,
-        subtotalMinor: parsed.subtotalMinor,
-        taxMinor: parsed.taxMinor,
-        tipMinor: parsed.tipMinor,
-        totalMinor: parsed.totalMinor,
-        confidence: parsed.confidence,
-        items: parsed.items.map((it) => ({
-          id: it.id,
-          name: it.name,
-          qty: it.qty ?? it.quantity ?? 1,
-          quantity: it.qty ?? it.quantity ?? 1,
-          priceMinor: it.priceMinor,
-        })),
-      });
+    let imageBase64 = typeof body.imageBase64 === "string" ? body.imageBase64.replace(/^data:[^;]+;base64,/, "") : "";
+    let mimeType = typeof body.mimeType === "string" && body.mimeType.startsWith("image/") ? body.mimeType : "image/jpeg";
+    if (!imageBase64 && r2Key) {
+      const stored = localReceiptStore.get(r2Key);
+      if (stored) {
+        imageBase64 = Buffer.from(stored.bytes).toString("base64");
+        mimeType = stored.contentType || mimeType;
+      }
     }
 
-    // 2. Receipt image stored in R2 / local store
-    const stored = r2Key ? localReceiptStore.get(r2Key) : null;
-    if (stored) {
-      // Optional Gemini Vision check if user explicitly set GEMINI_API_KEY
-      const apiKey = process.env.GEMINI_API_KEY;
-      if (apiKey) {
+    const geminiInstruction = [
+      `Extract structured receipt data into JSON with keys:`,
+      `{"merchant":string,"address":string,"invoiceNo":string,"tableNo":string,"paymentMode":string,"gstin":string,"date":"YYYY-MM-DD","currency":"${currency}","items":[{"name":string,"qty":number,"unitPriceMinor":integer,"priceMinor":integer}],"subtotalMinor":integer,"taxMinor":integer,"tipMinor":integer,"discountMinor":integer,"totalMinor":integer}.`,
+      `Rules:`,
+      `1. Put street address, city, state, and PIN/ZIP code ONLY in "address" — NEVER inside "items".`,
+      `2. Put invoice/bill number, table number, date, payment mode, and GSTIN ONLY in their dedicated fields — NEVER inside "items".`,
+      `3. Every monetary value MUST be an integer in minor units (e.g. ₹427.00 = 42700, ₹1,008.00 = 100800, ₹0.00 = 0).`,
+      `4. For each item, "unitPriceMinor" is the single-unit price and "priceMinor" is the final line total (unitPriceMinor * qty).`,
+      `5. Verify sum(items.priceMinor) + taxMinor + tipMinor - discountMinor equals totalMinor.`,
+    ].join("\n");
+
+    const callGeminiReceipt = async (parts: Record<string, unknown>[]): Promise<OcrReceiptResult | null> => {
+      if (!apiKey) return null;
+      for (const model of ["gemini-2.5-flash", "gemini-2.0-flash"]) {
         try {
-          const b64 = Buffer.from(stored.bytes).toString("base64");
           const res = await fetch(
-            `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
+            `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
             {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
-                contents: [
-                  {
-                    parts: [
-                      { inlineData: { mimeType: stored.contentType, data: b64 } },
-                      {
-                        text: `Extract receipt as JSON: {"merchant":string,"date":"YYYY-MM-DD","currency":"${currency}","items":[{"name":string,"qty":number,"priceMinor":integer}],"taxMinor":integer,"totalMinor":integer}. All prices in integer minor units (e.g. ₹100.50 = 10050).`,
-                      },
-                    ],
-                  },
-                ],
-                generationConfig: { responseMimeType: "application/json" },
+                contents: [{ parts }],
+                generationConfig: { responseMimeType: "application/json", temperature: 0.1 },
               }),
             },
           );
+          if (!res.ok) continue;
           const json = (await res.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
           const text = json.candidates?.[0]?.content?.parts?.[0]?.text;
-          if (text) return c.json(JSON.parse(text) as OcrReceiptResult);
+          if (!text) continue;
+          const parsed = JSON.parse(text) as Record<string, unknown>;
+          const normalized = normalizeOcrResult(parsed, currency, "gemini");
+          if (normalized.items.length > 0 || normalized.totalMinor > 0) {
+            return normalized;
+          }
         } catch (err) {
-          console.error("Vision OCR failed, falling back to deterministic parser", err);
+          console.error(`Gemini (${model}) receipt extraction failed, trying fallback`, err);
         }
       }
+      return null;
+    };
+
+    // 1. Prefer Gemini Vision directly on receipt image when GEMINI_API_KEY is configured
+    if (apiKey && imageBase64) {
+      const visionResult = await callGeminiReceipt([
+        { inlineData: { mimeType, data: imageBase64 } },
+        { text: geminiInstruction },
+      ]);
+      if (visionResult) return c.json<OcrReceiptResult>(visionResult);
     }
 
-    // 3. No readable text extracted and no vision provider configured
+    // 2. If only text was sent and Gemini is configured, use Gemini structured parsing
+    if (apiKey && rawText.trim()) {
+      const textResult = await callGeminiReceipt([
+        { text: `${geminiInstruction}\n\nReceipt text:\n${rawText}` },
+      ]);
+      if (textResult) return c.json<OcrReceiptResult>(textResult);
+    }
+
+    // 3. Deterministic zero-cost parser fallback for client-side Tesseract OCR or pasted bill text
+    if (rawText.trim()) {
+      const parsed = parseReceiptText(rawText, currency);
+      return c.json<OcrReceiptResult>({
+        ...parsed,
+        extractionSource: clientSource,
+      });
+    }
+
+    // 4. No readable text extracted and no vision provider configured
     throw new ApiError(400, "ocr_unreadable");
   });
 

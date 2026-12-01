@@ -294,19 +294,27 @@ export interface OcrReceiptItem {
   name: string;
   qty?: number;
   quantity?: number;
+  unitPriceMinor?: number;
   priceMinor: number;
 }
 
 export interface OcrReceiptResult {
   merchant: string;
+  address?: string;
+  invoiceNo?: string;
+  tableNo?: string;
+  paymentMode?: string;
+  gstin?: string;
   date: string;
   currency: string;
   items: OcrReceiptItem[];
   subtotalMinor?: number;
   taxMinor: number;
   tipMinor?: number;
+  discountMinor?: number;
   totalMinor: number;
   confidence?: "high" | "medium" | "low";
+  extractionSource?: "gemini" | "tesseract" | "regex";
 }
 
 export type AiCard =

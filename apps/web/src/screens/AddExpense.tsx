@@ -37,14 +37,16 @@ import {
   CaretRightIcon,
   CheckIcon,
   FileTextIcon,
+  MapPinIcon,
   MinusIcon,
   PlusIcon,
   ReceiptIcon,
+  SparkleIcon,
   TrashIcon,
   UsersThreeIcon,
   XIcon,
 } from "@phosphor-icons/react";
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Navigate, useNavigate, useParams, useSearchParams } from "react-router";
 import { Avatar } from "../components/Avatar";
@@ -55,8 +57,52 @@ import { CATEGORY_ICONS, GroupIcon } from "../components/icons";
 import { Money } from "../components/Money";
 import { Card, PrimaryButton, Screen } from "../components/Screen";
 import { cn, todayIso } from "../lib/format";
-import { extractReceiptText } from "../lib/ocrClient";
+import { encodeReceiptImageForAi, extractReceiptText } from "../lib/ocrClient";
 import { TripLoader, useMemberName } from "./TripDetail";
+
+function MinorPriceInput({
+  valueMinor,
+  currency,
+  onChangeMinor,
+  className,
+}: {
+  valueMinor: number;
+  currency: string;
+  onChangeMinor: (minor: number) => void;
+  className?: string;
+}) {
+  const [draft, setDraft] = useState(() => (valueMinor > 0 ? amountToText(valueMinor, currency) : "0"));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setDraft(valueMinor > 0 ? amountToText(valueMinor, currency) : "0");
+    }
+  }, [valueMinor, currency, focused]);
+
+  return (
+    <input
+      inputMode={minorDigits(currency) > 0 ? "decimal" : "numeric"}
+      value={draft}
+      onFocus={() => setFocused(true)}
+      onBlur={() => {
+        setFocused(false);
+        setDraft(valueMinor > 0 ? amountToText(valueMinor, currency) : "0");
+      }}
+      onChange={(e) => {
+        const cleaned = e.target.value.replace(/[^\d.]/g, "");
+        setDraft(cleaned);
+        if (cleaned === "" || cleaned === "0" || cleaned === "0.") {
+          onChangeMinor(0);
+          return;
+        }
+        const parsed = parseAmount(cleaned, currency);
+        if (parsed !== null) onChangeMinor(parsed);
+      }}
+      className={className}
+    />
+  );
+}
 
 function computeSplit(
   mode: SplitMode,
@@ -173,20 +219,39 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
     setOcrProgress(0);
     setOcrError(null);
     try {
-      const [uploadRes, scanRes] = await Promise.all([
+      const [uploadRes, encodedImg, scanRes] = await Promise.all([
         uploadReceipt(file).catch(() => null),
+        encodeReceiptImageForAi(file),
         extractReceiptText(file, setOcrProgress).catch(() => ({ text: "", confidence: 0 })),
       ]);
       const r2Key = uploadRes?.r2Key ?? undefined;
       if (r2Key) setReceiptKey(r2Key);
 
       const rawText = scanRes.text.trim();
-      if (rawText) {
+      if (encodedImg || rawText || r2Key) {
         let parsed: OcrReceiptResult;
         try {
-          parsed = await ocr.mutateAsync({ r2Key, text: rawText, currency });
+          parsed = await ocr.mutateAsync({
+            r2Key,
+            imageBase64: encodedImg?.imageBase64,
+            mimeType: encodedImg?.mimeType,
+            text: rawText || undefined,
+            currency,
+            source: "tesseract",
+          });
         } catch {
-          parsed = parseReceiptText(rawText, currency);
+          parsed = rawText
+            ? parseReceiptText(rawText, currency)
+            : {
+                merchant: "Store / Restaurant",
+                date: todayIso(),
+                currency,
+                items: [],
+                taxMinor: 0,
+                tipMinor: 0,
+                totalMinor: 0,
+                confidence: "low",
+              };
         }
 
         if (parsed.items.length > 0) {
@@ -194,18 +259,11 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
           setOcrAssignments(Object.fromEntries(parsed.items.map((_item: unknown, i: number) => [i, new Set(members)])));
           return;
         }
-        // OCR extracted raw text, but lines didn't match prices cleanly: prefill editor for instant review
-        setPasteText(rawText);
-        setPasteModalOpen(true);
-        return;
-      }
-
-      // If client OCR saw nothing and backend has optional Vision configured, try backend
-      if (r2Key) {
-        const parsed = await ocr.mutateAsync({ r2Key, currency });
-        setOcrResult(parsed);
-        setOcrAssignments(Object.fromEntries(parsed.items.map((_item: unknown, i: number) => [i, new Set(members)])));
-        return;
+        if (rawText) {
+          setPasteText(rawText);
+          setPasteModalOpen(true);
+          return;
+        }
       }
 
       setOcrError("Could not read text clearly from this image. Try better lighting or paste the bill text.");
@@ -217,9 +275,14 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
     }
   };
 
-  const handlePasteParse = () => {
+  const handlePasteParse = async () => {
     if (!pasteText.trim()) return;
-    const parsed = parseReceiptText(pasteText, currency);
+    let parsed: OcrReceiptResult;
+    try {
+      parsed = await ocr.mutateAsync({ text: pasteText, currency, source: "regex" });
+    } catch {
+      parsed = parseReceiptText(pasteText, currency);
+    }
     setOcrResult(parsed);
     setOcrAssignments(Object.fromEntries(parsed.items.map((_item: unknown, i: number) => [i, new Set(members)])));
     setPasteModalOpen(false);
@@ -239,13 +302,25 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
       members.map((mId) => [mId, items.filter((_, idx) => (ocrAssignments[idx] ?? new Set(members)).has(mId)).map((it) => it.id)]),
     );
     const sharesMap = prorateReceiptTaxesAndTips(items, ocrResult.taxMinor, ocrResult.tipMinor ?? 0, memberClaims);
-    const computedTotal = Object.values(sharesMap).reduce((sum, s) => sum + s.totalMinor, 0);
+    const discountMinor = ocrResult.discountMinor ?? 0;
+    const memberTotals: Record<string, number> = Object.fromEntries(
+      members.map((mId) => [mId, sharesMap[mId]?.totalMinor ?? 0]),
+    );
+    if (discountMinor > 0) {
+      const weights = members.map((mId) => sharesMap[mId]?.foodMinor ?? 0);
+      const totalWeights = weights.reduce((a, b) => a + b, 0);
+      const discountShares = splitByWeights(discountMinor, totalWeights > 0 ? weights : members.map(() => 1));
+      members.forEach((mId, i) => {
+        memberTotals[mId] = Math.max(0, (memberTotals[mId] ?? 0) - (discountShares[i] ?? 0));
+      });
+    }
+    const computedTotal = Object.values(memberTotals).reduce((sum, v) => sum + v, 0);
 
     setDescription(ocrResult.merchant);
     setDate(ocrResult.date);
     setAmountText(amountToText(computedTotal, currency));
     setMode("exact");
-    setExact(Object.fromEntries(members.map((m) => [m, amountToText(sharesMap[m]?.totalMinor ?? 0, currency)])));
+    setExact(Object.fromEntries(members.map((m) => [m, amountToText(memberTotals[m] ?? 0, currency)])));
     setOcrResult(null);
   };
 
@@ -586,128 +661,232 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
       <Sheet open={Boolean(ocrResult)} onClose={() => setOcrResult(null)} label={t("ocr.title")}>
         {ocrResult && (() => {
           const foodSubtotal = ocrResult.items.reduce((sum, it) => sum + it.priceMinor, 0);
-          const computedTotal = foodSubtotal + ocrResult.taxMinor + (ocrResult.tipMinor ?? 0);
-          const isReconciled = Math.abs(computedTotal - ocrResult.totalMinor) <= 200;
+          const discountMinor = ocrResult.discountMinor ?? 0;
+          const computedTotal = Math.max(0, foodSubtotal + ocrResult.taxMinor + (ocrResult.tipMinor ?? 0) - discountMinor);
+          const isReconciled = ocrResult.totalMinor > 0 && Math.abs(computedTotal - ocrResult.totalMinor) <= 200;
+          const sourceLabel =
+            ocrResult.extractionSource === "gemini"
+              ? t("ocr.sourceGemini")
+              : ocrResult.extractionSource === "regex"
+                ? t("ocr.sourceText")
+                : t("ocr.sourceLocal");
 
           return (
             <div className="space-y-4">
-              <div className="flex items-center justify-between border-b border-line pb-3">
-                <div className="min-w-0 flex-1 pr-3">
-                  <input
-                    value={ocrResult.merchant}
-                    onChange={(e) => setOcrResult({ ...ocrResult, merchant: e.target.value })}
-                    className="w-full bg-transparent text-lg font-extrabold tracking-tight text-ink focus:outline-none"
-                    placeholder={t("ocr.merchant")}
-                  />
-                  <div className="mt-1 flex items-center gap-2">
+              {/* Section 1: Merchant, Address & Receipt Metadata */}
+              <div className="rounded-md border border-line bg-surface p-3.5 space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex items-center gap-1 rounded border border-line bg-canvas px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-muted">
+                        <SparkleIcon size={11} weight="bold" />
+                        {sourceLabel}
+                      </span>
+                      <span className="text-[11px] font-semibold text-muted">{ocrResult.items.length} items</span>
+                    </div>
+                    <input
+                      value={ocrResult.merchant}
+                      onChange={(e) => setOcrResult({ ...ocrResult, merchant: e.target.value })}
+                      className="mt-1.5 w-full bg-transparent text-lg font-extrabold tracking-tight text-ink focus:outline-none"
+                      placeholder={t("ocr.merchant")}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setOcrResult(null)}
+                    className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted hover:bg-canvas hover:text-ink"
+                  >
+                    <XIcon size={18} weight="bold" />
+                  </button>
+                </div>
+
+                {(ocrResult.address !== undefined || ocrResult.invoiceNo || ocrResult.tableNo || ocrResult.paymentMode) && (
+                  <div className="space-y-2 border-t border-line pt-2.5">
+                    <div className="flex items-center gap-1.5 text-xs text-muted">
+                      <MapPinIcon size={14} className="shrink-0 text-muted" />
+                      <input
+                        value={ocrResult.address ?? ""}
+                        onChange={(e) => setOcrResult({ ...ocrResult, address: e.target.value || undefined })}
+                        placeholder={t("ocr.addressPlaceholder")}
+                        className="w-full bg-transparent text-xs text-muted placeholder:text-muted/60 focus:text-ink focus:outline-none"
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <input
+                        type="date"
+                        value={ocrResult.date}
+                        onChange={(e) => setOcrResult({ ...ocrResult, date: e.target.value })}
+                        className="rounded border border-line bg-canvas px-2 py-0.5 font-semibold text-ink focus:outline-none"
+                      />
+                      {ocrResult.invoiceNo && (
+                        <span className="rounded border border-line bg-canvas px-2 py-0.5 font-medium text-muted">
+                          {t("ocr.invoiceNo")}: <strong className="text-ink">{ocrResult.invoiceNo}</strong>
+                        </span>
+                      )}
+                      {ocrResult.tableNo && (
+                        <span className="rounded border border-line bg-canvas px-2 py-0.5 font-medium text-muted">
+                          {t("ocr.tableNo")}: <strong className="text-ink">{ocrResult.tableNo}</strong>
+                        </span>
+                      )}
+                      {ocrResult.paymentMode && (
+                        <span className="rounded border border-line bg-canvas px-2 py-0.5 font-medium text-muted capitalize">
+                          {t("ocr.paymentMode")}: <strong className="text-ink">{ocrResult.paymentMode}</strong>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {!ocrResult.address && !ocrResult.invoiceNo && !ocrResult.tableNo && !ocrResult.paymentMode && (
+                  <div className="flex items-center gap-2 border-t border-line pt-2 text-xs">
                     <input
                       type="date"
                       value={ocrResult.date}
                       onChange={(e) => setOcrResult({ ...ocrResult, date: e.target.value })}
-                      className="rounded border border-line bg-transparent px-1.5 py-0.5 text-xs text-muted focus:outline-none"
+                      className="rounded border border-line bg-canvas px-2 py-0.5 font-semibold text-ink focus:outline-none"
                     />
-                    <span className="text-xs font-semibold text-muted">• {ocrResult.items.length} items</span>
                   </div>
+                )}
+              </div>
+
+              {/* Section 2: Ordered Items & Member Splitting */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between px-1">
+                  <span className="text-xs font-bold uppercase tracking-wider text-muted">{t("ocr.itemsSection")}</span>
+                  <span className="text-[11px] text-muted">{t("ocr.editHelp")}</span>
                 </div>
-                <button type="button" onClick={() => setOcrResult(null)} className="inline-flex size-9 items-center justify-center rounded-md text-muted hover:bg-surface">
-                  <XIcon size={20} weight="bold" />
-                </button>
-              </div>
 
-              <div className="flex items-center justify-between px-1 text-xs">
-                <span className="font-semibold text-muted">{t("ocr.assignHelp")}</span>
-                <span className="text-[11px] text-muted">{t("ocr.editHelp")}</span>
-              </div>
+                <Card className="divide-y divide-line overflow-hidden shadow-sm">
+                  {ocrResult.items.map((item, idx) => {
+                    const assigned = ocrAssignments[idx] ?? new Set(members);
+                    const qty = Math.max(1, item.qty ?? item.quantity ?? 1);
+                    const unitDisplay =
+                      item.unitPriceMinor && item.unitPriceMinor > 0
+                        ? item.unitPriceMinor
+                        : qty > 1
+                          ? Math.round(item.priceMinor / qty)
+                          : null;
 
-              <Card className="divide-y divide-line overflow-hidden shadow-sm">
-                {ocrResult.items.map((item, idx) => {
-                  const assigned = ocrAssignments[idx] ?? new Set(members);
-                  return (
-                    <div key={idx} className="space-y-2 p-3 transition hover:bg-canvas/30">
-                      <div className="flex items-center gap-2">
-                        <input
-                          value={item.name}
-                          onChange={(e) => {
-                            const next = [...ocrResult.items];
-                            next[idx] = { ...item, name: e.target.value };
-                            setOcrResult({ ...ocrResult, items: next });
-                          }}
-                          className="flex-1 bg-transparent text-sm font-semibold text-ink focus:outline-none"
-                          placeholder="Dish Name"
-                        />
-                        <div className="flex items-center gap-1">
-                          <span className="text-xs font-semibold text-muted">{currency}</span>
-                          <input
-                            inputMode="decimal"
-                            value={amountToText(item.priceMinor, currency)}
-                            onChange={(e) => {
-                              const nextMinor = parseAmount(e.target.value, currency) ?? 0;
-                              const next = [...ocrResult.items];
-                              next[idx] = { ...item, priceMinor: nextMinor };
-                              setOcrResult({ ...ocrResult, items: next });
-                            }}
-                            className="num w-20 rounded border border-line bg-surface px-1.5 py-1 text-right text-sm font-bold text-ink focus:border-ink focus:outline-none"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const next = ocrResult.items.filter((_, i) => i !== idx);
-                              setOcrResult({ ...ocrResult, items: next });
-                            }}
-                            className="inline-flex size-7 items-center justify-center rounded text-muted hover:text-owe-600"
-                            aria-label={t("ocr.deleteItem")}
-                          >
-                            <TrashIcon size={14} weight="bold" />
-                          </button>
-                        </div>
-                      </div>
+                    return (
+                      <div key={item.id ?? idx} className="space-y-2 p-3 transition hover:bg-canvas/30">
+                        <div className="flex items-start gap-2">
+                          <div className="min-w-0 flex-1">
+                            <input
+                              value={item.name}
+                              onChange={(e) => {
+                                const next = [...ocrResult.items];
+                                next[idx] = { ...item, name: e.target.value };
+                                setOcrResult({ ...ocrResult, items: next });
+                              }}
+                              className="w-full bg-transparent text-sm font-semibold text-ink focus:outline-none"
+                              placeholder="Dish Name"
+                            />
+                            <div className="mt-1 flex items-center gap-2 text-[11px] text-muted">
+                              <label className="inline-flex items-center gap-1 rounded border border-line bg-canvas px-1.5 py-0.5">
+                                <span>×</span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={99}
+                                  value={qty}
+                                  onChange={(e) => {
+                                    const nextQty = Math.max(1, parseInt(e.target.value, 10) || 1);
+                                    const next = [...ocrResult.items];
+                                    const unit = item.unitPriceMinor && item.unitPriceMinor > 0 ? item.unitPriceMinor : Math.round(item.priceMinor / qty);
+                                    next[idx] = {
+                                      ...item,
+                                      qty: nextQty,
+                                      quantity: nextQty,
+                                      ...(unit > 0 ? { unitPriceMinor: unit, priceMinor: unit * nextQty } : {}),
+                                    };
+                                    setOcrResult({ ...ocrResult, items: next });
+                                  }}
+                                  className="num w-8 bg-transparent font-bold text-ink focus:outline-none"
+                                />
+                              </label>
+                              {unitDisplay !== null && qty > 1 && (
+                                <span className="num text-muted">
+                                  {fmt(unitDisplay)} × {qty}
+                                </span>
+                              )}
+                            </div>
+                          </div>
 
-                      <div className="flex flex-wrap gap-1.5 pt-0.5">
-                        {trip.members.map((m) => {
-                          const active = assigned.has(m.id);
-                          return (
+                          <div className="flex items-center gap-1 pt-0.5">
+                            <span className="text-[11px] font-semibold text-muted">{currency}</span>
+                            <MinorPriceInput
+                              valueMinor={item.priceMinor}
+                              currency={currency}
+                              onChangeMinor={(nextMinor) => {
+                                const next = [...ocrResult.items];
+                                next[idx] = { ...item, priceMinor: nextMinor, unitPriceMinor: undefined };
+                                setOcrResult({ ...ocrResult, items: next });
+                              }}
+                              className="num w-20 rounded border border-line bg-surface px-1.5 py-1 text-right text-sm font-bold text-ink focus:border-ink focus:outline-none"
+                            />
                             <button
-                              key={m.id}
                               type="button"
                               onClick={() => {
-                                const next = new Set(assigned);
-                                if (active && next.size > 1) next.delete(m.id);
-                                else next.add(m.id);
-                                setOcrAssignments((prev) => ({ ...prev, [idx]: next }));
+                                const next = ocrResult.items.filter((_, i) => i !== idx);
+                                setOcrResult({ ...ocrResult, items: next });
                               }}
-                              className={cn(
-                                "flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-bold transition",
-                                active
-                                  ? "bg-ink text-canvas shadow-sm"
-                                  : "border border-line bg-surface text-muted hover:border-ink/40",
-                              )}
+                              className="inline-flex size-7 items-center justify-center rounded text-muted hover:text-owe-600"
+                              aria-label={t("ocr.deleteItem")}
                             >
-                              <Avatar id={m.id} name={m.name} avatar={m.avatar} size="xs" />
-                              <span>{name(m.id)}</span>
+                              <TrashIcon size={14} weight="bold" />
                             </button>
-                          );
-                        })}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted">{t("ocr.assignHelp")}</span>
+                          {trip.members.map((m) => {
+                            const active = assigned.has(m.id);
+                            return (
+                              <button
+                                key={m.id}
+                                type="button"
+                                onClick={() => {
+                                  const next = new Set(assigned);
+                                  if (active && next.size > 1) next.delete(m.id);
+                                  else next.add(m.id);
+                                  setOcrAssignments((prev) => ({ ...prev, [idx]: next }));
+                                }}
+                                className={cn(
+                                  "flex items-center gap-1 rounded-md px-2 py-1 text-xs font-bold transition",
+                                  active
+                                    ? "bg-ink text-canvas shadow-sm"
+                                    : "border border-line bg-surface text-muted hover:border-ink/40",
+                                )}
+                              >
+                                <Avatar id={m.id} name={m.name} avatar={m.avatar} size="xs" />
+                                <span>{name(m.id)}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    const newItem = { id: `item_${Date.now()}`, name: "New Item", qty: 1, priceMinor: 10000 };
-                    setOcrResult({ ...ocrResult, items: [...ocrResult.items, newItem] });
-                    setOcrAssignments((prev) => ({ ...prev, [ocrResult.items.length]: new Set(members) }));
-                  }}
-                  className="flex w-full items-center justify-center gap-1.5 border-t border-line py-2.5 text-xs font-bold text-ink hover:bg-canvas/60"
-                >
-                  <PlusIcon size={14} weight="bold" />
-                  {t("ocr.addItem")}
-                </button>
-              </Card>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const newItem = { id: `item_${Date.now()}`, name: "New Item", qty: 1, quantity: 1, priceMinor: 10000 };
+                      setOcrResult({ ...ocrResult, items: [...ocrResult.items, newItem] });
+                      setOcrAssignments((prev) => ({ ...prev, [ocrResult.items.length]: new Set(members) }));
+                    }}
+                    className="flex w-full items-center justify-center gap-1.5 border-t border-line py-2.5 text-xs font-bold text-ink hover:bg-canvas/60"
+                  >
+                    <PlusIcon size={14} weight="bold" />
+                    {t("ocr.addItem")}
+                  </button>
+                </Card>
+              </div>
 
-              {/* Adjustments: Tax and Tip */}
-              <div className="space-y-2 rounded-md border border-line bg-surface/50 p-3.5 text-xs">
+              {/* Section 3: Bill Breakdown & Math Verification */}
+              <div className="space-y-2 rounded-md border border-line bg-surface p-3.5 text-xs">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-muted">{t("ocr.summarySection")}</p>
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-muted">{t("ocr.subtotal")}</span>
                   <span className="num font-bold text-ink">{fmt(foodSubtotal)}</span>
@@ -716,11 +895,11 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
                   <span className="font-semibold text-muted">{t("ocr.tax")}</span>
                   <div className="flex items-center gap-1">
                     <span className="text-muted">{currency}</span>
-                    <input
-                      inputMode="decimal"
-                      value={amountToText(ocrResult.taxMinor, currency)}
-                      onChange={(e) => setOcrResult({ ...ocrResult, taxMinor: parseAmount(e.target.value, currency) ?? 0 })}
-                      className="num w-20 rounded border border-line bg-surface px-1.5 py-0.5 text-right font-bold text-ink focus:outline-none"
+                    <MinorPriceInput
+                      valueMinor={ocrResult.taxMinor}
+                      currency={currency}
+                      onChangeMinor={(nextMinor) => setOcrResult({ ...ocrResult, taxMinor: nextMinor })}
+                      className="num w-20 rounded border border-line bg-canvas px-1.5 py-0.5 text-right font-bold text-ink focus:outline-none"
                     />
                   </div>
                 </div>
@@ -728,20 +907,35 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
                   <span className="font-semibold text-muted">{t("ocr.tip")}</span>
                   <div className="flex items-center gap-1">
                     <span className="text-muted">{currency}</span>
-                    <input
-                      inputMode="decimal"
-                      value={amountToText(ocrResult.tipMinor ?? 0, currency)}
-                      onChange={(e) => setOcrResult({ ...ocrResult, tipMinor: parseAmount(e.target.value, currency) ?? 0 })}
-                      className="num w-20 rounded border border-line bg-surface px-1.5 py-0.5 text-right font-bold text-ink focus:outline-none"
+                    <MinorPriceInput
+                      valueMinor={ocrResult.tipMinor ?? 0}
+                      currency={currency}
+                      onChangeMinor={(nextMinor) => setOcrResult({ ...ocrResult, tipMinor: nextMinor })}
+                      className="num w-20 rounded border border-line bg-canvas px-1.5 py-0.5 text-right font-bold text-ink focus:outline-none"
                     />
                   </div>
                 </div>
-                <div className="border-t border-line pt-2 flex items-center justify-between font-bold text-sm">
+                {discountMinor > 0 && (
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-muted">{t("ocr.discount")}</span>
+                    <div className="flex items-center gap-1">
+                      <span className="text-muted">-{currency}</span>
+                      <MinorPriceInput
+                        valueMinor={discountMinor}
+                        currency={currency}
+                        onChangeMinor={(nextMinor) => setOcrResult({ ...ocrResult, discountMinor: nextMinor })}
+                        className="num w-20 rounded border border-line bg-canvas px-1.5 py-0.5 text-right font-bold text-ink focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between border-t border-line pt-2 text-sm font-bold">
                   <span>{t("ocr.grandTotal")}</span>
                   <span className="num text-base font-extrabold text-ink">{fmt(computedTotal)}</span>
                 </div>
 
-                <div className="pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   {isReconciled ? (
                     <div className="inline-flex items-center gap-1 rounded border border-owed-300/30 bg-owed-50 px-2.5 py-0.5 text-[11px] font-bold text-owed-700">
                       <CheckIcon size={12} weight="bold" />
@@ -752,6 +946,11 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
                       <span>•</span>
                       {t("ocr.mismatch")}: {fmt(Math.abs(computedTotal - ocrResult.totalMinor))}
                     </div>
+                  )}
+                  {ocrResult.totalMinor > 0 && (
+                    <span className="num text-[11px] font-semibold text-muted">
+                      {t("ocr.receiptTotal")}: {fmt(ocrResult.totalMinor)}
+                    </span>
                   )}
                 </div>
               </div>

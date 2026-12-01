@@ -159,8 +159,27 @@ export async function getDb(databaseUrl = process.env.DATABASE_URL): Promise<His
 
   dbPromise = (async () => {
     if (databaseUrl && databaseUrl.startsWith("postgres")) {
-      const client = postgres(databaseUrl, { max: 10 });
-      await client.unsafe(DDL);
+      // Follow Neon best practice: run schema DDL on direct/unpooled URL when available,
+      // and disable named prepared statements when using PgBouncer (-pooler) transaction pooling.
+      const unpooledUrl = process.env.DATABASE_URL_UNPOOLED;
+      if (unpooledUrl && unpooledUrl.startsWith("postgres")) {
+        const direct = postgres(unpooledUrl, { max: 1, connect_timeout: 15 });
+        try {
+          await direct.unsafe(DDL);
+        } finally {
+          await direct.end();
+        }
+      }
+      const isPooled = databaseUrl.includes("-pooler");
+      const client = postgres(databaseUrl, {
+        max: 10,
+        prepare: !isPooled,
+        idle_timeout: 20,
+        connect_timeout: 15,
+      });
+      if (!unpooledUrl || !unpooledUrl.startsWith("postgres")) {
+        await client.unsafe(DDL);
+      }
       cachedDb = drizzlePg(client, { schema });
       return cachedDb;
     }

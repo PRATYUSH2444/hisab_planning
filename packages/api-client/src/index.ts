@@ -327,8 +327,14 @@ export function useAiChat(tripId?: string) {
 
 export function useOcrReceipt() {
   return useMutation({
-    mutationFn: (params: { r2Key?: string; text?: string; currency: string }) =>
-      api<OcrReceiptResult>("POST", "/ai/ocr-receipt", params),
+    mutationFn: (params: {
+      r2Key?: string;
+      imageBase64?: string;
+      mimeType?: string;
+      text?: string;
+      currency: string;
+      source?: "tesseract" | "regex";
+    }) => api<OcrReceiptResult>("POST", "/ai/ocr-receipt", params),
   });
 }
 
