@@ -6,10 +6,10 @@
   "main": "./src/app.ts",
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "start": "node --import tsx src/server.ts",
+    "start": "node build.mjs && node dist/server.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "build": "tsc --noEmit"
+    "build": "node build.mjs && tsc --noEmit"
   },
   "dependencies": {
     "@hisab/ai-svc": "workspace:*",

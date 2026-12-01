@@ -64,14 +64,16 @@ export async function api<T>(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
     });
 
   let res: Response | null = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  const delays = [1500, 2500, 3500, 4500];
+  for (let attempt = 0; attempt <= delays.length; attempt++) {
     try {
       res = await runFetch();
       if (res.status !== 502 && res.status !== 503 && res.status !== 504) break;
     } catch {
       res = null;
     }
-    if (attempt === 0) await new Promise((r) => setTimeout(r, 1500));
+    const waitMs = delays[attempt];
+    if (waitMs) await new Promise((r) => setTimeout(r, waitMs));
   }
 
   if (!res) {
