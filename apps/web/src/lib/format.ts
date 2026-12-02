@@ -57,3 +57,15 @@ export function formatDateRange(startIso: string | null | undefined, endIso: str
 export function formatTimestamp(ms: number, lang: string): string {
   return new Intl.DateTimeFormat(numberLocale(lang), { day: "numeric", month: "short" }).format(new Date(ms));
 }
+
+export function relativeTime(ms: number, lang: string): string {
+  const diffSec = Math.round((ms - Date.now()) / 1000);
+  const abs = Math.abs(diffSec);
+  const rtf = new Intl.RelativeTimeFormat(numberLocale(lang), { numeric: "auto" });
+  if (abs < 60) return rtf.format(diffSec, "second");
+  const diffMin = Math.round(diffSec / 60);
+  if (Math.abs(diffMin) < 60) return rtf.format(diffMin, "minute");
+  const diffHr = Math.round(diffMin / 60);
+  if (Math.abs(diffHr) < 24) return rtf.format(diffHr, "hour");
+  return rtf.format(Math.round(diffHr / 24), "day");
+}

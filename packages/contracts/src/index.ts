@@ -101,7 +101,7 @@ export interface Expense {
   shares: Share[];
 }
 
-export type ExpenseInput = Omit<Expense, "id" | "tripId">;
+export type ExpenseInput = Omit<Expense, "id" | "tripId"> & { idempotencyKey?: string };
 
 export const expenseInputSchema = z.object({
   description: z.string().trim().min(1).max(120),
@@ -112,6 +112,7 @@ export const expenseInputSchema = z.object({
   splitMode: z.enum(SPLIT_MODES),
   splitInputs: z.record(z.string(), z.number().min(0).max(1_000_000)).nullable().optional(),
   receiptKey: z.string().max(255).nullable().optional(),
+  idempotencyKey: z.string().min(6).max(120).optional(),
   shares: z
     .array(
       z.object({
@@ -135,7 +136,7 @@ export interface Settlement {
   note: string | null;
 }
 
-export type SettlementInput = Omit<Settlement, "id" | "tripId">;
+export type SettlementInput = Omit<Settlement, "id" | "tripId"> & { idempotencyKey?: string };
 
 export const settlementInputSchema = z
   .object({
@@ -146,6 +147,7 @@ export const settlementInputSchema = z
     date: isoDateSchema,
     method: z.enum(PAYMENT_METHODS),
     note: z.string().trim().max(200).nullable().optional(),
+    idempotencyKey: z.string().min(6).max(120).optional(),
   })
   .refine((v) => v.from !== v.to, "same_member");
 
@@ -326,3 +328,268 @@ export interface AiChatResponse {
   reply: string;
   cards: AiCard[];
 }
+
+// ---------------------------------------------------------------------------
+// Phase 4 — Sprint 1: Friend Money Layer, Pay Links, Nudges, Udhaar & Today
+// ---------------------------------------------------------------------------
+
+export const NUDGE_SCENARIOS = ["friendly_ask", "gentle_second", "final_headsup", "thank_you"] as const;
+export type NudgeScenario = (typeof NUDGE_SCENARIOS)[number];
+
+export const NUDGE_TONES = ["friendly", "funny", "formal"] as const;
+export type NudgeTone = (typeof NUDGE_TONES)[number];
+
+export const NUDGE_LANGS = ["en", "hi", "hinglish"] as const;
+export type NudgeLang = (typeof NUDGE_LANGS)[number];
+
+export const nudgeLogInputSchema = z.object({
+  friendKey: z.string().min(1).max(160),
+  scenario: z.enum(NUDGE_SCENARIOS),
+  tone: z.enum(NUDGE_TONES),
+  lang: z.enum(NUDGE_LANGS),
+  channel: z.enum(["whatsapp", "copy", "remind_later"]),
+  currency: currencySchema.optional(),
+  amount: minorAmountSchema.optional(),
+  remindLaterHours: z.number().int().min(1).max(720).optional(),
+});
+export type NudgeLogInput = z.infer<typeof nudgeLogInputSchema>;
+
+export const PUBLIC_LINK_KINDS = ["pay", "loan"] as const;
+export type PublicLinkKind = (typeof PUBLIC_LINK_KINDS)[number];
+
+export const createPayLinkInputSchema = z.object({
+  friendKey: z.string().min(1).max(160),
+  currency: currencySchema,
+  amount: minorAmountSchema.optional(),
+  expiresInDays: z.number().int().min(1).max(90).optional(),
+});
+export type CreatePayLinkInput = z.infer<typeof createPayLinkInputSchema>;
+
+export const payClaimInputSchema = z.object({
+  amount: minorAmountSchema,
+  method: z.enum(PAYMENT_METHODS).default("upi"),
+  reference: z.string().trim().max(80).nullable().optional(),
+  note: z.string().trim().max(200).nullable().optional(),
+  payerName: z.string().trim().min(1).max(80).optional(),
+  idempotencyKey: z.string().min(6).max(120).optional(),
+});
+export type PayClaimInput = z.infer<typeof payClaimInputSchema>;
+
+export const PAY_CLAIM_STATUSES = ["pending", "confirmed", "rejected"] as const;
+export type PayClaimStatus = (typeof PAY_CLAIM_STATUSES)[number];
+
+export interface PayClaim {
+  id: string;
+  fromUserId: string | null;
+  fromName: string;
+  toUserId: string;
+  friendKey: string;
+  currency: string;
+  amount: number;
+  method: PaymentMethod;
+  reference: string | null;
+  note: string | null;
+  status: PayClaimStatus;
+  createdAt: number;
+  resolvedAt: number | null;
+}
+
+export interface FriendGroupBreakdown {
+  tripId: string;
+  tripName: string;
+  currency: string;
+  /** Positive means friend owes viewer; negative means viewer owes friend. */
+  netMinor: number;
+  myMemberId: string;
+  friendMemberId: string;
+}
+
+export interface FriendLoanBreakdown {
+  loanId: string;
+  currency: string;
+  /** Positive means friend owes viewer; negative means viewer owes friend. */
+  netMinor: number;
+  note: string | null;
+  dueDate: string | null;
+  confirmed: boolean;
+  status: LoanStatus;
+}
+
+export interface FriendLedgerItem {
+  friendKey: string;
+  name: string;
+  email: string | null;
+  userId: string | null;
+  avatar: string | null;
+  upiId: string | null;
+  /** Net per currency across groups + confirmed Udhaar loans. +ve = they owe you, -ve = you owe them. */
+  nets: Record<string, number>;
+  groupCount: number;
+  confirmedLoanCount: number;
+  unconfirmedLoanCount: number;
+  lastNudgeAt: number | null;
+  pendingClaimsCount: number;
+}
+
+export interface FriendDetail extends FriendLedgerItem {
+  groups: FriendGroupBreakdown[];
+  loans: FriendLoanBreakdown[];
+  pendingClaims: PayClaim[];
+  activePayLinkToken?: string | null;
+}
+
+export const LOAN_DIRECTIONS = ["lent", "borrowed"] as const;
+export type LoanDirection = (typeof LOAN_DIRECTIONS)[number];
+
+export const LOAN_STATUSES = ["pending_confirm", "active", "settled", "forgiven", "rejected", "deleted"] as const;
+export type LoanStatus = (typeof LOAN_STATUSES)[number];
+
+export const loanInputSchema = z.object({
+  direction: z.enum(LOAN_DIRECTIONS),
+  counterpartyUserId: z.string().min(1).max(60).nullable().optional(),
+  counterpartyName: z.string().trim().min(1).max(80),
+  counterpartyEmail: z.string().trim().email().max(160).nullable().optional(),
+  currency: currencySchema,
+  principal: minorAmountSchema,
+  note: z.string().trim().max(240).nullable().optional(),
+  date: isoDateSchema,
+  dueDate: isoDateSchema.nullable().optional(),
+  idempotencyKey: z.string().min(6).max(120).optional(),
+});
+export type LoanInput = z.infer<typeof loanInputSchema>;
+
+export const loanUpdateSchema = z.object({
+  note: z.string().trim().max(240).nullable().optional(),
+  dueDate: isoDateSchema.nullable().optional(),
+  principal: minorAmountSchema.optional(),
+});
+export type LoanUpdateInput = z.infer<typeof loanUpdateSchema>;
+
+export const repaymentInputSchema = z.object({
+  amount: minorAmountSchema,
+  date: isoDateSchema,
+  method: z.enum(PAYMENT_METHODS).default("upi"),
+  note: z.string().trim().max(200).nullable().optional(),
+  idempotencyKey: z.string().min(6).max(120).optional(),
+});
+export type RepaymentInput = z.infer<typeof repaymentInputSchema>;
+
+export interface LoanRepayment {
+  id: string;
+  loanId: string;
+  amount: number;
+  date: string;
+  method: PaymentMethod;
+  note: string | null;
+  enteredBy: string;
+  status: "confirmed" | "pending" | "rejected";
+  createdAt: number;
+  resolvedAt: number | null;
+}
+
+export interface LoanEvent {
+  id: string;
+  loanId: string;
+  actorId: string;
+  actorName: string;
+  type: string;
+  data: Record<string, unknown>;
+  createdAt: number;
+}
+
+export interface Loan {
+  id: string;
+  lenderUserId: string | null;
+  borrowerUserId: string | null;
+  lenderName: string;
+  borrowerName: string;
+  lenderEmail: string | null;
+  borrowerEmail: string | null;
+  createdBy: string;
+  currency: string;
+  principal: number;
+  repaidMinor: number;
+  pendingRepaidMinor: number;
+  forgivenMinor: number;
+  remainingMinor: number;
+  note: string | null;
+  date: string;
+  dueDate: string | null;
+  confirmedByCounterparty: boolean;
+  status: LoanStatus;
+  confirmLinkUrl?: string | null;
+  viewerRole: "lender" | "borrower";
+  canConfirm: boolean;
+  canUndoDelete?: boolean;
+  repayments: LoanRepayment[];
+  events: LoanEvent[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PublicPayDetail {
+  kind: "pay";
+  status: "active" | "expired" | "revoked";
+  payeeName: string;
+  payeeUpiId: string | null;
+  payerName: string;
+  currency: string;
+  amountDueMinor: number;
+  breakdown: { label: string; amountMinor: number }[];
+  pendingClaims: { id: string; amount: number; method: PaymentMethod; reference: string | null; createdAt: number }[];
+  expiresAt: number;
+}
+
+export interface PublicLoanDetail {
+  kind: "loan";
+  status: "active" | "expired" | "revoked";
+  loanId: string;
+  lenderName: string;
+  borrowerName: string;
+  currency: string;
+  principal: number;
+  remainingMinor: number;
+  note: string | null;
+  date: string;
+  dueDate: string | null;
+  confirmedByCounterparty: boolean;
+  loanStatus: LoanStatus;
+  expiresAt: number;
+}
+
+export interface PublicLinkSummary {
+  tokenId: string;
+  kind: PublicLinkKind;
+  targetType: string;
+  targetId: string;
+  label: string;
+  expiresAt: number;
+  revokedAt: number | null;
+  createdAt: number;
+  lastAccessedAt: number | null;
+}
+
+export type TodayItemKind =
+  | "pay_claim_confirm"
+  | "loan_confirm_needed"
+  | "repayment_confirm_needed"
+  | "loan_due_soon"
+  | "nudge_ready"
+  | "you_owe_friend"
+  | "nudge_reminder";
+
+export interface TodayItem {
+  id: string;
+  kind: TodayItemKind;
+  priority: number;
+  title: string;
+  subtitle: string;
+  currency?: string;
+  amountMinor?: number;
+  friendKey?: string;
+  loanId?: string;
+  claimId?: string;
+  repaymentId?: string;
+  dueDate?: string;
+}
+

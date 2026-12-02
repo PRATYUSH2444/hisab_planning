@@ -12,9 +12,19 @@ import { ApiError, attachErrorHandler, newId, readBody, requireUserId, type Serv
 import { loadTripForUser, loadTripMembers } from "@hisab/trip-svc";
 import { and, desc, eq, inArray, isNotNull, isNull, lt } from "drizzle-orm";
 import { Hono } from "hono";
+import { mountFriendMoneyRoutes, runWithIdempotency } from "./friendMoney";
+import {
+  createSignedReceiptUrl,
+  deleteReceiptNow,
+  getReceiptBytes,
+  putReceiptBlob,
+  restoreReceiptForExpense,
+  softDeleteReceiptForExpense,
+  userCanAccessReceipt,
+  verifySignedReceiptRequest,
+} from "./receiptVault";
 
-/** In-memory/local receipt store when Cloudflare R2 env vars aren't configured. */
-export const localReceiptStore = new Map<string, { contentType: string; bytes: Uint8Array }>();
+export { getReceiptBytes };
 
 function validateExpenseShares(e: ExpenseInput, members: Member[]) {
   const memberIds = new Set(members.map((m) => m.id));
@@ -64,23 +74,58 @@ export function createLedgerApp() {
 
   app.get("/health", (c) => c.json({ ok: true, service: "ledger-svc" }));
 
-  // Receipt upload/download (works locally out-of-the-box and ready for Cloudflare R2 presign)
+  // Durable Receipt Vault (Vercel Blob when BLOB_READ_WRITE_TOKEN set, else Neon DB receipt_blobs)
   app.post("/ledger/receipts/upload", async (c) => {
-    requireUserId(c);
+    const userId = requireUserId(c);
     const contentType = c.req.header("content-type") ?? "image/jpeg";
     const buf = new Uint8Array(await c.req.arrayBuffer());
-    if (buf.byteLength === 0 || buf.byteLength > 8 * 1024 * 1024) throw new ApiError(400, "invalid_input");
     const r2Key = `receipts/${newId()}`;
-    localReceiptStore.set(r2Key, { contentType, bytes: buf });
-    return c.json({ r2Key }, 201);
+    const res = await putReceiptBlob({ key: r2Key, contentType, bytes: buf, uploadedBy: userId });
+    return c.json(res, 201);
   });
 
-  app.get("/ledger/receipts/:key", (c) => {
-    requireUserId(c);
-    const key = `receipts/${c.req.param("key")}`;
-    const item = localReceiptStore.get(key);
+  app.get("/ledger/receipts/url", async (c) => {
+    const userId = requireUserId(c);
+    const key = c.req.query("k") ?? "";
+    if (!key) throw new ApiError(400, "invalid_input");
+    const signed = await createSignedReceiptUrl(key, userId);
+    return c.json(signed);
+  });
+
+  app.get("/ledger/receipts/view", async (c) => {
+    const key = c.req.query("k") ?? "";
+    const exp = c.req.query("exp") ?? "";
+    const sig = c.req.query("sig") ?? "";
+    const valid = await verifySignedReceiptRequest(key, exp, sig);
+    if (!valid) throw new ApiError(403, "invalid_or_expired_signature");
+    const item = await getReceiptBytes(key);
+    if (!item) throw new ApiError(404, "not_found");
+    return new Response(Buffer.from(item.bytes), {
+      headers: {
+        "Content-Type": item.contentType,
+        "Cache-Control": "private, max-age=300",
+        "X-Robots-Tag": "noindex, nofollow",
+      },
+    });
+  });
+
+  app.get("/ledger/receipts/:key", async (c) => {
+    const userId = requireUserId(c);
+    const raw = decodeURIComponent(c.req.param("key"));
+    const key = raw.startsWith("receipts/") ? raw : `receipts/${raw}`;
+    const allowed = await userCanAccessReceipt(key, userId);
+    if (!allowed) throw new ApiError(404, "not_found");
+    const item = await getReceiptBytes(key);
     if (!item) throw new ApiError(404, "not_found");
     return new Response(Buffer.from(item.bytes), { headers: { "Content-Type": item.contentType } });
+  });
+
+  app.delete("/ledger/receipts/:key", async (c) => {
+    const userId = requireUserId(c);
+    const raw = decodeURIComponent(c.req.param("key"));
+    const key = raw.startsWith("receipts/") ? raw : `receipts/${raw}`;
+    await deleteReceiptNow(key, userId);
+    return c.json({ ok: true });
   });
 
   app.post("/trips/:id/expenses", async (c) => {
@@ -93,53 +138,56 @@ export function createLedgerApp() {
       members,
     );
 
-    const db = await getDb();
-    const actor = (await db.select().from(users).where(eq(users.id, userId)))[0]!;
-    const id = newId();
-    const actId = newId();
-    const now = Date.now();
-    const { data, userIds } = buildExpenseActivity({ ...body, shares }, members);
+    const idem = await runWithIdempotency(body.idempotencyKey, userId, `expense_create_${g.id}`, async () => {
+      const db = await getDb();
+      const actor = (await db.select().from(users).where(eq(users.id, userId)))[0]!;
+      const id = newId();
+      const actId = newId();
+      const now = Date.now();
+      const { data, userIds } = buildExpenseActivity({ ...body, shares }, members);
 
-    await db.transaction(async (tx) => {
-      await tx.insert(expenses).values({
-        id,
-        tripId: g.id,
-        description: body.description,
-        category: body.category,
-        currency: body.currency,
-        amount: body.amount,
-        date: body.date,
-        splitMode: body.splitMode,
-        splitInputs: body.splitInputs ?? null,
-        receiptKey: body.receiptKey ?? null,
-        createdBy: userId,
-        createdAt: now,
-        updatedAt: now,
+      await db.transaction(async (tx) => {
+        await tx.insert(expenses).values({
+          id,
+          tripId: g.id,
+          description: body.description,
+          category: body.category,
+          currency: body.currency,
+          amount: body.amount,
+          date: body.date,
+          splitMode: body.splitMode,
+          splitInputs: body.splitInputs ?? null,
+          receiptKey: body.receiptKey ?? null,
+          createdBy: userId,
+          createdAt: now,
+          updatedAt: now,
+        });
+        await tx.insert(expenseShares).values(
+          shares.map((s) => ({ expenseId: id, memberId: s.memberId, paid: s.paid, owed: s.owed })),
+        );
+        await tx.insert(activity).values({
+          id: actId,
+          tripId: g.id,
+          actorId: userId,
+          type: "expense_added",
+          data,
+          createdAt: now,
+        });
       });
-      await tx.insert(expenseShares).values(
-        shares.map((s) => ({ expenseId: id, memberId: s.memberId, paid: s.paid, owed: s.owed })),
-      );
-      await tx.insert(activity).values({
-        id: actId,
-        tripId: g.id,
-        actorId: userId,
+
+      void processNotificationEvent({
+        activityId: actId,
         type: "expense_added",
+        tripId: g.id,
+        tripName: g.name,
+        actorId: userId,
+        actorName: actor.name,
         data,
-        createdAt: now,
+        recipientUserIds: userIds,
       });
+      return { status: 201, body: { id } };
     });
-
-    void processNotificationEvent({
-      activityId: actId,
-      type: "expense_added",
-      tripId: g.id,
-      tripName: g.name,
-      actorId: userId,
-      actorName: actor.name,
-      data,
-      recipientUserIds: userIds,
-    });
-    return c.json({ id }, 201);
+    return c.json(idem.body, idem.status as 201);
   });
 
   app.put("/expenses/:id", async (c) => {
@@ -237,6 +285,9 @@ export function createLedgerApp() {
         createdAt: now,
       });
     });
+    if (existing.receiptKey) {
+      await softDeleteReceiptForExpense(existing.receiptKey);
+    }
 
     void processNotificationEvent({
       activityId: actId,
@@ -260,55 +311,59 @@ export function createLedgerApp() {
     const to = members.find((m) => m.id === body.to);
     if (!from || !to) throw new ApiError(400, "invalid_input");
 
-    const db = await getDb();
-    const actor = (await db.select().from(users).where(eq(users.id, userId)))[0]!;
-    const id = newId();
-    const actId = newId();
-    const now = Date.now();
-    const data: ActivityData = {
-      amount: body.amount,
-      currency: body.currency,
-      fromName: from.name,
-      fromUserId: from.userId,
-      toName: to.name,
-      toUserId: to.userId,
-    };
-
-    await db.transaction(async (tx) => {
-      await tx.insert(settlements).values({
-        id,
-        tripId: g.id,
-        currency: body.currency,
-        fromMember: from.id,
-        toMember: to.id,
+    const idem = await runWithIdempotency(body.idempotencyKey, userId, `settlement_create_${g.id}`, async () => {
+      const db = await getDb();
+      const actor = (await db.select().from(users).where(eq(users.id, userId)))[0]!;
+      const id = newId();
+      const actId = newId();
+      const now = Date.now();
+      const data: ActivityData = {
+        paymentId: id,
         amount: body.amount,
-        date: body.date,
-        method: body.method,
-        note: body.note ?? null,
-        createdBy: userId,
-        createdAt: now,
-      });
-      await tx.insert(activity).values({
-        id: actId,
-        tripId: g.id,
-        actorId: userId,
-        type: "payment_added",
-        data,
-        createdAt: now,
-      });
-    });
+        currency: body.currency,
+        fromName: from.name,
+        fromUserId: from.userId,
+        toName: to.name,
+        toUserId: to.userId,
+      };
 
-    void processNotificationEvent({
-      activityId: actId,
-      type: "payment_added",
-      tripId: g.id,
-      tripName: g.name,
-      actorId: userId,
-      actorName: actor.name,
-      data,
-      recipientUserIds: [from.userId, to.userId].filter((u): u is string => Boolean(u)),
+      await db.transaction(async (tx) => {
+        await tx.insert(settlements).values({
+          id,
+          tripId: g.id,
+          currency: body.currency,
+          fromMember: from.id,
+          toMember: to.id,
+          amount: body.amount,
+          date: body.date,
+          method: body.method,
+          note: body.note ?? null,
+          createdBy: userId,
+          createdAt: now,
+        });
+        await tx.insert(activity).values({
+          id: actId,
+          tripId: g.id,
+          actorId: userId,
+          type: "payment_added",
+          data,
+          createdAt: now,
+        });
+      });
+
+      void processNotificationEvent({
+        activityId: actId,
+        type: "payment_added",
+        tripId: g.id,
+        tripName: g.name,
+        actorId: userId,
+        actorName: actor.name,
+        data,
+        recipientUserIds: [from.userId, to.userId].filter((u): u is string => Boolean(u)),
+      });
+      return { status: 201, body: { id } };
     });
-    return c.json({ id }, 201);
+    return c.json(idem.body, idem.status as 201);
   });
 
   app.delete("/settlements/:id", async (c) => {
@@ -445,7 +500,9 @@ export function createLedgerApp() {
       return c.json({ ok: true, type: act.type, id: act.tripId });
     }
     if (act.type === "expense_deleted" && act.data.expenseId) {
+      const exp = (await db.select({ receiptKey: expenses.receiptKey }).from(expenses).where(eq(expenses.id, act.data.expenseId)))[0];
       await db.update(expenses).set({ deletedAt: null }).where(eq(expenses.id, act.data.expenseId));
+      if (exp?.receiptKey) await restoreReceiptForExpense(exp.receiptKey);
       return c.json({ ok: true, type: act.type, id: act.data.expenseId });
     }
     if (act.type === "payment_deleted" && act.data.paymentId) {
@@ -454,6 +511,8 @@ export function createLedgerApp() {
     }
     throw new ApiError(400, "cannot_revert");
   });
+
+  mountFriendMoneyRoutes(app);
 
   return attachErrorHandler(app);
 }

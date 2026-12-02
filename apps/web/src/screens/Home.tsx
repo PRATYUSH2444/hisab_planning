@@ -1,14 +1,16 @@
-import { useTrips, useUser } from "@hisab/api-client";
+import { useConfirmLoan, useConfirmPayClaim, useConfirmRepayment, useFriendLedgers, useTodayFeed, useTrips, useUser } from "@hisab/api-client";
 import { isTripSettled } from "@hisab/contracts";
 import { formatMoney } from "@hisab/core";
 import {
   ArrowRightIcon,
   ArrowsLeftRightIcon,
+  BellRingingIcon,
   CameraIcon,
   CheckCircleIcon,
   CompassIcon,
   EyeIcon,
   EyeSlashIcon,
+  HandCoinsIcon,
   PlusIcon,
   ReceiptIcon,
   SparkleIcon,
@@ -39,15 +41,30 @@ export function Home() {
   const navigate = useNavigate();
   const me = useUser();
   const trips = useTrips();
+  const friendLedgers = useFriendLedgers();
+  const today = useTodayFeed();
+  const confirmClaim = useConfirmPayClaim();
+  const confirmLoan = useConfirmLoan();
+  const confirmRepayment = useConfirmRepayment();
   const [showSettled, setShowSettled] = useState(false);
   const [aiQuery, setAiQuery] = useState("");
 
   const owed: Record<string, number> = {};
   const owe: Record<string, number> = {};
-  for (const g of trips.data ?? []) {
-    for (const [cur, v] of Object.entries(g.mine)) {
-      if (v > 0) owed[cur] = (owed[cur] ?? 0) + v;
-      else owe[cur] = (owe[cur] ?? 0) - v;
+  // Prefer friend-level totals across groups + confirmed Udhaar when loaded; fall back to trips summary while pending
+  if (friendLedgers.data) {
+    for (const f of friendLedgers.data) {
+      for (const [cur, v] of Object.entries(f.nets)) {
+        if (v > 0) owed[cur] = (owed[cur] ?? 0) + v;
+        else if (v < 0) owe[cur] = (owe[cur] ?? 0) - v;
+      }
+    }
+  } else {
+    for (const g of trips.data ?? []) {
+      for (const [cur, v] of Object.entries(g.mine)) {
+        if (v > 0) owed[cur] = (owed[cur] ?? 0) + v;
+        else owe[cur] = (owe[cur] ?? 0) - v;
+      }
     }
   }
   const main = me.currency;
@@ -181,6 +198,69 @@ export function Home() {
           <ArrowRightIcon size={14} weight="bold" />
         </button>
       </form>
+
+      {/* Today Actionable Feed */}
+      {(today.data ?? []).length > 0 && (
+        <section>
+          <SectionTitle aside={<Link to="/friends" className="text-xs font-bold text-ink underline">{t("nav.friends")}</Link>}>
+            {t("today.title")}
+          </SectionTitle>
+          <Card className="divide-y divide-line overflow-hidden">
+            {(today.data ?? []).slice(0, 5).map((item) => {
+              const handleInlineConfirm = () => {
+                if (item.claimId) confirmClaim.mutate(item.claimId);
+                else if (item.loanId && item.kind === "loan_confirm_needed") confirmLoan.mutate(item.loanId);
+                else if (item.repaymentId) confirmRepayment.mutate(item.repaymentId);
+              };
+              const isInlineConfirm =
+                item.kind === "pay_claim_confirm" ||
+                item.kind === "loan_confirm_needed" ||
+                item.kind === "repayment_confirm_needed";
+              const targetUrl = item.friendKey
+                ? `/friends/${encodeURIComponent(item.friendKey)}`
+                : item.loanId
+                  ? `/loans/${item.loanId}`
+                  : "/friends";
+
+              return (
+                <div key={item.id} className="flex items-center gap-3 px-4 py-3">
+                  <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-line bg-canvas text-ink">
+                    {item.kind === "nudge_ready" || item.kind === "nudge_reminder" ? (
+                      <BellRingingIcon size={17} weight="duotone" className="text-saffron-400" />
+                    ) : (
+                      <HandCoinsIcon size={17} weight="duotone" />
+                    )}
+                  </span>
+                  <Link to={targetUrl} className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-bold text-ink">{item.title}</p>
+                    <p className="truncate text-xs text-muted">{item.subtitle}</p>
+                  </Link>
+                  {isInlineConfirm ? (
+                    <button
+                      type="button"
+                      onClick={handleInlineConfirm}
+                      className="shrink-0 rounded-md bg-ink px-3 py-1.5 text-xs font-bold text-canvas hover:opacity-90"
+                    >
+                      {t("today.confirm")}
+                    </button>
+                  ) : (
+                    <Link
+                      to={targetUrl}
+                      className="shrink-0 rounded-md border border-line bg-canvas px-3 py-1.5 text-xs font-bold text-ink hover:border-ink"
+                    >
+                      {item.kind === "you_owe_friend"
+                        ? t("today.pay")
+                        : item.kind === "nudge_ready" || item.kind === "nudge_reminder"
+                          ? t("today.nudge")
+                          : t("today.review")}
+                    </Link>
+                  )}
+                </div>
+              );
+            })}
+          </Card>
+        </section>
+      )}
 
       {trips.isPending ? (
         <Loading />

@@ -1,7 +1,7 @@
 import { configureApi, queryClient, useMe } from "@hisab/api-client";
 import { hasSavedLanguage, initI18n, setLanguage } from "@hisab/i18n";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { StrictMode, useEffect } from "react";
+import { StrictMode, Suspense, lazy, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from "react-router";
 import { LoadError, Loading } from "./components/feedback";
@@ -10,6 +10,8 @@ import { Account } from "./screens/Account";
 import { Activity } from "./screens/Activity";
 import { ExpenseScreen, NewExpenseRedirect } from "./screens/AddExpense";
 import { Explore } from "./screens/Explore";
+import { FriendDetail } from "./screens/FriendDetail";
+import { Friends } from "./screens/Friends";
 import { Home } from "./screens/Home";
 import { Join } from "./screens/Join";
 import { Login } from "./screens/Login";
@@ -17,6 +19,10 @@ import { NewTrip } from "./screens/NewTrip";
 import { SettleUp } from "./screens/SettleUp";
 import { TripDetail } from "./screens/TripDetail";
 import { Trips } from "./screens/Trips";
+import { LoanDetail, NewLoan } from "./screens/Udhaar";
+
+const PublicPay = lazy(() => import("./screens/PublicPay"));
+const PublicLoan = lazy(() => import("./screens/PublicLoan"));
 
 initI18n();
 
@@ -49,8 +55,28 @@ createRoot(document.getElementById("root")!).render(
       <BrowserRouter>
         <Routes>
           <Route path="/login" element={<Login />} />
+          <Route
+            path="/pay/:token"
+            element={
+              <Suspense fallback={<Loading className="min-h-dvh items-center" />}>
+                <PublicPay />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/loan/:token"
+            element={
+              <Suspense fallback={<Loading className="min-h-dvh items-center" />}>
+                <PublicLoan />
+              </Suspense>
+            }
+          />
           <Route element={<RequireAuth />}>
             <Route path="/" element={<Home />} />
+            <Route path="/friends" element={<Friends />} />
+            <Route path="/friends/:key" element={<FriendDetail />} />
+            <Route path="/loans/new" element={<NewLoan />} />
+            <Route path="/loans/:id" element={<LoanDetail />} />
             <Route path="/trips" element={<Trips />} />
             <Route path="/trips/new" element={<NewTrip />} />
             <Route path="/trips/:id" element={<TripDetail />} />

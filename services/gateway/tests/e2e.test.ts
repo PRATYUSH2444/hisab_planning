@@ -6,19 +6,20 @@ const app = createGatewayApp();
 function makeClient() {
   let cookie = "";
   return async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
+    const isBinary = body instanceof Uint8Array;
     const res = await app.request(`http://localhost:3000/api${path}`, {
       method,
       headers: {
-        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+        ...(body !== undefined && !isBinary ? { "Content-Type": "application/json" } : {}),
         Origin: "http://localhost:3000",
         ...(cookie ? { Cookie: cookie } : {}),
         ...headers,
       },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: body === undefined ? undefined : isBinary ? Buffer.from(body) : JSON.stringify(body),
     });
     const setCookie = res.headers.get("set-cookie");
     if (setCookie) cookie = setCookie.split(";")[0]!;
-    return { status: res.status, body: (await res.json().catch(() => null)) as any };
+    return { status: res.status, body: (await res.json().catch(() => null)) as any, headers: res.headers };
   };
 }
 
@@ -204,5 +205,202 @@ describe("Hisab Microservices E2E", () => {
     expect((await A("POST", `/activity/${delItem.id}/revert`)).status).toBe(200);
     const afterRevert = await A("GET", `/trips/${tid}`);
     expect(afterRevert.body.expenses.length).toBe(1);
-  }, 15_000);
+
+    // -----------------------------------------------------------------------
+    // Phase 4 — Sprint 1: Durable Receipt Vault, Friend Ledger, Pay Link, Udhaar, Today
+    // -----------------------------------------------------------------------
+    const meA = await A("GET", "/me");
+    const meB = await B("GET", "/me");
+
+    // 1. Durable Receipt Vault + Signed URL + Cross-User Isolation
+    const tinyPng = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+    const uploadRes = await A("POST", "/ledger/receipts/upload", tinyPng, { "Content-Type": "image/png" });
+    expect(uploadRes.status).toBe(201);
+    const { r2Key } = uploadRes.body as { r2Key: string };
+    expect(r2Key.startsWith("receipts/")).toBe(true);
+
+    // Outsider X gets 404 for Asha's receipt URL
+    expect((await X("GET", `/ledger/receipts/url?k=${encodeURIComponent(r2Key)}`)).status).toBe(404);
+
+    // Asha gets signed URL and views unauthenticated via valid HMAC signature
+    const signedUrlRes = await A("GET", `/ledger/receipts/url?k=${encodeURIComponent(r2Key)}`);
+    expect(signedUrlRes.status).toBe(200);
+    const viewRes = await app.request(`http://localhost:3000${signedUrlRes.body.url}`);
+    expect(viewRes.status).toBe(200);
+    expect(viewRes.headers.get("X-Robots-Tag")).toContain("noindex");
+    expect(new Uint8Array(await viewRes.arrayBuffer())).toEqual(tinyPng);
+
+    // Tampered signature rejected
+    expect((await app.request(`http://localhost:3000${signedUrlRes.body.url}tampered`)).status).toBe(403);
+
+    // 2. Friend Ledger + Public Pay Link + Claim -> Confirm
+    // Add a fresh ₹600 equal expense paid by Asha so Bala owes Asha ₹300
+    const cabExp = await A("POST", `/trips/${tid}/expenses`, {
+      description: "Airport Cab",
+      category: "travel",
+      currency: "INR",
+      amount: 60000,
+      date: "2026-12-01",
+      splitMode: "equal",
+      receiptKey: r2Key,
+      shares: [
+        { memberId: mA, paid: 60000, owed: 30000 },
+        { memberId: mB, paid: 0, owed: 30000 },
+      ],
+    });
+    expect(cabExp.status).toBe(201);
+
+    const ashaFriends = await A("GET", "/ledger/friends");
+    expect(ashaFriends.status).toBe(200);
+    const balaEntry = ashaFriends.body.find((f: any) => f.userId === meB.body.id);
+    expect(balaEntry).toBeDefined();
+    expect(balaEntry.nets.INR).toBe(30000);
+
+    // Create Pay Link
+    const payLinkRes = await A("POST", "/ledger/pay-links", {
+      friendKey: balaEntry.friendKey,
+      currency: "INR",
+    });
+    expect(payLinkRes.status).toBe(201);
+    const payToken = payLinkRes.body.token as string;
+
+    // Public GET requires NO auth header and returns live balance + noindex header
+    const pubPayGet = await app.request(`http://localhost:3000/api/public/${payToken}`);
+    expect(pubPayGet.status).toBe(200);
+    expect(pubPayGet.headers.get("X-Robots-Tag")).toContain("noindex");
+    const pubPayJson = (await pubPayGet.json()) as any;
+    expect(pubPayJson.amountDueMinor).toBe(30000);
+
+    // Unauthenticated Pay Claim (pending — must NOT immediately change balance)
+    const claimRes = await app.request(`http://localhost:3000/api/public/${payToken}/pay-claim`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "http://localhost:3000" },
+      body: JSON.stringify({
+        amount: 30000,
+        method: "upi",
+        reference: "UTR9988776655",
+        idempotencyKey: "claim-1",
+      }),
+    });
+    expect(claimRes.status).toBe(201);
+    const claimId = ((await claimRes.json()) as any).id;
+
+    // Balance still pending confirmation; appears in Today feed
+    const todayBefore = await A("GET", "/ledger/today");
+    expect(todayBefore.status).toBe(200);
+    expect(todayBefore.body.some((x: any) => x.kind === "pay_claim_confirm" && x.claimId === claimId)).toBe(true);
+
+    // Asha confirms received -> creates settlement atomically -> friend balance becomes 0
+    expect((await A("POST", `/ledger/pay-claims/${claimId}/confirm`)).status).toBe(200);
+    const ashaFriendsAfter = await A("GET", "/ledger/friends");
+    const balaAfterConfirm = ashaFriendsAfter.body.find((f: any) => f.friendKey === balaEntry.friendKey);
+    expect(balaAfterConfirm.nets.INR).toBeUndefined();
+
+    // Owner can list & revoke public link
+    const linksList = await A("GET", "/ledger/public-links");
+    expect(linksList.body.length).toBeGreaterThanOrEqual(1);
+    expect((await A("POST", `/ledger/public-links/${linksList.body[0].tokenId}/revoke`)).status).toBe(200);
+    const revokedGet = (await (await app.request(`http://localhost:3000/api/public/${payToken}`)).json()) as any;
+    expect(revokedGet.status).toBe("revoked");
+
+    // 3. Smart Nudge Logging
+    const nudgeRes = await A("POST", "/ledger/nudges", {
+      friendKey: balaEntry.friendKey,
+      scenario: "friendly_ask",
+      tone: "funny",
+      lang: "hinglish",
+      channel: "whatsapp",
+      currency: "INR",
+      amount: 30000,
+    });
+    expect(nudgeRes.status).toBe(201);
+
+    // 4. Udhaar Book (1-to-1 Loans): create, privacy isolation, mutual confirm, partial repayment + overpayment guard, forgive, delete + revert
+    const createLoanRes = await A("POST", "/ledger/loans", {
+      direction: "lent",
+      counterpartyUserId: meB.body.id,
+      counterpartyName: "Bala",
+      currency: "INR",
+      principal: 100000,
+      note: "Hostel deposit",
+      date: "2026-12-01",
+      dueDate: "2026-12-15",
+      idempotencyKey: "loan-idem-1",
+    });
+    expect(createLoanRes.status).toBe(201);
+    const loanId = createLoanRes.body.id as string;
+    const loanConfirmToken = createLoanRes.body.confirmToken as string;
+
+    // Idempotent retry returns exact same loan ID
+    const createLoanRetry = await A("POST", "/ledger/loans", {
+      direction: "lent",
+      counterpartyUserId: meB.body.id,
+      counterpartyName: "Bala",
+      currency: "INR",
+      principal: 100000,
+      note: "Hostel deposit",
+      date: "2026-12-01",
+      idempotencyKey: "loan-idem-1",
+    });
+    expect(createLoanRetry.body.id).toBe(loanId);
+
+    // 3rd party outsider X MUST get 404 (privacy isolation)
+    expect((await X("GET", `/ledger/loans/${loanId}`)).status).toBe(404);
+    expect((await X("GET", "/ledger/loans")).body).toEqual([]);
+
+    // Repayments blocked until mutually confirmed
+    const prematureRepay = await A("POST", `/ledger/loans/${loanId}/repayments`, {
+      amount: 10000,
+      date: "2026-12-02",
+      method: "upi",
+    });
+    expect(prematureRepay.status).toBe(400);
+
+    // Public mutual confirmation via /api/public/:token/loan-confirm (no login)
+    const pubLoanConfirm = await app.request(`http://localhost:3000/api/public/${loanConfirmToken}/loan-confirm`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "http://localhost:3000" },
+      body: JSON.stringify({ action: "confirm" }),
+    });
+    expect(pubLoanConfirm.status).toBe(200);
+    expect(((await pubLoanConfirm.json()) as any).status).toBe("active");
+
+    // Overpayment rejected (> ₹1000)
+    const overpay = await A("POST", `/ledger/loans/${loanId}/repayments`, {
+      amount: 150000,
+      date: "2026-12-02",
+      method: "upi",
+    });
+    expect(overpay.status).toBe(400);
+
+    // Borrower logs ₹400 repayment -> status "pending" until Asha confirms
+    const bobRepay = await B("POST", `/ledger/loans/${loanId}/repayments`, {
+      amount: 40000,
+      date: "2026-12-02",
+      method: "upi",
+      note: "Part 1",
+    });
+    expect(bobRepay.status).toBe(201);
+    expect(bobRepay.body.status).toBe("pending");
+    expect((await A("POST", `/ledger/repayments/${bobRepay.body.id}/confirm`)).status).toBe(200);
+
+    // Verify remaining is now ₹600
+    const loanAfterRepay = await A("GET", `/ledger/loans/${loanId}`);
+    expect(loanAfterRepay.body.remainingMinor).toBe(60000);
+    expect(meA.body.id).toBeTruthy();
+
+    // Lender forgives remainder ₹600 -> status becomes forgiven & friend net returns to 0
+    const forgiveRes = await A("POST", `/ledger/loans/${loanId}/forgive`);
+    expect(forgiveRes.status).toBe(200);
+    expect(forgiveRes.body.forgivenMinor).toBe(60000);
+    const loanAfterForgive = await A("GET", `/ledger/loans/${loanId}`);
+    expect(loanAfterForgive.body.status).toBe("forgiven");
+    expect(loanAfterForgive.body.remainingMinor).toBe(0);
+
+    // Soft delete + Undo revert
+    expect((await A("DELETE", `/ledger/loans/${loanId}`)).status).toBe(200);
+    expect((await A("GET", `/ledger/loans/${loanId}`)).status).toBe(404);
+    expect((await A("POST", `/ledger/loans/${loanId}/revert`)).status).toBe(200);
+    expect((await A("GET", `/ledger/loans/${loanId}`)).status).toBe(200);
+  }, 20_000);
 });

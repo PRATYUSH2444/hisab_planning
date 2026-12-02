@@ -147,3 +147,61 @@ export async function extractReceiptText(file: File, onProgress?: (pct: number) 
     await worker.terminate();
   }
 }
+
+/**
+ * Downscales receipt image to max 1600px on longest side and compresses to WebP <= 250 KB (JPEG fallback).
+ */
+export async function compressReceiptForUpload(file: File): Promise<File> {
+  if (file.size <= 250 * 1024 && file.type === "image/webp") return file;
+  try {
+    const bitmap = await createImageBitmap(file);
+    try {
+      const maxDim = 1600;
+      const longest = Math.max(bitmap.width, bitmap.height);
+      const scale = longest > maxDim ? maxDim / longest : 1;
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return file;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+
+      for (const quality of [0.84, 0.72, 0.58, 0.44]) {
+        const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/webp", quality));
+        if (blob && (blob.size <= 250 * 1024 || quality === 0.44)) {
+          return new File([blob], "receipt.webp", { type: "image/webp" });
+        }
+      }
+      const jpegBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.72));
+      if (jpegBlob) {
+        return new File([jpegBlob], "receipt.jpg", { type: "image/jpeg" });
+      }
+      return file;
+    } finally {
+      bitmap.close();
+    }
+  } catch {
+    return file;
+  }
+}
+
+/**
+ * Client-side Tesseract assist on UPI payment confirmation screenshots.
+ * Strictly pre-fills form hints — never auto-confirms anything.
+ */
+export async function extractPaymentScreenshotHint(file: File): Promise<{
+  amountText?: string;
+  reference?: string;
+}> {
+  const scan = await extractReceiptText(file).catch(() => ({ text: "", confidence: 0 }));
+  const text = scan.text;
+  if (!text) return {};
+  const utrMatch = /\b(?:utr|ref(?:erence)?|txn(?:\s*id)?|upi\s*ref)[:#\s-]*([A-Z0-9]{10,22})\b/i.exec(text) || /\b(\d{12})\b/.exec(text);
+  const amtMatch = /(?:₹|rs\.?|inr)\s*([\d,]+(?:\.\d{1,2})?)/i.exec(text) || /\bpaid\s+(?:₹|rs\.?|inr)?\s*([\d,]+(?:\.\d{1,2})?)/i.exec(text);
+  return {
+    amountText: amtMatch?.[1]?.replaceAll(",", ""),
+    reference: utrMatch?.[1],
+  };
+}

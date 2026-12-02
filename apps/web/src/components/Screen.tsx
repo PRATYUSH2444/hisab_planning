@@ -1,25 +1,27 @@
 import {
   ArrowLeftIcon,
-  CompassIcon,
   HouseIcon,
   PlusIcon,
   PulseIcon,
-  SuitcaseRollingIcon,
   UserCircleIcon,
+  UsersIcon,
+  UsersThreeIcon,
   type Icon,
 } from "@phosphor-icons/react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Link, NavLink, useNavigate } from "react-router";
+import { NavLink, useNavigate } from "react-router";
 import { cn } from "../lib/format";
 import { LanguageToggle } from "./LanguageToggle";
 import { LogoMark } from "./Logo";
+import { QuickAddSheet } from "./QuickAddSheet";
 import { ThemeToggle } from "./ThemeToggle";
 
-const TABS: { to: string; key: "home" | "trips" | "explore" | "account"; icon: Icon }[] = [
+const TABS: { to: string; key: "home" | "friends" | "groups" | "activity" | "account"; icon: Icon }[] = [
   { to: "/", key: "home", icon: HouseIcon },
-  { to: "/trips", key: "trips", icon: SuitcaseRollingIcon },
-  { to: "/explore", key: "explore", icon: CompassIcon },
+  { to: "/friends", key: "friends", icon: UsersIcon },
+  { to: "/trips", key: "groups", icon: UsersThreeIcon },
+  { to: "/activity", key: "activity", icon: PulseIcon },
   { to: "/account", key: "account", icon: UserCircleIcon },
 ];
 
@@ -38,6 +40,7 @@ export function Screen({
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
 
   return (
     <div className="min-h-dvh">
@@ -56,16 +59,6 @@ export function Screen({
             <LogoMark size={30} />
           )}
           <p className="flex-1 text-base font-extrabold tracking-tight text-ink">{t("app.name")}</p>
-          {tabs && (
-            <Link
-              to="/activity"
-              aria-label={t("nav.activity")}
-              title={t("nav.activity")}
-              className="inline-flex size-9 items-center justify-center rounded-md border border-line bg-surface text-ink transition hover:border-ink/40"
-            >
-              <PulseIcon size={17} weight="bold" />
-            </Link>
-          )}
           <ThemeToggle />
           <LanguageToggle />
         </div>
@@ -75,18 +68,20 @@ export function Screen({
         {children}
       </main>
 
-      {addExpenseFor && (
+      {(addExpenseFor || tabs) && (
         <div className={cn("pointer-events-none fixed inset-x-0 z-20", tabs ? "bottom-[calc(5.25rem+env(safe-area-inset-bottom))]" : "bottom-6")}>
           <div className="mx-auto flex max-w-lg justify-end px-4">
-            <Link
-              to={addExpenseFor === true ? "/expense/new" : `/trips/${addExpenseFor}/expenses/new`}
+            <button
+              type="button"
+              onClick={() => setQuickAddOpen(true)}
+              aria-label={t("nav.quickAdd")}
               className="pointer-events-auto inline-flex h-11 items-center gap-2 rounded-md border border-ink bg-ink pl-2 pr-4 text-sm font-bold text-canvas shadow-float transition hover:opacity-95 active:scale-[0.98]"
             >
               <span className="inline-flex size-7 items-center justify-center rounded bg-saffron-400 text-zinc-950">
                 <PlusIcon size={15} weight="bold" />
               </span>
-              {t("expense.title")}
-            </Link>
+              {typeof addExpenseFor === "string" ? t("expense.title") : t("nav.quickAdd")}
+            </button>
           </div>
         </div>
       )}
@@ -99,7 +94,7 @@ export function Screen({
 
       {tabs && (
         <nav aria-label={t("nav.main")} className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md">
-          <ul className="mx-auto grid h-16 max-w-lg grid-cols-4">
+          <ul className="mx-auto grid h-16 max-w-lg grid-cols-5">
             {TABS.map(({ to, key, icon: Glyph }) => (
               <li key={to}>
                 <NavLink
@@ -115,8 +110,8 @@ export function Screen({
                   {({ isActive }) => (
                     <>
                       {isActive && <span aria-hidden="true" className="absolute top-0 h-0.5 w-7 rounded-b bg-ink" />}
-                      <Glyph size={22} weight={isActive ? "fill" : "regular"} />
-                      <span className={cn(isActive && "font-bold")}>{t(`nav.${key}`)}</span>
+                      <Glyph size={21} weight={isActive ? "fill" : "regular"} />
+                      <span className={cn("truncate max-w-full px-0.5", isActive && "font-bold")}>{t(`nav.${key}`)}</span>
                     </>
                   )}
                 </NavLink>
@@ -125,6 +120,12 @@ export function Screen({
           </ul>
         </nav>
       )}
+
+      <QuickAddSheet
+        open={quickAddOpen}
+        onClose={() => setQuickAddOpen(false)}
+        tripId={typeof addExpenseFor === "string" ? addExpenseFor : undefined}
+      />
     </div>
   );
 }

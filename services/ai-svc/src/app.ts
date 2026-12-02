@@ -1,7 +1,7 @@
 import type { AiCard, AiChatResponse, Category, DiscoveryCategory, OcrReceiptResult } from "@hisab/contracts";
 import { normalizeOcrResult, parseReceiptText } from "@hisab/core";
 import { searchPlaces } from "@hisab/discovery-svc";
-import { localReceiptStore } from "@hisab/ledger-svc";
+import { getReceiptBytes } from "@hisab/ledger-svc";
 import { ApiError, attachErrorHandler, readRawJson, requireUserId, type ServiceEnv } from "@hisab/service-kit";
 import { loadTripForUser } from "@hisab/trip-svc";
 import { Hono } from "hono";
@@ -156,7 +156,7 @@ export function createAiApp() {
     let imageBase64 = typeof body.imageBase64 === "string" ? body.imageBase64.replace(/^data:[^;]+;base64,/, "") : "";
     let mimeType = typeof body.mimeType === "string" && body.mimeType.startsWith("image/") ? body.mimeType : "image/jpeg";
     if (!imageBase64 && r2Key) {
-      const stored = localReceiptStore.get(r2Key);
+      const stored = await getReceiptBytes(r2Key);
       if (stored) {
         imageBase64 = Buffer.from(stored.bytes).toString("base64");
         mimeType = stored.contentType || mimeType;

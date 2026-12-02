@@ -1,5 +1,5 @@
-import { useSignOut, useUpdateMe, useUser } from "@hisab/api-client";
-import { CaretRightIcon, CheckIcon, PencilSimpleIcon, PulseIcon, SignOutIcon, XIcon } from "@phosphor-icons/react";
+import { usePublicLinks, useRevokePublicLink, useSignOut, useUpdateMe, useUser } from "@hisab/api-client";
+import { CaretRightIcon, CheckIcon, LinkSimpleIcon, PencilSimpleIcon, PulseIcon, SignOutIcon, XIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
@@ -23,6 +23,8 @@ export function Account() {
   const { preference, setTheme } = useTheme();
   const update = useUpdateMe();
   const signOut = useSignOut();
+  const publicLinks = usePublicLinks();
+  const revokeLink = useRevokePublicLink();
   const [isEditingName, setIsEditingName] = useState(false);
   const [name, setName] = useState(me.name);
   const [upiId, setUpiId] = useState(me.upiId ?? "");
@@ -147,6 +149,46 @@ export function Account() {
             <Switch checked={me[field]} onChange={(v) => update.mutate({ [field]: v })} label={t(`account.notif.${key}`)} />
           </div>
         ))}
+      </Card>
+
+      <SectionTitle>{t("publicLinksManage.title")}</SectionTitle>
+      <Card className="divide-y divide-line overflow-hidden">
+        {(publicLinks.data ?? []).length === 0 ? (
+          <p className="px-4 py-4 text-xs text-muted">{t("publicLinksManage.empty")}</p>
+        ) : (
+          (publicLinks.data ?? []).slice(0, 10).map((lnk) => {
+            const isRevoked = Boolean(lnk.revokedAt);
+            const isExpired = lnk.expiresAt < Date.now();
+            const statusText = isRevoked
+              ? t("publicLinksManage.revoked")
+              : isExpired
+                ? t("publicLinksManage.expired")
+                : t("publicLinksManage.active");
+            return (
+              <div key={lnk.tokenId} className="flex items-center gap-3 px-4 py-3">
+                <LinkSimpleIcon size={17} className="shrink-0 text-muted" />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-bold text-ink">
+                    {lnk.label} · {lnk.kind.toUpperCase()}
+                  </p>
+                  <p className="text-xs text-muted">
+                    {statusText} · {new Date(lnk.expiresAt).toLocaleDateString()}
+                  </p>
+                </div>
+                {!isRevoked && !isExpired && (
+                  <button
+                    type="button"
+                    disabled={revokeLink.isPending}
+                    onClick={() => revokeLink.mutate(lnk.tokenId)}
+                    className="rounded-md border border-line bg-canvas px-2.5 py-1 text-xs font-bold text-owe-600 hover:bg-owe-50"
+                  >
+                    {t("publicLinksManage.revoke")}
+                  </button>
+                )}
+              </div>
+            );
+          })
+        )}
       </Card>
 
       <button

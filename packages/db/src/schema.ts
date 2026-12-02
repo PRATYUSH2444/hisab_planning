@@ -233,3 +233,174 @@ export const emailDaily = pgTable("email_daily", {
   day: text("day").primaryKey(),
   count: integer("count").notNull().default(0),
 });
+
+export const receiptBlobs = pgTable(
+  "receipt_blobs",
+  {
+    key: text("key").primaryKey(),
+    contentType: text("content_type").notNull(),
+    bytesB64: text("bytes_b64").notNull(),
+    sizeBytes: integer("size_bytes").notNull(),
+    uploadedBy: text("uploaded_by")
+      .notNull()
+      .references(() => users.id),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    deletedAt: bigint("deleted_at", { mode: "number" }),
+  },
+  (t) => [index("receipt_blobs_deleted_idx").on(t.deletedAt)],
+);
+
+export const idempotencyKeys = pgTable(
+  "idempotency_keys",
+  {
+    key: text("key").primaryKey(),
+    userId: text("user_id").notNull(),
+    scope: text("scope").notNull(),
+    statusCode: integer("status_code").notNull(),
+    response: jsonb("response").$type<Record<string, unknown>>().notNull(),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+  },
+  (t) => [index("idempotency_created_idx").on(t.createdAt)],
+);
+
+export const publicLinks = pgTable(
+  "public_links",
+  {
+    tokenHash: text("token_hash").primaryKey(),
+    kind: text("kind").notNull(),
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => users.id),
+    targetType: text("target_type").notNull(),
+    targetId: text("target_id").notNull(),
+    meta: jsonb("meta").$type<Record<string, unknown>>(),
+    expiresAt: bigint("expires_at", { mode: "number" }).notNull(),
+    revokedAt: bigint("revoked_at", { mode: "number" }),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    lastAccessedAt: bigint("last_accessed_at", { mode: "number" }),
+  },
+  (t) => [
+    index("public_links_owner_idx").on(t.ownerId, t.createdAt),
+    index("public_links_target_idx").on(t.targetType, t.targetId),
+  ],
+);
+
+export const payClaims = pgTable(
+  "pay_claims",
+  {
+    id: text("id").primaryKey(),
+    tokenHash: text("token_hash").references(() => publicLinks.tokenHash),
+    fromUserId: text("from_user_id"),
+    fromName: text("from_name").notNull(),
+    toUserId: text("to_user_id")
+      .notNull()
+      .references(() => users.id),
+    friendKey: text("friend_key").notNull(),
+    currency: text("currency").notNull(),
+    amount: bigint("amount", { mode: "number" }).notNull(),
+    method: text("method").$type<PaymentMethod>().notNull().default("upi"),
+    reference: text("reference"),
+    status: text("status").notNull().default("pending"),
+    settlementIds: jsonb("settlement_ids").$type<string[]>(),
+    note: text("note"),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    resolvedAt: bigint("resolved_at", { mode: "number" }),
+    resolvedBy: text("resolved_by"),
+  },
+  (t) => [
+    index("pay_claims_to_user_idx").on(t.toUserId, t.status),
+    index("pay_claims_token_idx").on(t.tokenHash),
+  ],
+);
+
+export const loans = pgTable(
+  "loans",
+  {
+    id: text("id").primaryKey(),
+    lenderUserId: text("lender_user_id").references(() => users.id),
+    borrowerUserId: text("borrower_user_id").references(() => users.id),
+    lenderName: text("lender_name").notNull(),
+    borrowerName: text("borrower_name").notNull(),
+    lenderEmail: text("lender_email"),
+    borrowerEmail: text("borrower_email"),
+    createdBy: text("created_by")
+      .notNull()
+      .references(() => users.id),
+    currency: text("currency").notNull(),
+    principal: bigint("principal", { mode: "number" }).notNull(),
+    forgivenMinor: bigint("forgiven_minor", { mode: "number" }).notNull().default(0),
+    note: text("note"),
+    date: text("date").notNull(),
+    dueDate: text("due_date"),
+    confirmedByCounterparty: boolean("confirmed_by_counterparty").notNull().default(false),
+    status: text("status").notNull().default("pending_confirm"),
+    confirmTokenHash: text("confirm_token_hash"),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
+    deletedAt: bigint("deleted_at", { mode: "number" }),
+  },
+  (t) => [
+    index("loans_lender_idx").on(t.lenderUserId),
+    index("loans_borrower_idx").on(t.borrowerUserId),
+    index("loans_lender_email_idx").on(t.lenderEmail),
+    index("loans_borrower_email_idx").on(t.borrowerEmail),
+  ],
+);
+
+export const loanRepayments = pgTable(
+  "loan_repayments",
+  {
+    id: text("id").primaryKey(),
+    loanId: text("loan_id")
+      .notNull()
+      .references(() => loans.id),
+    amount: bigint("amount", { mode: "number" }).notNull(),
+    date: text("date").notNull(),
+    method: text("method").$type<PaymentMethod>().notNull().default("upi"),
+    note: text("note"),
+    enteredBy: text("entered_by")
+      .notNull()
+      .references(() => users.id),
+    status: text("status").notNull().default("confirmed"),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    resolvedAt: bigint("resolved_at", { mode: "number" }),
+  },
+  (t) => [index("loan_repayments_loan_idx").on(t.loanId, t.createdAt)],
+);
+
+export const loanEvents = pgTable(
+  "loan_events",
+  {
+    id: text("id").primaryKey(),
+    loanId: text("loan_id")
+      .notNull()
+      .references(() => loans.id),
+    actorId: text("actor_id")
+      .notNull()
+      .references(() => users.id),
+    type: text("type").notNull(),
+    data: jsonb("data").$type<Record<string, unknown>>().notNull(),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+  },
+  (t) => [index("loan_events_loan_idx").on(t.loanId, t.createdAt)],
+);
+
+export const nudgeLogs = pgTable(
+  "nudge_logs",
+  {
+    id: text("id").primaryKey(),
+    fromUserId: text("from_user_id")
+      .notNull()
+      .references(() => users.id),
+    friendKey: text("friend_key").notNull(),
+    scenario: text("scenario").notNull(),
+    tone: text("tone").notNull(),
+    lang: text("lang").notNull(),
+    channel: text("channel").notNull(),
+    currency: text("currency"),
+    amount: bigint("amount", { mode: "number" }),
+    remindAfter: bigint("remind_after", { mode: "number" }),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+  },
+  (t) => [index("nudge_logs_user_friend_idx").on(t.fromUserId, t.friendKey, t.createdAt)],
+);

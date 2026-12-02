@@ -1,0 +1,1472 @@
+import type {
+  CreatePayLinkInput,
+  FriendDetail,
+  FriendLedgerItem,
+  Loan,
+  LoanEvent,
+  LoanInput,
+  LoanRepayment,
+  LoanStatus,
+  LoanUpdateInput,
+  NudgeLogInput,
+  PayClaim,
+  PayClaimInput,
+  PublicLinkSummary,
+  PublicLoanDetail,
+  PublicPayDetail,
+  RepaymentInput,
+  TodayItem,
+} from "@hisab/contracts";
+import {
+  aggregateFriendLedgers,
+  amountToText,
+  canonicalFriendKey,
+  computeLoanMetrics,
+  formatMoney,
+  type GroupLedgerInput,
+  type LoanLedgerInput,
+} from "@hisab/core";
+import {
+  activity,
+  expenses,
+  expenseShares,
+  getDb,
+  idempotencyKeys,
+  loanEvents,
+  loanRepayments,
+  loans,
+  nudgeLogs,
+  payClaims,
+  publicLinks,
+  settlements,
+  tripMembers,
+  trips,
+  users,
+} from "@hisab/db";
+import { ApiError, cacheGet, cacheSet, newId, readBody, requireUserId, sha256, type ServiceEnv } from "@hisab/service-kit";
+import { and, desc, eq, inArray, isNull, or } from "drizzle-orm";
+import type { Hono } from "hono";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const UNDO_WINDOW_MS = 7 * DAY_MS;
+
+export async function runWithIdempotency<T extends Record<string, unknown>>(
+  key: string | undefined,
+  userId: string,
+  scope: string,
+  exec: () => Promise<{ status: number; body: T }>,
+): Promise<{ status: number; body: T }> {
+  if (!key) return exec();
+  const db = await getDb();
+  const scopedKey = `${scope}:${userId}:${key}`;
+  const existing = (await db.select().from(idempotencyKeys).where(eq(idempotencyKeys.key, scopedKey)))[0];
+  if (existing) {
+    return { status: existing.statusCode, body: existing.response as T };
+  }
+  const result = await exec();
+  await db
+    .insert(idempotencyKeys)
+    .values({
+      key: scopedKey,
+      userId,
+      scope,
+      statusCode: result.status,
+      response: result.body,
+      createdAt: Date.now(),
+    })
+    .onConflictDoNothing();
+  return result;
+}
+
+async function checkPublicRateLimit(ip: string, bucket: string, limitPerMin: number): Promise<void> {
+  const minuteBucket = Math.floor(Date.now() / 60_000);
+  const key = `rl:pub:${bucket}:${ip}:${minuteBucket}`;
+  const raw = await cacheGet(key);
+  const count = raw ? Number(raw) : 0;
+  if (count >= limitPerMin) {
+    console.warn(`[public-rate-limit] bucket=${bucket} ip=${ip} count=${count}`);
+    throw new ApiError(429, "rate_limited");
+  }
+  await cacheSet(key, String(count + 1), 70);
+}
+
+function setNoIndexHeaders(c: { header: (k: string, v: string) => void }) {
+  c.header("X-Robots-Tag", "noindex, nofollow");
+  c.header("Cache-Control", "no-store");
+}
+
+function clientIpFromReq(c: { req: { header: (k: string) => string | undefined } }): string {
+  const fwd = c.req.header("x-forwarded-for");
+  if (fwd) return fwd.split(",")[0]!.trim();
+  return c.req.header("cf-connecting-ip") || c.req.header("x-real-ip") || "unknown";
+}
+
+async function loadLoansForUser(userId: string, viewerEmail: string | null) {
+  const db = await getDb();
+  const emailLower = viewerEmail?.trim().toLowerCase() ?? null;
+  const condition = emailLower
+    ? or(
+        eq(loans.lenderUserId, userId),
+        eq(loans.borrowerUserId, userId),
+        eq(loans.lenderEmail, emailLower),
+        eq(loans.borrowerEmail, emailLower),
+      )
+    : or(eq(loans.lenderUserId, userId), eq(loans.borrowerUserId, userId));
+
+  const loanRows = await db.select().from(loans).where(and(condition, isNull(loans.deletedAt))).orderBy(desc(loans.updatedAt));
+  if (loanRows.length === 0) {
+    return { loanRows: [], repaymentsByLoan: new Map<string, LoanRepayment[]>(), eventsByLoan: new Map<string, LoanEvent[]>() };
+  }
+
+  // Claim seat automatically when a registered user matches lenderEmail/borrowerEmail
+  if (emailLower) {
+    for (const r of loanRows) {
+      if (r.lenderEmail?.toLowerCase() === emailLower && !r.lenderUserId) {
+        await db.update(loans).set({ lenderUserId: userId }).where(eq(loans.id, r.id));
+        r.lenderUserId = userId;
+      }
+      if (r.borrowerEmail?.toLowerCase() === emailLower && !r.borrowerUserId) {
+        await db.update(loans).set({ borrowerUserId: userId }).where(eq(loans.id, r.id));
+        r.borrowerUserId = userId;
+      }
+    }
+  }
+
+  const loanIds = loanRows.map((l) => l.id);
+  const [repRows, evRows] = await Promise.all([
+    db.select().from(loanRepayments).where(inArray(loanRepayments.loanId, loanIds)).orderBy(desc(loanRepayments.createdAt)),
+    db
+      .select({
+        id: loanEvents.id,
+        loanId: loanEvents.loanId,
+        actorId: loanEvents.actorId,
+        actorName: users.name,
+        type: loanEvents.type,
+        data: loanEvents.data,
+        createdAt: loanEvents.createdAt,
+      })
+      .from(loanEvents)
+      .innerJoin(users, eq(users.id, loanEvents.actorId))
+      .where(inArray(loanEvents.loanId, loanIds))
+      .orderBy(desc(loanEvents.createdAt)),
+  ]);
+
+  const repaymentsByLoan = new Map<string, LoanRepayment[]>();
+  for (const r of repRows) {
+    const arr = repaymentsByLoan.get(r.loanId) ?? [];
+    arr.push({
+      id: r.id,
+      loanId: r.loanId,
+      amount: r.amount,
+      date: r.date,
+      method: r.method,
+      note: r.note,
+      enteredBy: r.enteredBy,
+      status: r.status as "confirmed" | "pending" | "rejected",
+      createdAt: r.createdAt,
+      resolvedAt: r.resolvedAt,
+    });
+    repaymentsByLoan.set(r.loanId, arr);
+  }
+
+  const eventsByLoan = new Map<string, LoanEvent[]>();
+  for (const e of evRows) {
+    const arr = eventsByLoan.get(e.loanId) ?? [];
+    arr.push(e);
+    eventsByLoan.set(e.loanId, arr);
+  }
+
+  return { loanRows, repaymentsByLoan, eventsByLoan };
+}
+
+function formatLoanRow(
+  row: typeof loans.$inferSelect,
+  viewerUserId: string,
+  repayments: LoanRepayment[],
+  events: LoanEvent[],
+): Loan {
+  const confirmedRepaid = repayments.filter((r) => r.status === "confirmed").reduce((s, r) => s + r.amount, 0);
+  const pendingRepaid = repayments.filter((r) => r.status === "pending").reduce((s, r) => s + r.amount, 0);
+  const { remainingMinor } = computeLoanMetrics({
+    principal: row.principal,
+    repaidMinor: confirmedRepaid,
+    forgivenMinor: row.forgivenMinor,
+  });
+  const viewerRole: "lender" | "borrower" = row.lenderUserId === viewerUserId ? "lender" : "borrower";
+  const canConfirm = !row.confirmedByCounterparty && row.createdBy !== viewerUserId && row.status === "pending_confirm";
+  return {
+    id: row.id,
+    lenderUserId: row.lenderUserId,
+    borrowerUserId: row.borrowerUserId,
+    lenderName: row.lenderName,
+    borrowerName: row.borrowerName,
+    lenderEmail: row.lenderEmail,
+    borrowerEmail: row.borrowerEmail,
+    createdBy: row.createdBy,
+    currency: row.currency,
+    principal: row.principal,
+    repaidMinor: confirmedRepaid,
+    pendingRepaidMinor: pendingRepaid,
+    forgivenMinor: row.forgivenMinor,
+    remainingMinor,
+    note: row.note,
+    date: row.date,
+    dueDate: row.dueDate,
+    confirmedByCounterparty: row.confirmedByCounterparty,
+    status: row.status as LoanStatus,
+    viewerRole,
+    canConfirm,
+    repayments,
+    events,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+async function loadViewerFriendContext(viewerUserId: string) {
+  const db = await getDb();
+  const viewer = (await db.select().from(users).where(eq(users.id, viewerUserId)))[0];
+  if (!viewer) throw new ApiError(401, "not_signed_in");
+
+  const myMemberships = await db
+    .select({ tripId: tripMembers.tripId })
+    .from(tripMembers)
+    .where(eq(tripMembers.userId, viewerUserId));
+  const tripIds = [...new Set(myMemberships.map((m) => m.tripId))];
+
+  let groups: GroupLedgerInput[] = [];
+  const emailSet = new Set<string>();
+  const memberRowsByTrip = new Map<string, Array<typeof tripMembers.$inferSelect>>();
+  const userById = new Map<string, typeof users.$inferSelect>();
+
+  if (tripIds.length > 0) {
+    const [tripRows, allMembers, expRows, setRows] = await Promise.all([
+      db.select().from(trips).where(and(inArray(trips.id, tripIds), isNull(trips.deletedAt))),
+      db.select().from(tripMembers).where(inArray(tripMembers.tripId, tripIds)),
+      db.select().from(expenses).where(and(inArray(expenses.tripId, tripIds), isNull(expenses.deletedAt))),
+      db.select().from(settlements).where(and(inArray(settlements.tripId, tripIds), isNull(settlements.deletedAt))),
+    ]);
+
+    const expIds = expRows.map((e) => e.id);
+    const shareRows = expIds.length > 0 ? await db.select().from(expenseShares).where(inArray(expenseShares.expenseId, expIds)) : [];
+
+    const userIds = [...new Set(allMembers.map((m) => m.userId).filter((u): u is string => Boolean(u)))];
+    if (userIds.length > 0) {
+      const userRows = await db.select().from(users).where(inArray(users.id, userIds));
+      for (const u of userRows) {
+        userById.set(u.id, u);
+        emailSet.add(u.email.toLowerCase());
+      }
+    }
+    for (const m of allMembers) {
+      if (m.email) emailSet.add(m.email.toLowerCase());
+      const arr = memberRowsByTrip.get(m.tripId) ?? [];
+      arr.push(m);
+      memberRowsByTrip.set(m.tripId, arr);
+    }
+
+    const sharesByExp = new Map<string, Array<{ memberId: string; paid: number; owed: number }>>();
+    for (const sh of shareRows) {
+      const arr = sharesByExp.get(sh.expenseId) ?? [];
+      arr.push({ memberId: sh.memberId, paid: sh.paid, owed: sh.owed });
+      sharesByExp.set(sh.expenseId, arr);
+    }
+
+    groups = tripRows.map((t) => ({
+      id: t.id,
+      name: t.name,
+      simplify: t.simplify,
+      members: (memberRowsByTrip.get(t.id) ?? []).map((m) => {
+        const u = m.userId ? userById.get(m.userId) : undefined;
+        return {
+          id: m.id,
+          userId: m.userId,
+          email: u?.email ?? m.email,
+          name: u?.name ?? m.name,
+          avatar: u?.avatar ?? null,
+          upiId: u?.upiId ?? null,
+        };
+      }),
+      expenses: expRows
+        .filter((e) => e.tripId === t.id)
+        .map((e) => ({ currency: e.currency, shares: sharesByExp.get(e.id) ?? [] })),
+      settlements: setRows
+        .filter((s) => s.tripId === t.id)
+        .map((s) => ({ currency: s.currency, from: s.fromMember, to: s.toMember, amount: s.amount })),
+    }));
+  }
+
+  const { loanRows, repaymentsByLoan, eventsByLoan } = await loadLoansForUser(viewerUserId, viewer.email);
+  for (const l of loanRows) {
+    if (l.lenderEmail) emailSet.add(l.lenderEmail.toLowerCase());
+    if (l.borrowerEmail) emailSet.add(l.borrowerEmail.toLowerCase());
+  }
+
+  const emailToUserId = new Map<string, string>();
+  if (emailSet.size > 0) {
+    const matchedUsers = await db
+      .select({ id: users.id, email: users.email, name: users.name, avatar: users.avatar, upiId: users.upiId })
+      .from(users)
+      .where(inArray(users.email, [...emailSet]));
+    for (const u of matchedUsers) {
+      emailToUserId.set(u.email.toLowerCase(), u.id);
+      userById.set(u.id, { ...viewer, ...u } as typeof users.$inferSelect);
+    }
+  }
+
+  const loanInputs: LoanLedgerInput[] = loanRows.map((l) => {
+    const reps = repaymentsByLoan.get(l.id) ?? [];
+    const confirmedRepaid = reps.filter((r) => r.status === "confirmed").reduce((s, r) => s + r.amount, 0);
+    return {
+      id: l.id,
+      lenderUserId: l.lenderUserId,
+      borrowerUserId: l.borrowerUserId,
+      lenderName: l.lenderName,
+      borrowerName: l.borrowerName,
+      lenderEmail: l.lenderEmail,
+      borrowerEmail: l.borrowerEmail,
+      currency: l.currency,
+      principal: l.principal,
+      repaidMinor: confirmedRepaid,
+      forgivenMinor: l.forgivenMinor,
+      note: l.note,
+      dueDate: l.dueDate,
+      confirmedByCounterparty: l.confirmedByCounterparty,
+      status: l.status,
+    };
+  });
+
+  const aggregated = aggregateFriendLedgers({
+    viewerUserId,
+    viewerEmail: viewer.email,
+    groups,
+    loans: loanInputs,
+    emailToUserId,
+  });
+
+  // Enrich user profile metadata (avatar, upiId, name) if user registered
+  for (const f of aggregated) {
+    if (f.userId && userById.has(f.userId)) {
+      const u = userById.get(f.userId)!;
+      f.name = u.name;
+      f.email = u.email;
+      f.avatar = u.avatar ?? f.avatar;
+      f.upiId = u.upiId ?? f.upiId;
+    }
+  }
+
+  const [nudges, claims] = await Promise.all([
+    db.select().from(nudgeLogs).where(eq(nudgeLogs.fromUserId, viewerUserId)).orderBy(desc(nudgeLogs.createdAt)),
+    db.select().from(payClaims).where(eq(payClaims.toUserId, viewerUserId)).orderBy(desc(payClaims.createdAt)),
+  ]);
+
+  const lastNudgeByKey = new Map<string, number>();
+  for (const n of nudges) {
+    if (n.channel !== "remind_later" && !lastNudgeByKey.has(n.friendKey)) {
+      lastNudgeByKey.set(n.friendKey, n.createdAt);
+    }
+  }
+
+  const pendingClaimsByKey = new Map<string, PayClaim[]>();
+  for (const c of claims) {
+    if (c.status !== "pending") continue;
+    const arr = pendingClaimsByKey.get(c.friendKey) ?? [];
+    arr.push({
+      id: c.id,
+      fromUserId: c.fromUserId,
+      fromName: c.fromName,
+      toUserId: c.toUserId,
+      friendKey: c.friendKey,
+      currency: c.currency,
+      amount: c.amount,
+      method: c.method,
+      reference: c.reference,
+      note: c.note,
+      status: c.status as "pending",
+      createdAt: c.createdAt,
+      resolvedAt: c.resolvedAt,
+    });
+    pendingClaimsByKey.set(c.friendKey, arr);
+  }
+
+  return {
+    viewer,
+    aggregated,
+    groups,
+    loanRows,
+    repaymentsByLoan,
+    eventsByLoan,
+    lastNudgeByKey,
+    pendingClaimsByKey,
+    nudges,
+    claims,
+  };
+}
+
+export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
+  // -------------------------------------------------------------------------
+  // F1: Friend Ledger + Pay Links + Nudges
+  // -------------------------------------------------------------------------
+  app.get("/ledger/friends", async (c) => {
+    const userId = requireUserId(c);
+    const ctx = await loadViewerFriendContext(userId);
+    const items: FriendLedgerItem[] = ctx.aggregated.map((f) => ({
+      friendKey: f.friendKey,
+      name: f.name,
+      email: f.email,
+      userId: f.userId,
+      avatar: f.avatar,
+      upiId: f.upiId,
+      nets: f.nets,
+      groupCount: f.groupIds.length,
+      confirmedLoanCount: f.confirmedLoanCount,
+      unconfirmedLoanCount: f.unconfirmedLoanCount,
+      lastNudgeAt: ctx.lastNudgeByKey.get(f.friendKey) ?? null,
+      pendingClaimsCount: ctx.pendingClaimsByKey.get(f.friendKey)?.length ?? 0,
+    }));
+
+    items.sort((a, b) => {
+      const aTotal = Object.values(a.nets).reduce((s, v) => s + Math.abs(v), 0);
+      const bTotal = Object.values(b.nets).reduce((s, v) => s + Math.abs(v), 0);
+      if (bTotal !== aTotal) return bTotal - aTotal;
+      return a.name.localeCompare(b.name);
+    });
+    return c.json<FriendLedgerItem[]>(items);
+  });
+
+  app.get("/ledger/friends/:key", async (c) => {
+    const userId = requireUserId(c);
+    const key = decodeURIComponent(c.req.param("key"));
+    const ctx = await loadViewerFriendContext(userId);
+    const f = ctx.aggregated.find((item) => item.friendKey === key);
+    if (!f) throw new ApiError(404, "not_found");
+
+    const pendingClaims = ctx.pendingClaimsByKey.get(f.friendKey) ?? [];
+    const detail: FriendDetail = {
+      friendKey: f.friendKey,
+      name: f.name,
+      email: f.email,
+      userId: f.userId,
+      avatar: f.avatar,
+      upiId: f.upiId,
+      nets: f.nets,
+      groupCount: f.groupIds.length,
+      confirmedLoanCount: f.confirmedLoanCount,
+      unconfirmedLoanCount: f.unconfirmedLoanCount,
+      lastNudgeAt: ctx.lastNudgeByKey.get(f.friendKey) ?? null,
+      pendingClaimsCount: pendingClaims.length,
+      groups: f.groups,
+      loans: f.loans.map((l) => ({
+        ...l,
+        status: l.status as LoanStatus,
+      })),
+      pendingClaims,
+    };
+    return c.json<FriendDetail>(detail);
+  });
+
+  app.post("/ledger/pay-links", async (c) => {
+    const userId = requireUserId(c);
+    const body = await readBody(c, { parse: (v: unknown) => v } as never).catch(() => null);
+    void body;
+    const raw = (await c.req.json().catch(() => null)) as CreatePayLinkInput | null;
+    if (!raw || typeof raw.friendKey !== "string" || typeof raw.currency !== "string") {
+      throw new ApiError(400, "invalid_input");
+    }
+
+    const ctx = await loadViewerFriendContext(userId);
+    const friend = ctx.aggregated.find((f) => f.friendKey === raw.friendKey);
+    if (!friend) throw new ApiError(404, "not_found");
+
+    const rawToken = newId();
+    const tokenHash = await sha256(rawToken);
+    const now = Date.now();
+    const days = typeof raw.expiresInDays === "number" && raw.expiresInDays >= 1 && raw.expiresInDays <= 90 ? raw.expiresInDays : 14;
+    const expiresAt = now + days * DAY_MS;
+
+    const db = await getDb();
+    await db.insert(publicLinks).values({
+      tokenHash,
+      kind: "pay",
+      ownerId: userId,
+      targetType: "friend",
+      targetId: friend.friendKey,
+      meta: {
+        currency: raw.currency,
+        friendName: friend.name,
+        friendKey: friend.friendKey,
+        overrideAmountMinor: typeof raw.amount === "number" && raw.amount > 0 ? raw.amount : null,
+      },
+      expiresAt,
+      revokedAt: null,
+      createdAt: now,
+      lastAccessedAt: null,
+    });
+
+    return c.json({ token: rawToken, url: `/pay/${rawToken}`, expiresAt }, 201);
+  });
+
+  app.get("/ledger/public-links", async (c) => {
+    const userId = requireUserId(c);
+    const db = await getDb();
+    const rows = await db
+      .select()
+      .from(publicLinks)
+      .where(eq(publicLinks.ownerId, userId))
+      .orderBy(desc(publicLinks.createdAt))
+      .limit(50);
+
+    return c.json<PublicLinkSummary[]>(
+      rows.map((r) => ({
+        tokenId: r.tokenHash,
+        kind: r.kind as "pay" | "loan",
+        targetType: r.targetType,
+        targetId: r.targetId,
+        label:
+          typeof r.meta?.friendName === "string"
+            ? r.meta.friendName
+            : typeof r.meta?.counterpartyName === "string"
+              ? r.meta.counterpartyName
+              : r.targetId,
+        expiresAt: r.expiresAt,
+        revokedAt: r.revokedAt,
+        createdAt: r.createdAt,
+        lastAccessedAt: r.lastAccessedAt,
+      })),
+    );
+  });
+
+  app.post("/ledger/public-links/:tokenId/revoke", async (c) => {
+    const userId = requireUserId(c);
+    const tokenId = c.req.param("tokenId");
+    const db = await getDb();
+    const row = (await db.select().from(publicLinks).where(and(eq(publicLinks.tokenHash, tokenId), eq(publicLinks.ownerId, userId))))[0];
+    if (!row) throw new ApiError(404, "not_found");
+    await db.update(publicLinks).set({ revokedAt: Date.now() }).where(eq(publicLinks.tokenHash, tokenId));
+    return c.json({ ok: true });
+  });
+
+  app.post("/ledger/pay-claims/:id/confirm", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const claim = (await db.select().from(payClaims).where(eq(payClaims.id, id)))[0];
+    if (!claim || claim.toUserId !== userId) throw new ApiError(404, "not_found");
+    if (claim.status === "confirmed") {
+      return c.json({ ok: true, id, status: "confirmed", settlementIds: claim.settlementIds ?? [] });
+    }
+    if (claim.status !== "pending") throw new ApiError(409, "claim_already_resolved");
+
+    const ctx = await loadViewerFriendContext(userId);
+    const friend = ctx.aggregated.find((f) => f.friendKey === claim.friendKey);
+    let remainingToApply = claim.amount;
+    const now = Date.now();
+    const today = new Date().toISOString().slice(0, 10);
+    const createdSettlementIds: string[] = [];
+
+    await db.transaction(async (tx) => {
+      // 1. Apply against matching group balances where friend owes payee in this currency
+      if (friend) {
+        for (const g of friend.groups) {
+          if (remainingToApply <= 0) break;
+          if (g.currency !== claim.currency || g.netMinor <= 0) continue;
+          const apply = Math.min(remainingToApply, g.netMinor);
+          const sid = newId();
+          const actId = newId();
+          await tx.insert(settlements).values({
+            id: sid,
+            tripId: g.tripId,
+            currency: claim.currency,
+            fromMember: g.friendMemberId,
+            toMember: g.myMemberId,
+            amount: apply,
+            date: today,
+            method: claim.method,
+            note: claim.note ? `Pay link (${claim.note})` : "Confirmed via Pay Link",
+            createdBy: userId,
+            createdAt: now,
+          });
+          await tx.insert(activity).values({
+            id: actId,
+            tripId: g.tripId,
+            actorId: userId,
+            type: "payment_added",
+            data: {
+              paymentId: sid,
+              amount: apply,
+              currency: claim.currency,
+              fromName: friend.name,
+              fromUserId: friend.userId,
+              toName: ctx.viewer.name,
+              toUserId: userId,
+            },
+            createdAt: now,
+          });
+          createdSettlementIds.push(sid);
+          remainingToApply -= apply;
+        }
+
+        // 2. Apply any remainder against confirmed Udhaar loans where payee is lender
+        for (const l of friend.loans) {
+          if (remainingToApply <= 0) break;
+          if (!l.confirmed || l.currency !== claim.currency || l.netMinor <= 0) continue;
+          const apply = Math.min(remainingToApply, l.netMinor);
+          const repId = newId();
+          await tx.insert(loanRepayments).values({
+            id: repId,
+            loanId: l.loanId,
+            amount: apply,
+            date: today,
+            method: claim.method,
+            note: claim.note ? `Pay link (${claim.note})` : "Confirmed via Pay Link",
+            enteredBy: userId,
+            status: "confirmed",
+            createdAt: now,
+            resolvedAt: now,
+          });
+          await tx.insert(loanEvents).values({
+            id: newId(),
+            loanId: l.loanId,
+            actorId: userId,
+            type: "repayment_confirmed",
+            data: { repaymentId: repId, amount: apply, via: "pay_link" },
+            createdAt: now,
+          });
+          if (apply >= l.netMinor) {
+            await tx.update(loans).set({ status: "settled", updatedAt: now }).where(eq(loans.id, l.loanId));
+          }
+          createdSettlementIds.push(repId);
+          remainingToApply -= apply;
+        }
+      }
+
+      await tx
+        .update(payClaims)
+        .set({
+          status: "confirmed",
+          settlementIds: createdSettlementIds,
+          resolvedAt: now,
+          resolvedBy: userId,
+        })
+        .where(eq(payClaims.id, claim.id));
+    });
+
+    return c.json({ ok: true, id: claim.id, status: "confirmed", settlementIds: createdSettlementIds });
+  });
+
+  app.post("/ledger/pay-claims/:id/reject", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const claim = (await db.select().from(payClaims).where(eq(payClaims.id, id)))[0];
+    if (!claim || claim.toUserId !== userId) throw new ApiError(404, "not_found");
+    if (claim.status !== "pending") throw new ApiError(409, "claim_already_resolved");
+    await db
+      .update(payClaims)
+      .set({ status: "rejected", resolvedAt: Date.now(), resolvedBy: userId })
+      .where(eq(payClaims.id, id));
+    return c.json({ ok: true, id, status: "rejected" });
+  });
+
+  app.post("/ledger/nudges", async (c) => {
+    const userId = requireUserId(c);
+    const raw = (await c.req.json().catch(() => null)) as NudgeLogInput | null;
+    if (!raw || !raw.friendKey || !raw.scenario || !raw.tone || !raw.lang || !raw.channel) {
+      throw new ApiError(400, "invalid_input");
+    }
+    const db = await getDb();
+    const now = Date.now();
+    const id = newId();
+    const remindAfter =
+      raw.channel === "remind_later"
+        ? now + (raw.remindLaterHours ?? 24) * 60 * 60 * 1000
+        : null;
+
+    await db.insert(nudgeLogs).values({
+      id,
+      fromUserId: userId,
+      friendKey: raw.friendKey,
+      scenario: raw.scenario,
+      tone: raw.tone,
+      lang: raw.lang,
+      channel: raw.channel,
+      currency: raw.currency ?? null,
+      amount: raw.amount ?? null,
+      remindAfter,
+      createdAt: now,
+    });
+
+    return c.json({ ok: true, id, createdAt: now, remindAfter }, 201);
+  });
+
+  // -------------------------------------------------------------------------
+  // F2: Udhaar Book (1-to-1 Loans)
+  // -------------------------------------------------------------------------
+  app.get("/ledger/loans", async (c) => {
+    const userId = requireUserId(c);
+    const db = await getDb();
+    const viewer = (await db.select().from(users).where(eq(users.id, userId)))[0];
+    if (!viewer) throw new ApiError(401, "not_signed_in");
+    const { loanRows, repaymentsByLoan, eventsByLoan } = await loadLoansForUser(userId, viewer.email);
+    return c.json<Loan[]>(
+      loanRows.map((r) => formatLoanRow(r, userId, repaymentsByLoan.get(r.id) ?? [], eventsByLoan.get(r.id) ?? [])),
+    );
+  });
+
+  app.get("/ledger/loans/:id", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const viewer = (await db.select().from(users).where(eq(users.id, userId)))[0];
+    if (!viewer) throw new ApiError(401, "not_signed_in");
+    const { loanRows, repaymentsByLoan, eventsByLoan } = await loadLoansForUser(userId, viewer.email);
+    const row = loanRows.find((r) => r.id === id);
+    if (!row) throw new ApiError(404, "not_found");
+    return c.json<Loan>(formatLoanRow(row, userId, repaymentsByLoan.get(row.id) ?? [], eventsByLoan.get(row.id) ?? []));
+  });
+
+  app.post("/ledger/loans", async (c) => {
+    const userId = requireUserId(c);
+    const raw = (await c.req.json().catch(() => null)) as LoanInput | null;
+    if (!raw || !raw.direction || !raw.counterpartyName || !raw.currency || !raw.principal || !raw.date) {
+      throw new ApiError(400, "invalid_input");
+    }
+
+    const result = await runWithIdempotency(raw.idempotencyKey, userId, "loan_create", async () => {
+      const db = await getDb();
+      const actor = (await db.select().from(users).where(eq(users.id, userId)))[0];
+      if (!actor) throw new ApiError(401, "not_signed_in");
+
+      const cpEmail = raw.counterpartyEmail?.trim().toLowerCase() ?? null;
+      let cpUserId = raw.counterpartyUserId ?? null;
+      let cpName = raw.counterpartyName.trim();
+      if (!cpUserId && cpEmail) {
+        const matched = (await db.select().from(users).where(eq(users.email, cpEmail)))[0];
+        if (matched) {
+          cpUserId = matched.id;
+          cpName = matched.name;
+        }
+      } else if (cpUserId) {
+        const matched = (await db.select().from(users).where(eq(users.id, cpUserId)))[0];
+        if (matched) {
+          cpName = matched.name;
+        }
+      }
+
+      if (cpUserId === userId) throw new ApiError(400, "cannot_loan_to_self");
+
+      const now = Date.now();
+      const id = newId();
+      const confirmToken = newId();
+      const confirmTokenHash = await sha256(confirmToken);
+
+      const isLent = raw.direction === "lent";
+      const lenderUserId = isLent ? userId : cpUserId;
+      const borrowerUserId = isLent ? cpUserId : userId;
+      const lenderName = isLent ? actor.name : cpName;
+      const borrowerName = isLent ? cpName : actor.name;
+      const lenderEmail = isLent ? actor.email : cpEmail;
+      const borrowerEmail = isLent ? cpEmail : actor.email;
+
+      await db.transaction(async (tx) => {
+        await tx.insert(loans).values({
+          id,
+          lenderUserId,
+          borrowerUserId,
+          lenderName,
+          borrowerName,
+          lenderEmail,
+          borrowerEmail,
+          createdBy: userId,
+          currency: raw.currency,
+          principal: raw.principal,
+          forgivenMinor: 0,
+          note: raw.note ?? null,
+          date: raw.date,
+          dueDate: raw.dueDate ?? null,
+          confirmedByCounterparty: false,
+          status: "pending_confirm",
+          confirmTokenHash,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+        });
+        await tx.insert(loanEvents).values({
+          id: newId(),
+          loanId: id,
+          actorId: userId,
+          type: "loan_created",
+          data: {
+            direction: raw.direction,
+            principal: raw.principal,
+            currency: raw.currency,
+            counterpartyName: cpName,
+          },
+          createdAt: now,
+        });
+        await tx.insert(publicLinks).values({
+          tokenHash: confirmTokenHash,
+          kind: "loan",
+          ownerId: userId,
+          targetType: "loan",
+          targetId: id,
+          meta: { counterpartyName: cpName, currency: raw.currency },
+          expiresAt: now + 30 * DAY_MS,
+          revokedAt: null,
+          createdAt: now,
+          lastAccessedAt: null,
+        });
+      });
+
+      return { status: 201, body: { id, confirmToken, confirmUrl: `/loan/${confirmToken}` } };
+    });
+
+    return c.json(result.body, result.status as 201);
+  });
+
+  app.post("/ledger/loans/:id/confirm", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const viewer = (await db.select().from(users).where(eq(users.id, userId)))[0];
+    if (!viewer) throw new ApiError(401, "not_signed_in");
+    const { loanRows } = await loadLoansForUser(userId, viewer.email);
+    const row = loanRows.find((r) => r.id === id);
+    if (!row) throw new ApiError(404, "not_found");
+    if (row.createdBy === userId) throw new ApiError(403, "creator_cannot_self_confirm");
+
+    const now = Date.now();
+    await db.transaction(async (tx) => {
+      await tx
+        .update(loans)
+        .set({ confirmedByCounterparty: true, status: "active", updatedAt: now })
+        .where(eq(loans.id, id));
+      await tx.insert(loanEvents).values({
+        id: newId(),
+        loanId: id,
+        actorId: userId,
+        type: "loan_confirmed",
+        data: {},
+        createdAt: now,
+      });
+    });
+    return c.json({ ok: true, status: "active" });
+  });
+
+  app.post("/ledger/loans/:id/reject", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const viewer = (await db.select().from(users).where(eq(users.id, userId)))[0];
+    if (!viewer) throw new ApiError(401, "not_signed_in");
+    const { loanRows } = await loadLoansForUser(userId, viewer.email);
+    const row = loanRows.find((r) => r.id === id);
+    if (!row) throw new ApiError(404, "not_found");
+    if (row.createdBy === userId) throw new ApiError(403, "creator_cannot_self_confirm");
+
+    const now = Date.now();
+    await db.transaction(async (tx) => {
+      await tx
+        .update(loans)
+        .set({ confirmedByCounterparty: false, status: "rejected", updatedAt: now })
+        .where(eq(loans.id, id));
+      await tx.insert(loanEvents).values({
+        id: newId(),
+        loanId: id,
+        actorId: userId,
+        type: "loan_rejected",
+        data: {},
+        createdAt: now,
+      });
+    });
+    return c.json({ ok: true, status: "rejected" });
+  });
+
+  app.put("/ledger/loans/:id", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => null)) as LoanUpdateInput | null;
+    if (!body) throw new ApiError(400, "invalid_input");
+
+    const db = await getDb();
+    const viewer = (await db.select().from(users).where(eq(users.id, userId)))[0];
+    if (!viewer) throw new ApiError(401, "not_signed_in");
+    const { loanRows } = await loadLoansForUser(userId, viewer.email);
+    const row = loanRows.find((r) => r.id === id);
+    if (!row) throw new ApiError(404, "not_found");
+    if (body.principal !== undefined && row.confirmedByCounterparty) {
+      throw new ApiError(400, "cannot_edit_principal_after_confirm");
+    }
+
+    const now = Date.now();
+    await db.transaction(async (tx) => {
+      await tx
+        .update(loans)
+        .set({
+          note: body.note !== undefined ? body.note : row.note,
+          dueDate: body.dueDate !== undefined ? body.dueDate : row.dueDate,
+          principal: body.principal !== undefined ? body.principal : row.principal,
+          updatedAt: now,
+        })
+        .where(eq(loans.id, id));
+      await tx.insert(loanEvents).values({
+        id: newId(),
+        loanId: id,
+        actorId: userId,
+        type: "loan_updated",
+        data: { ...body },
+        createdAt: now,
+      });
+    });
+    return c.json({ ok: true });
+  });
+
+  app.post("/ledger/loans/:id/repayments", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const raw = (await c.req.json().catch(() => null)) as RepaymentInput | null;
+    if (!raw || !raw.amount || raw.amount <= 0 || !raw.date) {
+      throw new ApiError(400, "invalid_input");
+    }
+
+    const result = await runWithIdempotency(raw.idempotencyKey, userId, `loan_repay_${id}`, async () => {
+      const db = await getDb();
+      const viewer = (await db.select().from(users).where(eq(users.id, userId)))[0];
+      if (!viewer) throw new ApiError(401, "not_signed_in");
+      const { loanRows, repaymentsByLoan } = await loadLoansForUser(userId, viewer.email);
+      const row = loanRows.find((r) => r.id === id);
+      if (!row) throw new ApiError(404, "not_found");
+      if (!row.confirmedByCounterparty || row.status === "pending_confirm" || row.status === "rejected") {
+        throw new ApiError(400, "loan_not_confirmed");
+      }
+
+      const reps = repaymentsByLoan.get(id) ?? [];
+      const confirmedRepaid = reps.filter((r) => r.status === "confirmed").reduce((s, r) => s + r.amount, 0);
+      const { remainingMinor } = computeLoanMetrics({
+        principal: row.principal,
+        repaidMinor: confirmedRepaid,
+        forgivenMinor: row.forgivenMinor,
+      });
+      if (raw.amount > remainingMinor) throw new ApiError(400, "overpayment_not_allowed");
+
+      const viewerIsLender = row.lenderUserId === userId;
+      const repStatus = viewerIsLender ? "confirmed" : "pending";
+      const repId = newId();
+      const now = Date.now();
+      const newRemaining = viewerIsLender ? remainingMinor - raw.amount : remainingMinor;
+      const nextLoanStatus: LoanStatus = newRemaining === 0 ? "settled" : (row.status as LoanStatus);
+
+      await db.transaction(async (tx) => {
+        await tx.insert(loanRepayments).values({
+          id: repId,
+          loanId: id,
+          amount: raw.amount,
+          date: raw.date,
+          method: raw.method ?? "upi",
+          note: raw.note ?? null,
+          enteredBy: userId,
+          status: repStatus,
+          createdAt: now,
+          resolvedAt: viewerIsLender ? now : null,
+        });
+        if (viewerIsLender) {
+          await tx.update(loans).set({ status: nextLoanStatus, updatedAt: now }).where(eq(loans.id, id));
+        }
+        await tx.insert(loanEvents).values({
+          id: newId(),
+          loanId: id,
+          actorId: userId,
+          type: viewerIsLender ? "repayment_confirmed" : "repayment_submitted",
+          data: { repaymentId: repId, amount: raw.amount, method: raw.method ?? "upi" },
+          createdAt: now,
+        });
+      });
+
+      return { status: 201, body: { id: repId, status: repStatus, loanStatus: nextLoanStatus } };
+    });
+
+    return c.json(result.body, result.status as 201);
+  });
+
+  app.post("/ledger/repayments/:id/confirm", async (c) => {
+    const userId = requireUserId(c);
+    const repId = c.req.param("id");
+    const db = await getDb();
+    const rep = (await db.select().from(loanRepayments).where(eq(loanRepayments.id, repId)))[0];
+    if (!rep) throw new ApiError(404, "not_found");
+    const row = (await db.select().from(loans).where(and(eq(loans.id, rep.loanId), isNull(loans.deletedAt))))[0];
+    if (!row || row.lenderUserId !== userId) throw new ApiError(404, "not_found");
+    if (rep.status === "confirmed") return c.json({ ok: true, status: "confirmed" });
+    if (rep.status !== "pending") throw new ApiError(409, "already_resolved");
+
+    const allReps = await db.select().from(loanRepayments).where(eq(loanRepayments.loanId, row.id));
+    const confirmedRepaid = allReps.filter((r) => r.status === "confirmed").reduce((s, r) => s + r.amount, 0);
+    const { remainingMinor } = computeLoanMetrics({
+      principal: row.principal,
+      repaidMinor: confirmedRepaid,
+      forgivenMinor: row.forgivenMinor,
+    });
+    if (rep.amount > remainingMinor) throw new ApiError(400, "overpayment_not_allowed");
+
+    const now = Date.now();
+    const nextStatus: LoanStatus = remainingMinor - rep.amount === 0 ? "settled" : "active";
+    await db.transaction(async (tx) => {
+      await tx.update(loanRepayments).set({ status: "confirmed", resolvedAt: now }).where(eq(loanRepayments.id, repId));
+      await tx.update(loans).set({ status: nextStatus, updatedAt: now }).where(eq(loans.id, row.id));
+      await tx.insert(loanEvents).values({
+        id: newId(),
+        loanId: row.id,
+        actorId: userId,
+        type: "repayment_confirmed",
+        data: { repaymentId: repId, amount: rep.amount },
+        createdAt: now,
+      });
+    });
+
+    return c.json({ ok: true, status: "confirmed", loanStatus: nextStatus });
+  });
+
+  app.post("/ledger/repayments/:id/reject", async (c) => {
+    const userId = requireUserId(c);
+    const repId = c.req.param("id");
+    const db = await getDb();
+    const rep = (await db.select().from(loanRepayments).where(eq(loanRepayments.id, repId)))[0];
+    if (!rep) throw new ApiError(404, "not_found");
+    const row = (await db.select().from(loans).where(and(eq(loans.id, rep.loanId), isNull(loans.deletedAt))))[0];
+    if (!row || row.lenderUserId !== userId) throw new ApiError(404, "not_found");
+    if (rep.status !== "pending") throw new ApiError(409, "already_resolved");
+
+    const now = Date.now();
+    await db.transaction(async (tx) => {
+      await tx.update(loanRepayments).set({ status: "rejected", resolvedAt: now }).where(eq(loanRepayments.id, repId));
+      await tx.insert(loanEvents).values({
+        id: newId(),
+        loanId: row.id,
+        actorId: userId,
+        type: "repayment_rejected",
+        data: { repaymentId: repId, amount: rep.amount },
+        createdAt: now,
+      });
+    });
+
+    return c.json({ ok: true, status: "rejected" });
+  });
+
+  app.post("/ledger/loans/:id/forgive", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const row = (await db.select().from(loans).where(and(eq(loans.id, id), isNull(loans.deletedAt))))[0];
+    if (!row || row.lenderUserId !== userId) throw new ApiError(404, "not_found");
+    if (!row.confirmedByCounterparty) throw new ApiError(400, "loan_not_confirmed");
+
+    const allReps = await db.select().from(loanRepayments).where(eq(loanRepayments.loanId, id));
+    const confirmedRepaid = allReps.filter((r) => r.status === "confirmed").reduce((s, r) => s + r.amount, 0);
+    const { remainingMinor } = computeLoanMetrics({
+      principal: row.principal,
+      repaidMinor: confirmedRepaid,
+      forgivenMinor: row.forgivenMinor,
+    });
+    if (remainingMinor === 0) return c.json({ ok: true, status: row.status });
+
+    const now = Date.now();
+    await db.transaction(async (tx) => {
+      await tx
+        .update(loans)
+        .set({ forgivenMinor: row.forgivenMinor + remainingMinor, status: "forgiven", updatedAt: now })
+        .where(eq(loans.id, id));
+      await tx.insert(loanEvents).values({
+        id: newId(),
+        loanId: id,
+        actorId: userId,
+        type: "loan_forgiven",
+        data: { forgivenMinor: remainingMinor, currency: row.currency },
+        createdAt: now,
+      });
+    });
+
+    return c.json({ ok: true, forgivenMinor: remainingMinor, status: "forgiven" });
+  });
+
+  app.delete("/ledger/loans/:id", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const row = (await db.select().from(loans).where(and(eq(loans.id, id), isNull(loans.deletedAt))))[0];
+    if (!row || (row.lenderUserId !== userId && row.borrowerUserId !== userId)) {
+      throw new ApiError(404, "not_found");
+    }
+
+    const now = Date.now();
+    await db.transaction(async (tx) => {
+      await tx.update(loans).set({ deletedAt: now, updatedAt: now }).where(eq(loans.id, id));
+      await tx.insert(loanEvents).values({
+        id: newId(),
+        loanId: id,
+        actorId: userId,
+        type: "loan_deleted",
+        data: {},
+        createdAt: now,
+      });
+    });
+    return c.json({ ok: true, canUndoUntil: now + UNDO_WINDOW_MS });
+  });
+
+  app.post("/ledger/loans/:id/revert", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const row = (await db.select().from(loans).where(eq(loans.id, id)))[0];
+    if (!row || (row.lenderUserId !== userId && row.borrowerUserId !== userId)) {
+      throw new ApiError(404, "not_found");
+    }
+    if (!row.deletedAt) throw new ApiError(400, "not_deleted");
+    if (Date.now() - row.deletedAt > UNDO_WINDOW_MS) throw new ApiError(400, "undo_window_expired");
+
+    const now = Date.now();
+    await db.transaction(async (tx) => {
+      await tx.update(loans).set({ deletedAt: null, updatedAt: now }).where(eq(loans.id, id));
+      await tx.insert(loanEvents).values({
+        id: newId(),
+        loanId: id,
+        actorId: userId,
+        type: "loan_reverted",
+        data: {},
+        createdAt: now,
+      });
+    });
+    return c.json({ ok: true });
+  });
+
+  // -------------------------------------------------------------------------
+  // 4.4 Today Actionable Feed
+  // -------------------------------------------------------------------------
+  app.get("/ledger/today", async (c) => {
+    const userId = requireUserId(c);
+    const ctx = await loadViewerFriendContext(userId);
+    const items: TodayItem[] = [];
+    const now = Date.now();
+    const soonIso = new Date(now + 3 * DAY_MS).toISOString().slice(0, 10);
+
+    // 1. Incoming Pay Claims needing confirmation
+    for (const claim of ctx.claims) {
+      if (claim.status !== "pending") continue;
+      items.push({
+        id: `claim:${claim.id}`,
+        kind: "pay_claim_confirm",
+        priority: 1,
+        title: `${claim.fromName} marked ${formatMoney(claim.amount, claim.currency, ctx.viewer.lang)} paid`,
+        subtitle: claim.reference ? `Ref: ${claim.reference}` : "Confirm if received",
+        currency: claim.currency,
+        amountMinor: claim.amount,
+        friendKey: claim.friendKey,
+        claimId: claim.id,
+      });
+    }
+
+    // 2. Incoming Udhaar loans needing mutual confirmation
+    for (const row of ctx.loanRows) {
+      if (!row.confirmedByCounterparty && row.createdBy !== userId && row.status === "pending_confirm") {
+        const otherName = row.lenderUserId === userId ? row.borrowerName : row.lenderName;
+        items.push({
+          id: `loan_confirm:${row.id}`,
+          kind: "loan_confirm_needed",
+          priority: 2,
+          title: `Confirm Udhaar with ${otherName}`,
+          subtitle: `${formatMoney(row.principal, row.currency, ctx.viewer.lang)}${row.note ? ` · ${row.note}` : ""}`,
+          currency: row.currency,
+          amountMinor: row.principal,
+          loanId: row.id,
+        });
+      }
+
+      // 3. Pending borrower repayments needing lender confirmation
+      if (row.lenderUserId === userId) {
+        const reps = ctx.repaymentsByLoan.get(row.id) ?? [];
+        for (const rep of reps) {
+          if (rep.status !== "pending") continue;
+          items.push({
+            id: `repay_confirm:${rep.id}`,
+            kind: "repayment_confirm_needed",
+            priority: 3,
+            title: `${row.borrowerName} logged ${formatMoney(rep.amount, row.currency, ctx.viewer.lang)} repayment`,
+            subtitle: rep.note || "Tap to confirm received",
+            currency: row.currency,
+            amountMinor: rep.amount,
+            loanId: row.id,
+            repaymentId: rep.id,
+          });
+        }
+      }
+
+      // 4. Loans due within 3 days or overdue
+      if (row.confirmedByCounterparty && row.status === "active" && row.dueDate && row.dueDate <= soonIso) {
+        const reps = ctx.repaymentsByLoan.get(row.id) ?? [];
+        const repaid = reps.filter((r) => r.status === "confirmed").reduce((s, r) => s + r.amount, 0);
+        const { remainingMinor } = computeLoanMetrics({
+          principal: row.principal,
+          repaidMinor: repaid,
+          forgivenMinor: row.forgivenMinor,
+        });
+        if (remainingMinor > 0) {
+          const isLender = row.lenderUserId === userId;
+          const other = isLender ? row.borrowerName : row.lenderName;
+          items.push({
+            id: `loan_due:${row.id}`,
+            kind: "loan_due_soon",
+            priority: 4,
+            title: isLender ? `${other} Udhaar due ${row.dueDate}` : `Return Udhaar to ${other} by ${row.dueDate}`,
+            subtitle: `${formatMoney(remainingMinor, row.currency, ctx.viewer.lang)} remaining`,
+            currency: row.currency,
+            amountMinor: remainingMinor,
+            loanId: row.id,
+            dueDate: row.dueDate,
+          });
+        }
+      }
+    }
+
+    // 5. Snoozed nudge reminders due now
+    const friendByKey = new Map(ctx.aggregated.map((f) => [f.friendKey, f]));
+    const latestReminderByFriend = new Map<string, typeof nudgeLogs.$inferSelect>();
+    for (const n of ctx.nudges) {
+      if (n.channel === "remind_later" && !latestReminderByFriend.has(n.friendKey)) {
+        latestReminderByFriend.set(n.friendKey, n);
+      }
+    }
+    for (const [fKey, n] of latestReminderByFriend) {
+      if (!n.remindAfter || n.remindAfter > now) continue;
+      const friend = friendByKey.get(fKey);
+      if (!friend) continue;
+      const positiveCurrency = Object.entries(friend.nets).find(([, v]) => v > 0);
+      if (!positiveCurrency) continue;
+      items.push({
+        id: `remind:${n.id}`,
+        kind: "nudge_reminder",
+        priority: 5,
+        title: `Reminder: ping ${friend.name}`,
+        subtitle: `Owes ${formatMoney(positiveCurrency[1], positiveCurrency[0], ctx.viewer.lang)}`,
+        currency: positiveCurrency[0],
+        amountMinor: positiveCurrency[1],
+        friendKey: fKey,
+      });
+    }
+
+    // 6. Top owed & owing friends (quiet fallback actions)
+    for (const f of ctx.aggregated) {
+      for (const [curr, val] of Object.entries(f.nets)) {
+        if (val < 0) {
+          items.push({
+            id: `owe:${f.friendKey}:${curr}`,
+            kind: "you_owe_friend",
+            priority: 6,
+            title: `You owe ${f.name}`,
+            subtitle: formatMoney(-val, curr, ctx.viewer.lang),
+            currency: curr,
+            amountMinor: -val,
+            friendKey: f.friendKey,
+          });
+        } else if (val > 0) {
+          const lastNudge = ctx.lastNudgeByKey.get(f.friendKey) ?? 0;
+          if (now - lastNudge >= DAY_MS) {
+            items.push({
+              id: `nudge:${f.friendKey}:${curr}`,
+              kind: "nudge_ready",
+              priority: 7,
+              title: `${f.name} owes you ${formatMoney(val, curr, ctx.viewer.lang)}`,
+              subtitle: "Send a friendly Pay Link",
+              currency: curr,
+              amountMinor: val,
+              friendKey: f.friendKey,
+            });
+          }
+        }
+      }
+    }
+
+    items.sort((a, b) => a.priority - b.priority);
+    return c.json<TodayItem[]>(items.slice(0, 12));
+  });
+
+  // -------------------------------------------------------------------------
+  // 4.2 + F1 + F2: Public Token Endpoints (No Login Required)
+  // -------------------------------------------------------------------------
+  app.get("/public/:token", async (c) => {
+    setNoIndexHeaders(c);
+    await checkPublicRateLimit(clientIpFromReq(c), "get", 60);
+
+    const token = c.req.param("token");
+    const tokenHash = await sha256(token);
+    const db = await getDb();
+    const link = (await db.select().from(publicLinks).where(eq(publicLinks.tokenHash, tokenHash)))[0];
+    if (!link) throw new ApiError(404, "not_found");
+
+    const now = Date.now();
+    await db.update(publicLinks).set({ lastAccessedAt: now }).where(eq(publicLinks.tokenHash, tokenHash));
+    const linkStatus = link.revokedAt ? "revoked" : link.expiresAt < now ? "expired" : "active";
+
+    if (link.kind === "pay") {
+      const ctx = await loadViewerFriendContext(link.ownerId);
+      const currency = typeof link.meta?.currency === "string" ? link.meta.currency : ctx.viewer.currency;
+      const friend = ctx.aggregated.find((f) => f.friendKey === link.targetId);
+      const liveAmount = friend?.nets[currency] ?? 0;
+      const override = typeof link.meta?.overrideAmountMinor === "number" ? link.meta.overrideAmountMinor : null;
+      const amountDueMinor = Math.max(0, liveAmount > 0 ? liveAmount : override ?? 0);
+
+      const breakdown: { label: string; amountMinor: number }[] = [];
+      if (friend) {
+        for (const g of friend.groups) {
+          if (g.currency === currency && g.netMinor !== 0) {
+            breakdown.push({ label: g.tripName, amountMinor: g.netMinor });
+          }
+        }
+        for (const l of friend.loans) {
+          if (l.confirmed && l.currency === currency && l.netMinor !== 0) {
+            breakdown.push({ label: l.note || "Udhaar", amountMinor: l.netMinor });
+          }
+        }
+      }
+
+      const existingClaims = (
+        await db.select().from(payClaims).where(and(eq(payClaims.tokenHash, tokenHash), eq(payClaims.status, "pending")))
+      ).map((pc) => ({
+        id: pc.id,
+        amount: pc.amount,
+        method: pc.method,
+        reference: pc.reference,
+        createdAt: pc.createdAt,
+      }));
+
+      return c.json<PublicPayDetail>({
+        kind: "pay",
+        status: linkStatus,
+        payeeName: ctx.viewer.name,
+        payeeUpiId: ctx.viewer.upiId ?? null,
+        payerName: friend?.name ?? (typeof link.meta?.friendName === "string" ? link.meta.friendName : "Friend"),
+        currency,
+        amountDueMinor,
+        breakdown,
+        pendingClaims: existingClaims,
+        expiresAt: link.expiresAt,
+      });
+    }
+
+    if (link.kind === "loan") {
+      const row = (await db.select().from(loans).where(and(eq(loans.id, link.targetId), isNull(loans.deletedAt))))[0];
+      if (!row) throw new ApiError(404, "not_found");
+      const reps = await db.select().from(loanRepayments).where(eq(loanRepayments.loanId, row.id));
+      const confirmedRepaid = reps.filter((r) => r.status === "confirmed").reduce((s, r) => s + r.amount, 0);
+      const { remainingMinor } = computeLoanMetrics({
+        principal: row.principal,
+        repaidMinor: confirmedRepaid,
+        forgivenMinor: row.forgivenMinor,
+      });
+      return c.json<PublicLoanDetail>({
+        kind: "loan",
+        status: linkStatus,
+        loanId: row.id,
+        lenderName: row.lenderName,
+        borrowerName: row.borrowerName,
+        currency: row.currency,
+        principal: row.principal,
+        remainingMinor,
+        note: row.note,
+        date: row.date,
+        dueDate: row.dueDate,
+        confirmedByCounterparty: row.confirmedByCounterparty,
+        loanStatus: row.status as LoanStatus,
+        expiresAt: link.expiresAt,
+      });
+    }
+
+    throw new ApiError(404, "not_found");
+  });
+
+  app.post("/public/:token/pay-claim", async (c) => {
+    setNoIndexHeaders(c);
+    await checkPublicRateLimit(clientIpFromReq(c), "claim", 15);
+
+    const token = c.req.param("token");
+    const tokenHash = await sha256(token);
+    const raw = (await c.req.json().catch(() => null)) as PayClaimInput | null;
+    if (!raw || !raw.amount || raw.amount <= 0) throw new ApiError(400, "invalid_input");
+
+    const db = await getDb();
+    const link = (await db.select().from(publicLinks).where(eq(publicLinks.tokenHash, tokenHash)))[0];
+    if (!link || link.kind !== "pay") throw new ApiError(404, "not_found");
+    if (link.revokedAt || link.expiresAt < Date.now()) throw new ApiError(400, "link_inactive");
+
+    const result = await runWithIdempotency(raw.idempotencyKey, `pub:${tokenHash}`, "public_pay_claim", async () => {
+      const currency = typeof link.meta?.currency === "string" ? link.meta.currency : "INR";
+      const payerName = raw.payerName?.trim() || (typeof link.meta?.friendName === "string" ? link.meta.friendName : "Friend");
+      const id = newId();
+      const now = Date.now();
+
+      await db.insert(payClaims).values({
+        id,
+        tokenHash,
+        fromUserId: null,
+        fromName: payerName,
+        toUserId: link.ownerId,
+        friendKey: link.targetId,
+        currency,
+        amount: raw.amount,
+        method: raw.method ?? "upi",
+        reference: raw.reference ?? null,
+        note: raw.note ?? null,
+        status: "pending",
+        settlementIds: null,
+        createdAt: now,
+        resolvedAt: null,
+        resolvedBy: null,
+      });
+
+      return { status: 201, body: { id, status: "pending", amountText: amountToText(raw.amount, currency) } };
+    });
+
+    return c.json(result.body, result.status as 201);
+  });
+
+  app.post("/public/:token/loan-confirm", async (c) => {
+    setNoIndexHeaders(c);
+    await checkPublicRateLimit(clientIpFromReq(c), "loan_confirm", 15);
+
+    const token = c.req.param("token");
+    const tokenHash = await sha256(token);
+    const body = (await c.req.json().catch(() => null)) as { action?: "confirm" | "reject" } | null;
+    if (!body || (body.action !== "confirm" && body.action !== "reject")) {
+      throw new ApiError(400, "invalid_input");
+    }
+
+    const db = await getDb();
+    const link = (await db.select().from(publicLinks).where(eq(publicLinks.tokenHash, tokenHash)))[0];
+    if (!link || link.kind !== "loan") throw new ApiError(404, "not_found");
+    if (link.revokedAt || link.expiresAt < Date.now()) throw new ApiError(400, "link_inactive");
+
+    const row = (await db.select().from(loans).where(and(eq(loans.id, link.targetId), isNull(loans.deletedAt))))[0];
+    if (!row) throw new ApiError(404, "not_found");
+    if (row.status !== "pending_confirm") {
+      return c.json({ ok: true, status: row.status, confirmedByCounterparty: row.confirmedByCounterparty });
+    }
+
+    const nextConfirmed = body.action === "confirm";
+    const nextStatus = body.action === "confirm" ? "active" : "rejected";
+    const now = Date.now();
+    await db.transaction(async (tx) => {
+      await tx
+        .update(loans)
+        .set({ confirmedByCounterparty: nextConfirmed, status: nextStatus, updatedAt: now })
+        .where(eq(loans.id, row.id));
+      await tx.insert(loanEvents).values({
+        id: newId(),
+        loanId: row.id,
+        actorId: row.createdBy,
+        type: body.action === "confirm" ? "loan_confirmed_public" : "loan_rejected_public",
+        data: { via: "public_link" },
+        createdAt: now,
+      });
+    });
+
+    return c.json({ ok: true, status: nextStatus, confirmedByCounterparty: nextConfirmed });
+  });
+}

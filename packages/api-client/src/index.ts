@@ -2,15 +2,28 @@ import type {
   ActivityItem,
   AiChatResponse,
   AppConfig,
+  CreatePayLinkInput,
   DiscoveryCategory,
   Expense,
   ExpenseInput,
+  FriendDetail,
+  FriendLedgerItem,
   FriendSuggestion,
   GroupType,
   InviteInfo,
+  Loan,
+  LoanInput,
+  LoanUpdateInput,
+  NudgeLogInput,
   OcrReceiptResult,
+  PayClaimInput,
   PlaceSuggestion,
+  PublicLinkSummary,
+  PublicLoanDetail,
+  PublicPayDetail,
+  RepaymentInput,
   SettlementInput,
+  TodayItem,
   TripDetail,
   TripSummary,
   User,
@@ -183,11 +196,24 @@ export function useFriends() {
   return useQuery({ queryKey: ["friends"], queryFn: () => api<FriendSuggestion[]>("GET", "/friends") });
 }
 
+function makeIdemKey(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `k_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
 function refresh(tripId?: string) {
   return Promise.all([
     queryClient.invalidateQueries({ queryKey: ["trips"] }),
     queryClient.invalidateQueries({ queryKey: ["activity"] }),
     queryClient.invalidateQueries({ queryKey: ["friends"] }),
+    queryClient.invalidateQueries({ queryKey: ["friendLedgers"] }),
+    queryClient.invalidateQueries({ queryKey: ["friendDetail"] }),
+    queryClient.invalidateQueries({ queryKey: ["loans"] }),
+    queryClient.invalidateQueries({ queryKey: ["loan"] }),
+    queryClient.invalidateQueries({ queryKey: ["today"] }),
+    queryClient.invalidateQueries({ queryKey: ["publicLinks"] }),
     tripId ? queryClient.invalidateQueries({ queryKey: ["trip", tripId] }) : null,
   ]);
 }
@@ -272,7 +298,9 @@ export function useJoinTrip(token: string) {
 export function useSaveExpense(tripId: string, expenseId?: string) {
   return useMutation({
     mutationFn: (e: ExpenseInput) =>
-      expenseId ? api("PUT", `/expenses/${expenseId}`, e) : api("POST", `/trips/${tripId}/expenses`, e),
+      expenseId
+        ? api("PUT", `/expenses/${expenseId}`, e)
+        : api("POST", `/trips/${tripId}/expenses`, { ...e, idempotencyKey: e.idempotencyKey ?? makeIdemKey() }),
     onSuccess: () => refresh(tripId),
   });
 }
@@ -286,7 +314,8 @@ export function useDeleteExpense(tripId: string) {
 
 export function useAddSettlement(tripId: string) {
   return useMutation({
-    mutationFn: (s: SettlementInput) => api("POST", `/trips/${tripId}/settlements`, s),
+    mutationFn: (s: SettlementInput) =>
+      api("POST", `/trips/${tripId}/settlements`, { ...s, idempotencyKey: s.idempotencyKey ?? makeIdemKey() }),
     onSuccess: () => refresh(tripId),
   });
 }
@@ -368,4 +397,208 @@ export function tripLedger(trip: TripDetail, simplify: boolean): TripLedger {
 export function netShare(expense: Expense, memberId: string): number | null {
   const share = expense.shares.find((s) => s.memberId === memberId);
   return share ? share.paid - share.owed : null;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4 — Sprint 1 Hooks & Public Endpoints
+// ---------------------------------------------------------------------------
+
+export async function fetchSignedReceiptUrl(key: string): Promise<{ url: string; expiresAt: number }> {
+  const res = await api<{ url: string; expiresAt: number }>(
+    "GET",
+    `/ledger/receipts/url?k=${encodeURIComponent(key)}`,
+  );
+  // Prepend configured baseUrl if relative "/api"
+  const fullUrl = res.url.startsWith("/api/") ? `${apiBase}${res.url.slice(4)}` : res.url;
+  return { ...res, url: fullUrl };
+}
+
+export function useFriendLedgers() {
+  return useQuery({
+    queryKey: ["friendLedgers"],
+    queryFn: () => api<FriendLedgerItem[]>("GET", "/ledger/friends"),
+  });
+}
+
+export function useFriendDetail(friendKey: string | undefined) {
+  return useQuery({
+    queryKey: ["friendDetail", friendKey],
+    queryFn: () => api<FriendDetail>("GET", `/ledger/friends/${encodeURIComponent(friendKey!)}`),
+    enabled: Boolean(friendKey),
+  });
+}
+
+export function useCreatePayLink() {
+  return useMutation({
+    mutationFn: (input: CreatePayLinkInput) =>
+      api<{ token: string; url: string; expiresAt: number }>("POST", "/ledger/pay-links", input),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function usePublicLinks() {
+  return useQuery({
+    queryKey: ["publicLinks"],
+    queryFn: () => api<PublicLinkSummary[]>("GET", "/ledger/public-links"),
+  });
+}
+
+export function useRevokePublicLink() {
+  return useMutation({
+    mutationFn: (tokenId: string) => api("POST", `/ledger/public-links/${encodeURIComponent(tokenId)}/revoke`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useConfirmPayClaim() {
+  return useMutation({
+    mutationFn: (claimId: string) => api("POST", `/ledger/pay-claims/${claimId}/confirm`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useRejectPayClaim() {
+  return useMutation({
+    mutationFn: (claimId: string) => api("POST", `/ledger/pay-claims/${claimId}/reject`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useLogNudge() {
+  return useMutation({
+    mutationFn: (input: NudgeLogInput) => api("POST", "/ledger/nudges", input),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useLoans() {
+  return useQuery({
+    queryKey: ["loans"],
+    queryFn: () => api<Loan[]>("GET", "/ledger/loans"),
+  });
+}
+
+export function useLoan(loanId: string | undefined) {
+  return useQuery({
+    queryKey: ["loan", loanId],
+    queryFn: () => api<Loan>("GET", `/ledger/loans/${loanId}`),
+    enabled: Boolean(loanId),
+  });
+}
+
+export function useCreateLoan() {
+  return useMutation({
+    mutationFn: (input: LoanInput) =>
+      api<{ id: string; confirmToken: string; confirmUrl: string }>("POST", "/ledger/loans", {
+        ...input,
+        idempotencyKey: input.idempotencyKey ?? makeIdemKey(),
+      }),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useUpdateLoan(loanId: string) {
+  return useMutation({
+    mutationFn: (input: LoanUpdateInput) => api("PUT", `/ledger/loans/${loanId}`, input),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useConfirmLoan() {
+  return useMutation({
+    mutationFn: (loanId: string) => api("POST", `/ledger/loans/${loanId}/confirm`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useRejectLoan() {
+  return useMutation({
+    mutationFn: (loanId: string) => api("POST", `/ledger/loans/${loanId}/reject`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useAddRepayment(loanId: string) {
+  return useMutation({
+    mutationFn: (input: RepaymentInput) =>
+      api("POST", `/ledger/loans/${loanId}/repayments`, {
+        ...input,
+        idempotencyKey: input.idempotencyKey ?? makeIdemKey(),
+      }),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useConfirmRepayment() {
+  return useMutation({
+    mutationFn: (repaymentId: string) => api("POST", `/ledger/repayments/${repaymentId}/confirm`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useRejectRepayment() {
+  return useMutation({
+    mutationFn: (repaymentId: string) => api("POST", `/ledger/repayments/${repaymentId}/reject`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useForgiveLoan() {
+  return useMutation({
+    mutationFn: (loanId: string) => api("POST", `/ledger/loans/${loanId}/forgive`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useDeleteLoan() {
+  return useMutation({
+    mutationFn: (loanId: string) => api<{ ok: boolean; canUndoUntil: number }>("DELETE", `/ledger/loans/${loanId}`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useRevertLoan() {
+  return useMutation({
+    mutationFn: (loanId: string) => api("POST", `/ledger/loans/${loanId}/revert`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useTodayFeed() {
+  return useQuery({
+    queryKey: ["today"],
+    queryFn: () => api<TodayItem[]>("GET", "/ledger/today"),
+  });
+}
+
+export function usePublicLink(token: string | undefined) {
+  return useQuery({
+    queryKey: ["publicLink", token],
+    queryFn: () => api<PublicPayDetail | PublicLoanDetail>("GET", `/public/${encodeURIComponent(token!)}`),
+    enabled: Boolean(token),
+    retry: 2,
+  });
+}
+
+export function useSubmitPublicPayClaim(token: string) {
+  return useMutation({
+    mutationFn: (input: PayClaimInput) =>
+      api<{ id: string; status: string }>("POST", `/public/${encodeURIComponent(token)}/pay-claim`, {
+        ...input,
+        idempotencyKey: input.idempotencyKey ?? makeIdemKey(),
+      }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["publicLink", token] }),
+  });
+}
+
+export function useSubmitPublicLoanConfirm(token: string) {
+  return useMutation({
+    mutationFn: (action: "confirm" | "reject") =>
+      api<{ ok: boolean; status: string; confirmedByCounterparty: boolean }>(
+        "POST",
+        `/public/${encodeURIComponent(token)}/loan-confirm`,
+        { action },
+      ),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["publicLink", token] }),
+  });
 }

@@ -74,7 +74,11 @@ export function createGatewayApp() {
     const user = await resolveSessionUser(token);
     if (user) c.set("userId", user.id);
 
-    if (!PUBLIC_PATHS.has(c.req.path) && !user) {
+    const isPublic =
+      PUBLIC_PATHS.has(c.req.path) ||
+      c.req.path.startsWith("/api/public/") ||
+      c.req.path === "/api/ledger/receipts/view";
+    if (!isPublic && !user) {
       throw new ApiError(401, "not_signed_in");
     }
     await next();

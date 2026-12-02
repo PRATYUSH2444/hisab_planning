@@ -20,7 +20,9 @@ import {
   ArrowRightIcon,
   ArrowsLeftRightIcon,
   CheckIcon,
+  CompassIcon,
   CopyIcon,
+  DotsThreeOutlineIcon,
   MapPinIcon,
   PaperPlaneRightIcon,
   PencilSimpleIcon,
@@ -272,6 +274,7 @@ function TripView({ trip }: { trip: Trip }) {
   const aiChat = useAiChat(trip.id);
 
   const [tab, setTab] = useState<"plan" | "ai" | "expenses" | "balances">("expenses");
+  const [moreOpen, setMoreOpen] = useState(false);
   const [peopleOpen, setPeopleOpen] = useState(false);
   const [confirmDeleteTrip, setConfirmDeleteTrip] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -423,19 +426,32 @@ function TripView({ trip }: { trip: Trip }) {
         </div>
       </Card>
 
-      {/* 4-Tab Navigation */}
-      <div className="mt-5">
-        <Segmented
-          label={trip.name}
-          value={tab}
-          onChange={setTab}
-          options={[
-            { value: "plan", label: t("trips.tabs.plan") },
-            { value: "ai", label: t("trips.tabs.ai") },
-            { value: "expenses", label: t("trips.tabs.expenses") },
-            { value: "balances", label: t("trips.tabs.balances") },
-          ]}
-        />
+      {/* Money-first Tabs + Group More Menu (Plan, AI, Explore) */}
+      <div className="mt-5 flex items-center gap-2">
+        <div className="flex-1">
+          <Segmented
+            label={trip.name}
+            value={tab === "balances" ? "balances" : tab === "plan" ? "plan" : tab === "ai" ? "ai" : "expenses"}
+            onChange={(v) => setTab(v as "plan" | "ai" | "expenses" | "balances")}
+            options={[
+              { value: "expenses", label: t("trips.tabs.expenses") },
+              { value: "balances", label: t("trips.tabs.balances") },
+            ]}
+          />
+        </div>
+        <button
+          type="button"
+          onClick={() => setMoreOpen(true)}
+          className={cn(
+            "inline-flex h-10 shrink-0 items-center gap-1.5 rounded-md border px-3 text-xs font-bold transition",
+            tab === "plan" || tab === "ai"
+              ? "border-ink bg-ink text-canvas"
+              : "border-line bg-surface text-ink hover:border-ink/40",
+          )}
+        >
+          <DotsThreeOutlineIcon size={16} weight="bold" />
+          {t("moreGroup.button")}
+        </button>
       </div>
 
       {/* TAB 1: PLAN */}
@@ -745,6 +761,45 @@ function TripView({ trip }: { trip: Trip }) {
         title={t("trips.deleteGroupConfirm", { group: trip.name })}
         onConfirm={() => deleteTrip.mutate(undefined, { onSuccess: () => navigate("/trips", { replace: true }) })}
       />
+
+      <Sheet open={moreOpen} onClose={() => setMoreOpen(false)} label={t("moreGroup.button")}>
+        <div className="space-y-2.5">
+          <h2 className="px-1 text-lg font-extrabold">{t("moreGroup.button")}</h2>
+          <button
+            type="button"
+            onClick={() => {
+              setTab("plan");
+              setMoreOpen(false);
+            }}
+            className="flex w-full items-center gap-3 rounded-card border border-line bg-canvas p-3.5 text-left hover:border-ink"
+          >
+            <MapPinIcon size={20} weight="duotone" />
+            <span className="text-sm font-bold text-ink">{t("moreGroup.plan")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTab("ai");
+              setMoreOpen(false);
+            }}
+            className="flex w-full items-center gap-3 rounded-card border border-line bg-canvas p-3.5 text-left hover:border-ink"
+          >
+            <SparkleIcon size={20} weight="duotone" className="text-saffron-400" />
+            <span className="text-sm font-bold text-ink">{t("moreGroup.ai")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMoreOpen(false);
+              navigate(`/explore${trip.destination ? `?q=${encodeURIComponent(trip.destination)}` : ""}`);
+            }}
+            className="flex w-full items-center gap-3 rounded-card border border-line bg-canvas p-3.5 text-left hover:border-ink"
+          >
+            <CompassIcon size={20} weight="duotone" />
+            <span className="text-sm font-bold text-ink">{t("moreGroup.explore")}</span>
+          </button>
+        </div>
+      </Sheet>
     </Screen>
   );
 }

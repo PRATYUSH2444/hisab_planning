@@ -148,6 +148,121 @@ CREATE TABLE IF NOT EXISTS email_daily (
   day TEXT PRIMARY KEY,
   count INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS receipt_blobs (
+  key TEXT PRIMARY KEY,
+  content_type TEXT NOT NULL,
+  bytes_b64 TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  uploaded_by TEXT NOT NULL REFERENCES users(id),
+  created_at BIGINT NOT NULL,
+  deleted_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS receipt_blobs_deleted_idx ON receipt_blobs(deleted_at);
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+  key TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  status_code INTEGER NOT NULL,
+  response JSONB NOT NULL,
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idempotency_created_idx ON idempotency_keys(created_at);
+CREATE TABLE IF NOT EXISTS public_links (
+  token_hash TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  owner_id TEXT NOT NULL REFERENCES users(id),
+  target_type TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  meta JSONB,
+  expires_at BIGINT NOT NULL,
+  revoked_at BIGINT,
+  created_at BIGINT NOT NULL,
+  last_accessed_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS public_links_owner_idx ON public_links(owner_id, created_at);
+CREATE INDEX IF NOT EXISTS public_links_target_idx ON public_links(target_type, target_id);
+CREATE TABLE IF NOT EXISTS pay_claims (
+  id TEXT PRIMARY KEY,
+  token_hash TEXT REFERENCES public_links(token_hash),
+  from_user_id TEXT,
+  from_name TEXT NOT NULL,
+  to_user_id TEXT NOT NULL REFERENCES users(id),
+  friend_key TEXT NOT NULL,
+  currency TEXT NOT NULL,
+  amount BIGINT NOT NULL,
+  method TEXT NOT NULL DEFAULT 'upi',
+  reference TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',
+  settlement_ids JSONB,
+  note TEXT,
+  created_at BIGINT NOT NULL,
+  resolved_at BIGINT,
+  resolved_by TEXT
+);
+CREATE INDEX IF NOT EXISTS pay_claims_to_user_idx ON pay_claims(to_user_id, status);
+CREATE INDEX IF NOT EXISTS pay_claims_token_idx ON pay_claims(token_hash);
+CREATE TABLE IF NOT EXISTS loans (
+  id TEXT PRIMARY KEY,
+  lender_user_id TEXT REFERENCES users(id),
+  borrower_user_id TEXT REFERENCES users(id),
+  lender_name TEXT NOT NULL,
+  borrower_name TEXT NOT NULL,
+  lender_email TEXT,
+  borrower_email TEXT,
+  created_by TEXT NOT NULL REFERENCES users(id),
+  currency TEXT NOT NULL,
+  principal BIGINT NOT NULL,
+  forgiven_minor BIGINT NOT NULL DEFAULT 0,
+  note TEXT,
+  date TEXT NOT NULL,
+  due_date TEXT,
+  confirmed_by_counterparty BOOLEAN NOT NULL DEFAULT FALSE,
+  status TEXT NOT NULL DEFAULT 'pending_confirm',
+  confirm_token_hash TEXT,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
+  deleted_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS loans_lender_idx ON loans(lender_user_id);
+CREATE INDEX IF NOT EXISTS loans_borrower_idx ON loans(borrower_user_id);
+CREATE INDEX IF NOT EXISTS loans_lender_email_idx ON loans(lender_email);
+CREATE INDEX IF NOT EXISTS loans_borrower_email_idx ON loans(borrower_email);
+CREATE TABLE IF NOT EXISTS loan_repayments (
+  id TEXT PRIMARY KEY,
+  loan_id TEXT NOT NULL REFERENCES loans(id),
+  amount BIGINT NOT NULL,
+  date TEXT NOT NULL,
+  method TEXT NOT NULL DEFAULT 'upi',
+  note TEXT,
+  entered_by TEXT NOT NULL REFERENCES users(id),
+  status TEXT NOT NULL DEFAULT 'confirmed',
+  created_at BIGINT NOT NULL,
+  resolved_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS loan_repayments_loan_idx ON loan_repayments(loan_id, created_at);
+CREATE TABLE IF NOT EXISTS loan_events (
+  id TEXT PRIMARY KEY,
+  loan_id TEXT NOT NULL REFERENCES loans(id),
+  actor_id TEXT NOT NULL REFERENCES users(id),
+  type TEXT NOT NULL,
+  data JSONB NOT NULL,
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS loan_events_loan_idx ON loan_events(loan_id, created_at);
+CREATE TABLE IF NOT EXISTS nudge_logs (
+  id TEXT PRIMARY KEY,
+  from_user_id TEXT NOT NULL REFERENCES users(id),
+  friend_key TEXT NOT NULL,
+  scenario TEXT NOT NULL,
+  tone TEXT NOT NULL,
+  lang TEXT NOT NULL,
+  channel TEXT NOT NULL,
+  currency TEXT,
+  amount BIGINT,
+  remind_after BIGINT,
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS nudge_logs_user_friend_idx ON nudge_logs(from_user_id, friend_key, created_at);
 `;
 
 let cachedDb: HisabDb | null = null;

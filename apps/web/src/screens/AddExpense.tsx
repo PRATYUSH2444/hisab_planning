@@ -1,5 +1,6 @@
 import {
   api,
+  fetchSignedReceiptUrl,
   uploadReceipt,
   useCreateTrip,
   useDeleteExpense,
@@ -58,7 +59,7 @@ import { Money } from "../components/Money";
 import { ReceiptCropModal } from "../components/ReceiptCropModal";
 import { Card, PrimaryButton, Screen } from "../components/Screen";
 import { cn, todayIso } from "../lib/format";
-import { encodeReceiptImageForAi, extractReceiptText } from "../lib/ocrClient";
+import { encodeReceiptImageForAi, extractReceiptText, compressReceiptForUpload } from "../lib/ocrClient";
 import { TripLoader, useMemberName } from "./TripDetail";
 
 function MinorPriceInput({
@@ -180,8 +181,11 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
   const [ocrProgress, setOcrProgress] = useState<number>(0);
   const [ocrError, setOcrError] = useState<string | null>(null);
   const [cropFile, setCropFile] = useState<File | null>(null);
-  const [pasteModalOpen, setPasteModalOpen] = useState(false);
+  const [pasteModalOpen, setPasteModalOpen] = useState(params.get("paste") === "1");
   const [pasteText, setPasteText] = useState("");
+  const [photoModalOpen, setPhotoModalOpen] = useState(false);
+  const [signedPhotoUrl, setSignedPhotoUrl] = useState<string | null>(null);
+  const [photoLoading, setPhotoLoading] = useState(false);
 
   const payersInExpense = expense?.shares.filter((s) => s.paid > 0) ?? [];
   const [isMultiplePayer, setIsMultiplePayer] = useState(payersInExpense.length > 1);
@@ -221,8 +225,9 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
     setOcrProgress(0);
     setOcrError(null);
     try {
+      const compressedForVault = await compressReceiptForUpload(file);
       const [uploadRes, encodedImg, scanRes] = await Promise.all([
-        uploadReceipt(file).catch(() => null),
+        uploadReceipt(compressedForVault).catch(() => null),
         encodeReceiptImageForAi(file),
         extractReceiptText(file, setOcrProgress).catch(() => ({ text: "", confidence: 0 })),
       ]);
@@ -468,6 +473,29 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
             placeholder={t("expense.descriptionPlaceholder")}
             className={inputClass}
           />
+          {receiptKey && (
+            <div className="mt-2.5 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  setPhotoModalOpen(true);
+                  setPhotoLoading(true);
+                  try {
+                    const res = await fetchSignedReceiptUrl(receiptKey);
+                    setSignedPhotoUrl(res.url);
+                  } catch {
+                    setSignedPhotoUrl(null);
+                  } finally {
+                    setPhotoLoading(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md border border-line bg-canvas px-3 py-1.5 text-xs font-bold text-ink hover:border-ink"
+              >
+                <ReceiptIcon size={14} weight="bold" className="text-saffron-400" />
+                {t("friends.viewBillPhoto")}
+              </button>
+            </div>
+          )}
         </div>
 
         <p className="mb-2 mt-4 px-1 text-sm font-semibold text-muted">{t("expense.category")}</p>
@@ -1008,6 +1036,28 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
         }}
       />
 
+      <Sheet open={photoModalOpen} onClose={() => setPhotoModalOpen(false)} label={t("friends.billPhoto")}>
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-lg font-extrabold">{t("friends.billPhoto")}</h2>
+            <button type="button" onClick={() => setPhotoModalOpen(false)} className="text-muted hover:text-ink">
+              <XIcon size={18} weight="bold" />
+            </button>
+          </div>
+          {photoLoading ? (
+            <Loading />
+          ) : signedPhotoUrl ? (
+            <img
+              src={signedPhotoUrl}
+              alt={t("friends.billPhoto")}
+              className="max-h-[70dvh] w-full rounded-md border border-line object-contain bg-canvas"
+            />
+          ) : (
+            <p className="py-8 text-center text-sm text-muted">{t("errors.load")}</p>
+          )}
+        </div>
+      </Sheet>
+
       {expense && (
         <ConfirmSheet
           open={confirmDelete}
@@ -1056,6 +1106,9 @@ export function NewExpenseRedirect() {
     else setFriends((p) => [...p, { id: String(Date.now()), name: s.name, email: s.email ?? "" }]);
   };
 
+  const suffix =
+    params.get("scan") === "1" ? "?scan=1" : params.get("paste") === "1" ? "?paste=1" : "";
+
   const handleQuickCreate = async (e: FormEvent) => {
     e.preventDefault();
     const valid = friends.filter((f) => f.name.trim() !== "");
@@ -1070,7 +1123,7 @@ export function NewExpenseRedirect() {
       for (const f of valid) {
         await api("POST", `/trips/${id}/members`, { name: f.name.trim(), email: f.email.trim() || undefined });
       }
-      navigate(`/trips/${id}/expenses/new`, { replace: true });
+      navigate(`/trips/${id}/expenses/new${suffix}`, { replace: true });
     } finally {
       setIsCreating(false);
     }
@@ -1102,7 +1155,7 @@ export function NewExpenseRedirect() {
               <li key={g.id}>
                 <button
                   type="button"
-                  onClick={() => navigate(`/trips/${g.id}/expenses/new`)}
+                  onClick={() => navigate(`/trips/${g.id}/expenses/new${suffix}`)}
                   className="flex w-full items-center justify-between px-4 py-3.5 text-left hover:bg-canvas/60"
                 >
                   <div className="flex items-center gap-3">

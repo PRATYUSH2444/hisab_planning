@@ -1,0 +1,13 @@
+name: Keep Backend Warm
+
+on:
+  schedule:
+    - cron: "*/12 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Render Gateway Health
+        run: curl -sf --max-time 25 https://hisab-planning.onrender.com/api/health
