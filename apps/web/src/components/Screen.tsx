@@ -61,7 +61,7 @@ export function Screen({
 
   return (
     <div className="min-h-dvh">
-      <header className="sticky top-0 z-20 border-b border-line/80 bg-canvas/85 backdrop-blur-md">
+      <header className="sticky top-0 z-20 border-b border-line/80 bg-canvas/85 backdrop-blur-md print:hidden">
         <div className="mx-auto flex h-14 max-w-lg items-center gap-2 px-4">
           {back ? (
             <button
@@ -110,7 +110,7 @@ export function Screen({
       </main>
 
       {(addExpenseFor || tabs) && (
-        <div className={cn("pointer-events-none fixed inset-x-0 z-20", tabs ? "bottom-[calc(5.25rem+env(safe-area-inset-bottom))]" : "bottom-6")}>
+        <div className={cn("pointer-events-none fixed inset-x-0 z-20 print:hidden", tabs ? "bottom-[calc(5.25rem+env(safe-area-inset-bottom))]" : "bottom-6")}>
           <div className="mx-auto flex max-w-lg justify-end px-4">
             <button
               type="button"
@@ -134,7 +134,7 @@ export function Screen({
       )}
 
       {tabs && (
-        <nav aria-label={t("nav.main")} className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md">
+        <nav aria-label={t("nav.main")} className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md print:hidden">
           <ul className="mx-auto grid h-16 max-w-lg grid-cols-5">
             {TABS.map(({ to, key, icon: Glyph }) => (
               <li key={to}>

@@ -118,3 +118,14 @@
     display: none;
   }
 }
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #09090b !important;
+  }
+  main {
+    max-width: 100% !important;
+    padding: 0 !important;
+  }
+}

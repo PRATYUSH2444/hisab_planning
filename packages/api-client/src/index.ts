@@ -148,11 +148,7 @@ export function useConfig() {
 export function useMe() {
   return useQuery({
     queryKey: ["me"],
-    queryFn: () =>
-      api<User>("GET", "/me").catch((err: unknown) => {
-        if (err instanceof ApiError && err.status === 401) return null;
-        throw err;
-      }),
+    queryFn: () => api<{ user: User | null }>("GET", "/auth/session").then((r) => r.user),
     staleTime: 5 * 60_000,
   });
 }

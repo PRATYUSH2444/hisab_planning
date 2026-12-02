@@ -42,6 +42,7 @@ import {
   userContacts,
   users,
 } from "@hisab/db";
+import { notifyUsersDirect } from "@hisab/notify-svc";
 import { ApiError, newId, readBody, readRawJson, requireUserId, sha256, type ServiceEnv } from "@hisab/service-kit";
 import { loadTripForUser, loadTripMembers } from "@hisab/trip-svc";
 import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
@@ -294,6 +295,16 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       createdAt: now,
     };
     await db.insert(expenseComments).values(comment);
+    const recipientIds = members
+      .filter((m) => m.id !== exp.hiddenFromMember && m.userId && m.userId !== userId)
+      .map((m) => m.userId!);
+    if (recipientIds.length > 0) {
+      void notifyUsersDirect({
+        recipientUserIds: recipientIds,
+        title: `Comment on ${exp.description}`,
+        body: `${viewer.name}: "${body.body.slice(0, 100)}"`,
+      });
+    }
     return c.json(comment, 201);
   });
 
@@ -359,6 +370,13 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
           resolvedBy: null,
         });
       });
+      if (friend.userId && friend.userId !== userId) {
+        void notifyUsersDirect({
+          recipientUserIds: [friend.userId],
+          title: "Chillar Maaf request",
+          body: `${ctx.viewer.name} proposed waiving ${amountToText(amount, currency)} small change mutually.`,
+        });
+      }
       return {
         status: 201,
         body: {
@@ -1032,6 +1050,14 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
         body: { id, status: "pending", amountText: amountToText(amount, col.currency) },
       };
     });
+
+    if (result.status === 201) {
+      void notifyUsersDirect({
+        recipientUserIds: [col.ownerId],
+        title: `Payment for ${col.title}`,
+        body: `${raw.contributorName!.trim()} marked ${amountToText(Math.round(raw.amount!), col.currency)} paid. Open Collections to confirm.`,
+      });
+    }
 
     return c.json(result.body, result.status as 201);
   });

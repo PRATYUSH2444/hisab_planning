@@ -9,9 +9,12 @@ import {
   useDeleteSettlement,
   useDeleteTrip,
   useFriends,
+  useKitty,
   useMoveOutMember,
+  useRecurringBills,
   useRemoveMember,
   useTrip,
+  useTurnTrackers,
   useUpdateMember,
   useUpdateTrip,
 } from "@hisab/api-client";
@@ -266,31 +269,40 @@ function PeopleSheet({
                     <input type="email" value={editEmail} onChange={(e) => setEditEmail(e.target.value)} className={inputClass} />
                   )}
                   <div className="grid grid-cols-3 gap-2">
-                    <input
-                      type="number"
-                      min={1}
-                      max={1000}
-                      value={editWeight}
-                      onChange={(e) => setEditWeight(e.target.value)}
-                      placeholder="Weight (100)"
-                      className={cn(inputClass, "py-1.5 text-xs")}
-                    />
-                    <input
-                      inputMode="decimal"
-                      value={editDeposit}
-                      onChange={(e) => setEditDeposit(e.target.value.replace(/[^\d.,]/g, ""))}
-                      placeholder={`Deposit (${trip.currency})`}
-                      className={cn(inputClass, "py-1.5 text-xs")}
-                    />
-                    <input
-                      type="number"
-                      min={0}
-                      max={31}
-                      value={editStayDays}
-                      onChange={(e) => setEditStayDays(e.target.value)}
-                      placeholder="Stay days"
-                      className={cn(inputClass, "py-1.5 text-xs")}
-                    />
+                    <label className="block space-y-0.5 text-[10px] font-bold uppercase text-muted">
+                      <span>{t("finalSpec.flat.roomWeight")}</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={1000}
+                        value={editWeight}
+                        onChange={(e) => setEditWeight(e.target.value)}
+                        placeholder="100"
+                        className={cn(inputClass, "py-1.5 text-xs")}
+                      />
+                    </label>
+                    <label className="block space-y-0.5 text-[10px] font-bold uppercase text-muted">
+                      <span>{t("finalSpec.flat.depositHeld")}</span>
+                      <input
+                        inputMode="decimal"
+                        value={editDeposit}
+                        onChange={(e) => setEditDeposit(e.target.value.replace(/[^\d.,]/g, ""))}
+                        placeholder={trip.currency}
+                        className={cn(inputClass, "py-1.5 text-xs")}
+                      />
+                    </label>
+                    <label className="block space-y-0.5 text-[10px] font-bold uppercase text-muted">
+                      <span>{t("finalSpec.flat.stayDays")}</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={31}
+                        value={editStayDays}
+                        onChange={(e) => setEditStayDays(e.target.value)}
+                        placeholder="30"
+                        className={cn(inputClass, "py-1.5 text-xs")}
+                      />
+                    </label>
                   </div>
                   <div className="flex justify-end gap-2">
                     <button type="button" onClick={() => setEditingId(null)} className="px-3 py-1 text-xs font-semibold text-muted">
@@ -370,8 +382,11 @@ function TripView({ trip }: { trip: Trip }) {
   const delItinerary = useDeleteItinerary(trip.id);
   const aiChat = useAiChat(trip.id);
   const moveOut = useMoveOutMember(trip.id);
+  const recurringQuery = useRecurringBills(trip.type === "home" ? trip.id : undefined);
+  const turnsQuery = useTurnTrackers(trip.type === "home" ? trip.id : undefined);
+  const kittyQuery = useKitty(trip.type === "home" ? trip.id : undefined);
 
-  const [tab, setTab] = useState<"plan" | "ai" | "expenses" | "balances">("expenses");
+  const [tab, setTab] = useState<"plan" | "ai" | "expenses" | "balances" | "bills">("expenses");
   const [moreOpen, setMoreOpen] = useState(false);
   const [toolMode, setToolMode] = useState<GroupToolMode>(null);
   const [peopleOpen, setPeopleOpen] = useState(false);
@@ -532,7 +547,7 @@ function TripView({ trip }: { trip: Trip }) {
       </Card>
 
       {/* Lightweight Desi-English Flat & Squad Quick Strip */}
-      <div className="mt-3 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none]">
+      <div className="mt-3 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] print:hidden">
         <button
           type="button"
           onClick={() => setToolMode("kitty")}
@@ -576,16 +591,34 @@ function TripView({ trip }: { trip: Trip }) {
       </div>
 
       {/* Money-first Tabs + Group More Menu (Plan, AI, Explore) */}
-      <div className="mt-5 flex items-center gap-2">
+      <div className="mt-5 flex items-center gap-2 print:hidden">
         <div className="flex-1">
           <Segmented
             label={trip.name}
-            value={tab === "balances" ? "balances" : tab === "plan" ? "plan" : tab === "ai" ? "ai" : "expenses"}
-            onChange={(v) => setTab(v as "plan" | "ai" | "expenses" | "balances")}
-            options={[
-              { value: "expenses", label: t("trips.tabs.expenses") },
-              { value: "balances", label: t("trips.tabs.balances") },
-            ]}
+            value={
+              tab === "balances"
+                ? "balances"
+                : tab === "bills"
+                  ? "bills"
+                  : tab === "plan"
+                    ? "plan"
+                    : tab === "ai"
+                      ? "ai"
+                      : "expenses"
+            }
+            onChange={(v) => setTab(v as "plan" | "ai" | "expenses" | "balances" | "bills")}
+            options={
+              trip.type === "home"
+                ? [
+                    { value: "expenses", label: t("trips.tabs.expenses") },
+                    { value: "balances", label: t("trips.tabs.balances") },
+                    { value: "bills", label: t("finalSpec.flat.tabBills") },
+                  ]
+                : [
+                    { value: "expenses", label: t("trips.tabs.expenses") },
+                    { value: "balances", label: t("trips.tabs.balances") },
+                  ]
+            }
           />
         </div>
         <button
@@ -602,6 +635,92 @@ function TripView({ trip }: { trip: Trip }) {
           {t("moreGroup.button")}
         </button>
       </div>
+
+      {/* TAB: FLAT BILLS (home groups) */}
+      {tab === "bills" && (
+        <div className="mt-5 space-y-4">
+          <Card className="space-y-3 p-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="text-sm font-extrabold text-ink">{t("phase5.recurringTitle")}</p>
+                <p className="text-xs text-muted">{t("phase5.recurringSub")}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setToolMode("recurring")}
+                className="rounded-md bg-ink px-3 py-1.5 text-xs font-bold text-canvas"
+              >
+                {t("common.edit")}
+              </button>
+            </div>
+            {(recurringQuery.data ?? []).length === 0 ? (
+              <p className="text-xs text-muted">{t("phase5.recurringEmpty")}</p>
+            ) : (
+              <div className="divide-y divide-line rounded-md border border-line bg-canvas">
+                {(recurringQuery.data ?? []).map((b) => (
+                  <div key={b.id} className="flex items-center justify-between px-3 py-2 text-xs">
+                    <div>
+                      <p className="font-bold text-ink">{b.title}</p>
+                      <p className="text-muted">
+                        {t("phase5.nextDue", { date: b.nextDueDate })} · {b.isVariable ? t("phase5.recurringVariable") : t("phase5.cadenceMonthly")}
+                      </p>
+                    </div>
+                    <span className="num font-extrabold text-ink">
+                      {b.amount ? formatMoney(b.amount, b.currency, i18n.language) : "Variable"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+
+          <Card className="space-y-2.5 p-4">
+            <div className="flex items-center justify-between">
+              <p className="text-sm font-extrabold text-ink">{t("phase5.turnsTitle")}</p>
+              <button
+                type="button"
+                onClick={() => setToolMode("turns")}
+                className="rounded-md border border-line bg-canvas px-3 py-1.5 text-xs font-bold text-ink"
+              >
+                {t("common.edit")}
+              </button>
+            </div>
+            {(turnsQuery.data ?? []).length === 0 ? (
+              <p className="text-xs text-muted">{t("phase5.turnsEmpty")}</p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {(turnsQuery.data ?? []).map((tr) => (
+                  <span key={tr.id} className="rounded-md border border-line bg-canvas px-3 py-1.5 text-xs font-bold text-ink">
+                    {tr.title}: {tr.memberIds[tr.currentIndex] ? name(tr.memberIds[tr.currentIndex]!) : "?"}
+                  </span>
+                ))}
+              </div>
+            )}
+          </Card>
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setToolMode("kitty")}
+              className="flex items-center justify-center gap-1.5 rounded-card border border-line bg-surface p-3 text-xs font-bold text-ink hover:border-ink"
+            >
+              <PiggyBankIcon size={16} weight="duotone" className="text-saffron-400" />
+              {t("phase5.kittyTitle")}
+              {kittyQuery.data?.totalsByCurrency[trip.currency]
+                ? ` · ${formatMoney(kittyQuery.data.totalsByCurrency[trip.currency]!.remaining, trip.currency, i18n.language)}`
+                : ""}
+            </button>
+            <button
+              type="button"
+              onClick={() => setMoveOutOpen(true)}
+              className="flex items-center justify-center gap-1.5 rounded-card border border-line bg-surface p-3 text-xs font-bold text-ink hover:border-ink"
+            >
+              <DoorOpenIcon size={16} weight="bold" />
+              {t("finalSpec.flat.moveOutBtn")}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* TAB 1: PLAN */}
       {tab === "plan" && (

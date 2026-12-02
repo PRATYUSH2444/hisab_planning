@@ -4,7 +4,9 @@ import { amountToText, formatMoney, minorDigits, parseAmount } from "@hisab/core
 import {
   CameraIcon,
   CheckCircleIcon,
+  CheckIcon,
   ClockIcon,
+  CopyIcon,
   DeviceMobileIcon,
   WarningCircleIcon,
 } from "@phosphor-icons/react";
@@ -33,6 +35,7 @@ export default function PublicPay() {
   const [reference, setReference] = useState("");
   const [note, setNote] = useState("");
   const [claimSent, setClaimSent] = useState(false);
+  const [copiedUpi, setCopiedUpi] = useState(false);
   const [ocrBusy, setOcrBusy] = useState(false);
 
   // Prevent search engine indexing
@@ -172,6 +175,23 @@ export default function PublicPay() {
                     <QRCodeSVG value={upiUri} size={148} />
                     <span className="text-[11px] font-semibold text-zinc-600">{t("publicPay.orScanQr")}</span>
                   </div>
+                  {payData.payeeUpiId && (
+                    <div className="flex items-center justify-between gap-2 rounded-md border border-line bg-canvas px-3 py-2 text-xs">
+                      <span className="truncate font-mono font-semibold text-ink">{payData.payeeUpiId}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(payData.payeeUpiId!).catch(() => {});
+                          setCopiedUpi(true);
+                          setTimeout(() => setCopiedUpi(false), 1800);
+                        }}
+                        className="inline-flex shrink-0 items-center gap-1 rounded border border-line bg-surface px-2.5 py-1 font-bold text-ink hover:border-ink"
+                      >
+                        {copiedUpi ? <CheckIcon size={12} weight="bold" /> : <CopyIcon size={12} weight="bold" />}
+                        {copiedUpi ? t("publicPay.copiedUpi") : t("publicPay.copyUpi")}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </Card>

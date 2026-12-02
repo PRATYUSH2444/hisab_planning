@@ -20,6 +20,7 @@ const PUBLIC_PATHS = new Set([
   "/api/auth/email/start",
   "/api/auth/email/verify",
   "/api/auth/logout",
+  "/api/auth/session",
 ]);
 
 export function createGatewayApp() {

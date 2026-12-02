@@ -1,7 +1,7 @@
 import { ApiError, usePublicLink, useSubmitPublicCollectionPay } from "@hisab/api-client";
 import type { PaymentMethod, PublicCollectionDetail } from "@hisab/contracts";
 import { amountToText, formatMoney, minorDigits, parseAmount } from "@hisab/core";
-import { ArrowUpRightIcon, CheckCircleIcon, WarningCircleIcon } from "@phosphor-icons/react";
+import { ArrowUpRightIcon, CheckCircleIcon, CheckIcon, CopyIcon, WarningCircleIcon } from "@phosphor-icons/react";
 import { QRCodeSVG } from "qrcode.react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -24,6 +24,7 @@ export default function PublicCollection() {
   const [method, setMethod] = useState<PaymentMethod>("upi");
   const [refText, setRefText] = useState("");
   const [submitted, setSubmitted] = useState(false);
+  const [copiedUpi, setCopiedUpi] = useState(false);
 
   useEffect(() => {
     const meta = document.createElement("meta");
@@ -138,6 +139,21 @@ export default function PublicCollection() {
                             {t("publicPay.payUpi", { amount: amtMinor ? formatMoney(amtMinor, data.currency, i18n.language) : "" })}
                             <ArrowUpRightIcon size={15} weight="bold" />
                           </a>
+                          <div className="flex w-full items-center justify-between gap-2 rounded-md border border-line bg-surface px-3 py-2 text-xs">
+                            <span className="truncate font-mono font-semibold text-ink">{data.organiserUpiId}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(data.organiserUpiId!).catch(() => {});
+                                setCopiedUpi(true);
+                                setTimeout(() => setCopiedUpi(false), 1800);
+                              }}
+                              className="inline-flex shrink-0 items-center gap-1 rounded border border-line bg-canvas px-2 py-1 font-bold text-ink hover:border-ink"
+                            >
+                              {copiedUpi ? <CheckIcon size={12} weight="bold" /> : <CopyIcon size={12} weight="bold" />}
+                              {copiedUpi ? t("publicPay.copiedUpi") : t("publicPay.copyUpi")}
+                            </button>
+                          </div>
                         </div>
                       );
                     })()}

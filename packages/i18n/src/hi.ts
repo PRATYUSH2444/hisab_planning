@@ -7,7 +7,7 @@ type DeepString<T> = {
 const hi: DeepString<Translations> = {
   app: {
     name: "हिसाब",
-    tagline: "स्मार्ट ट्रिप प्लानिंग, रसीद OCR और ग्रुप खर्च बंटवारा।",
+    tagline: "दोस्तों के पैसों का साफ हिसाब — छोटा रोज़मर्रा और बड़ा ग्रुप लेजर।",
   },
   nav: {
     main: "मुख्य नेविगेशन",
@@ -69,7 +69,7 @@ const hi: DeepString<Translations> = {
     tryDemo: "तुरंत डेमो एक्सेस",
     demoButton: "डेमो वर्कस्पेस खोलें",
     demoStarting: "डेमो खुल रहा है…",
-    demoSubtitle: "ट्रिप्स, बिल स्प्लिट, सेटलमेंट और AI चैट के साथ तैयार।",
+    demoSubtitle: "लाइव छोटा हिसाब, उधार, फ्लैट बिल और रसीद स्कैन देखें।",
     fillDemo: "डेमो विवरण भरें",
     sendCode: "लॉगिन कोड भेजें",
     changeEmail: "ईमेल बदलें",
@@ -83,10 +83,10 @@ const hi: DeepString<Translations> = {
     resendIn: "{{seconds}} सेकंड में फिर भेजें",
     unavailable: "सर्वर पर साइन-इन कॉन्फ़िगर नहीं है।",
     pillars: {
-      plan: "ट्रिप प्लान",
-      scan: "रसीद स्कैन",
-      split: "सही बंटवारा",
-      settle: "तुरंत सेटल",
+      plan: "छोटा हिसाब",
+      scan: "उधार डायरी",
+      split: "रसीद स्कैन",
+      settle: "पे लिंक",
     },
   },
   home: {
@@ -583,6 +583,8 @@ const hi: DeepString<Translations> = {
     settledAlready: "सब हिसाब बराबर है! अभी कुछ बाकी नहीं।",
     payUpi: "UPI ऐप से भेजें ({{amount}})",
     orScanQr: "या UPI QR स्कैन करें",
+    copyUpi: "UPI ID कॉपी करें",
+    copiedUpi: "UPI ID कॉपी हुआ",
     ivePaid: "मैंने भुगतान कर दिया",
     claimedTitle: "भुगतान की सूचना भेज दी गई",
     claimedBody: "{{name}} को सूचित कर दिया गया है। कन्फर्म करते ही हिसाब अपडेट होगा।",
@@ -706,13 +708,14 @@ const hi: DeepString<Translations> = {
       searchEmpty: "सीधे पहुंचने के लिए किसी दोस्त, ग्रुप या खर्च का नाम लिखें।",
       notificationsTitle: "आज",
       notificationsEmpty: "सब सॉर्टेड! अभी कोई बाकी काम नहीं।",
-      upiPromptTitle: "अपना UPI ID जोड़ें",
-      upiPromptBody: "ताकि दोस्त किसी भी पे लिंक से एक टैप में पैसे भेज सकें।",
+      upiPromptTitle: "त्वरित सेटअप पूरा करें",
+      upiPromptBody: "अपनी UPI ID और मुद्रा सेव करें ताकि दोस्त एक टैप में पैसे भेज सकें।",
       upiPromptBtn: "UPI ID सेव करें",
     },
     quickAdd: {
       title: "क्विक ऐड",
       withWho: "किसके साथ",
+      orTypeFriend: "+ नए दोस्त का नाम (वैकल्पिक)",
       paidBy: "किसने दिया · बराबर",
       addBtn: "जोड़ें",
       oneLineLabel: "एक लाइन में एंट्री",

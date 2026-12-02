@@ -48,6 +48,7 @@ import {
   userContacts,
   users,
 } from "@hisab/db";
+import { notifyUsersDirect } from "@hisab/notify-svc";
 import { ApiError, cacheGet, cacheSet, newId, readBody, requireUserId, sha256, type ServiceEnv } from "@hisab/service-kit";
 import { and, desc, eq, inArray, isNull, lte, or } from "drizzle-orm";
 import type { Hono } from "hono";
@@ -578,15 +579,19 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
     return c.json<PublicLinkSummary[]>(
       rows.map((r) => ({
         tokenId: r.tokenHash,
-        kind: r.kind as "pay" | "loan",
+        kind: r.kind as PublicLinkSummary["kind"],
         targetType: r.targetType,
         targetId: r.targetId,
         label:
-          typeof r.meta?.friendName === "string"
-            ? r.meta.friendName
-            : typeof r.meta?.counterpartyName === "string"
-              ? r.meta.counterpartyName
-              : r.targetId,
+          typeof r.meta?.title === "string"
+            ? r.meta.title
+            : typeof r.meta?.merchant === "string"
+              ? r.meta.merchant
+              : typeof r.meta?.friendName === "string"
+                ? r.meta.friendName
+                : typeof r.meta?.counterpartyName === "string"
+                  ? r.meta.counterpartyName
+                  : r.targetId,
         expiresAt: r.expiresAt,
         revokedAt: r.revokedAt,
         createdAt: r.createdAt,
@@ -891,6 +896,14 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
         });
       });
 
+      if (cpUserId) {
+        void notifyUsersDirect({
+          recipientUserIds: [cpUserId],
+          title: "New Udhaar to confirm",
+          body: `${actor.name} logged ${formatMoney(raw.principal, raw.currency, "en")} Udhaar (${isLent ? "you owe them" : "they owe you"}). Open Hisab to confirm.`,
+        });
+      }
+
       return { status: 201, body: { id, confirmToken, confirmUrl: `/loan/${confirmToken}` } };
     });
 
@@ -922,6 +935,11 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
         data: {},
         createdAt: now,
       });
+    });
+    void notifyUsersDirect({
+      recipientUserIds: [row.createdBy],
+      title: "Udhaar confirmed",
+      body: `${viewer.name} confirmed the ${formatMoney(row.principal, row.currency, "en")} Udhaar.`,
     });
     return c.json({ ok: true, status: "active" });
   });
@@ -1054,6 +1072,17 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
           createdAt: now,
         });
       });
+
+      const targetNotifyUserId = viewerIsLender ? row.borrowerUserId : row.lenderUserId;
+      if (targetNotifyUserId) {
+        void notifyUsersDirect({
+          recipientUserIds: [targetNotifyUserId],
+          title: viewerIsLender ? "Udhaar repayment recorded" : "Confirm Udhaar repayment",
+          body: viewerIsLender
+            ? `${viewer.name} recorded ${formatMoney(raw.amount, row.currency, "en")} repayment.`
+            : `${viewer.name} logged ${formatMoney(raw.amount, row.currency, "en")} repayment. Open Hisab to confirm receipt.`,
+        });
+      }
 
       return { status: 201, body: { id: repId, status: repStatus, loanStatus: nextLoanStatus } };
     });
@@ -1287,6 +1316,14 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
           createdAt: now,
         });
       });
+      const otherUid = row.lenderUserId === userId ? row.borrowerUserId : row.lenderUserId;
+      if (otherUid) {
+        void notifyUsersDirect({
+          recipientUserIds: [otherUid],
+          title: "Udhaar deletion request",
+          body: `${viewer.name} requested to delete ${formatMoney(row.principal, row.currency, "en")} Udhaar. Open Hisab to Agree or Keep Active.`,
+        });
+      }
       return c.json({ ok: true, pendingMutualDelete: true, deleteRequestedBy: userId });
     }
 
@@ -1794,6 +1831,14 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
 
       return { status: 201, body: { id, status: "pending", amountText: amountToText(raw.amount, currency) } };
     });
+
+    if (result.status === 201) {
+      void notifyUsersDirect({
+        recipientUserIds: [link.ownerId],
+        title: "Pay Link payment claimed",
+        body: `${raw.payerName?.trim() || "A friend"} marked ${amountToText(raw.amount, typeof link.meta?.currency === "string" ? link.meta.currency : "INR")} paid via Pay Link. Open Hisab to confirm.`,
+      });
+    }
 
     return c.json(result.body, result.status as 201);
   });

@@ -4,16 +4,16 @@ import {
   ArrowLeftIcon,
   ArrowRightIcon,
   ArrowsLeftRightIcon,
+  CoffeeIcon,
   EnvelopeSimpleIcon,
   EyeIcon,
   EyeSlashIcon,
+  HandCoinsIcon,
   LockKeyIcon,
-  MapPinIcon,
   ReceiptIcon,
   SparkleIcon,
   UserCircleIcon,
   UserPlusIcon,
-  UsersThreeIcon,
 } from "@phosphor-icons/react";
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -221,9 +221,9 @@ export function Login() {
   const emailOtpEnabled = config.data?.emailLogin ?? false;
 
   const pillars = [
-    { key: "plan", icon: MapPinIcon },
-    { key: "scan", icon: ReceiptIcon },
-    { key: "split", icon: UsersThreeIcon },
+    { key: "plan", icon: CoffeeIcon },
+    { key: "scan", icon: HandCoinsIcon },
+    { key: "split", icon: ReceiptIcon },
     { key: "settle", icon: ArrowsLeftRightIcon },
   ] as const;
 

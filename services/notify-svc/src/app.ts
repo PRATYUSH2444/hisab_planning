@@ -101,6 +101,39 @@ export async function processNotificationEvent(ev: NotifyEventPayload) {
   }
 }
 
+export async function notifyUsersDirect(params: {
+  recipientUserIds: string[];
+  title: string;
+  body: string;
+  emailSubject?: string;
+}) {
+  const targets = [...new Set(params.recipientUserIds.filter(Boolean))];
+  if (targets.length === 0) return;
+  const db = await getDb();
+  const rows = (await db.select().from(users).where(inArray(users.id, targets))).filter(
+    (u) => !u.email.startsWith("deleted."),
+  );
+  if (rows.length === 0) return;
+
+  const pushTokens = rows
+    .filter((r) => r.notifyPayment && Boolean(r.pushToken))
+    .map((r) => r.pushToken!);
+  await sendExpoPush(pushTokens, params.title, params.body);
+
+  if (!emailConfigured()) return;
+  const daily = await db.select().from(emailDaily).where(eq(emailDaily.day, today()));
+  let sentCount = daily[0]?.count ?? 0;
+
+  for (const u of rows) {
+    if (!u.notifyPayment) continue;
+    if (sentCount >= NOTIFY_DAILY_LIMIT) break;
+    const subject = params.emailSubject ?? params.title;
+    const html = `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px"><p style="font-weight:800;font-size:18px;margin:0 0 8px">hisab.</p><p style="margin:0;color:#27272a">${params.body}</p></div>`;
+    const ok = await sendEmail(u.email, { subject, html, text: params.body });
+    if (ok) sentCount += 1;
+  }
+}
+
 export function createNotifyApp() {
   const app = new Hono<ServiceEnv>();
 

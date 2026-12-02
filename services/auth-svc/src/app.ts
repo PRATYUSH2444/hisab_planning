@@ -1,7 +1,7 @@
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { LANGS, type AppConfig, type Lang, type User } from "@hisab/contracts";
 import { isCurrency } from "@hisab/core";
-import { emailOtps, getDb, sessions, tripMembers, users } from "@hisab/db";
+import { emailOtps, getDb, publicLinks, sessions, tripMembers, userContacts, users } from "@hisab/db";
 import { emailConfigured, sendLoginCode } from "@hisab/notify-svc";
 import { ApiError, attachErrorHandler, newId, readRawJson, requireUserId, sha256, type ServiceEnv } from "@hisab/service-kit";
 import { and, eq, isNull } from "drizzle-orm";
@@ -368,6 +368,13 @@ export function createAuthApp() {
     return c.json({});
   });
 
+  app.get("/auth/session", async (c) => {
+    const bearer = c.req.header("authorization")?.replace(/^Bearer\s+/i, "");
+    const token = bearer || getCookie(c, COOKIE);
+    const user = await resolveSessionUser(token);
+    return c.json<{ user: User | null }>({ user: user ? toUser(user) : null });
+  });
+
   app.get("/me", async (c) => {
     const userId = requireUserId(c);
     const db = await getDb();
@@ -421,7 +428,10 @@ export function createAuthApp() {
   app.delete("/me", async (c) => {
     const userId = requireUserId(c);
     const db = await getDb();
+    const now = Date.now();
     await db.delete(sessions).where(eq(sessions.userId, userId));
+    await db.delete(userContacts).where(eq(userContacts.userId, userId));
+    await db.update(publicLinks).set({ revokedAt: now }).where(eq(publicLinks.ownerId, userId));
     await db
       .update(users)
       .set({

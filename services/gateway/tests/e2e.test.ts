@@ -833,5 +833,24 @@ describe("Hisab Microservices E2E", () => {
     expect((await L("GET", `/ledger/loans/${loanId}`)).status).toBe(404);
     expect((await B("GET", `/ledger/loans/${loanId}`)).status).toBe(404);
     expect((await B("POST", `/ledger/loans/${loanId}/revert`)).status).toBe(403);
+
+    // 5. Session check returns 200 { user: null } unauthenticated, public-link labels use collection title,
+    // and DELETE /me revokes active public links
+    expect((await PUB("GET", "/auth/session")).status).toBe(200);
+    expect((await PUB("GET", "/auth/session")).body.user).toBeNull();
+    expect((await L("GET", "/auth/session")).body.user.id).toBe(lUser.id);
+
+    const pCol = await L("POST", "/ledger/collections", {
+      title: "Team Snacks",
+      mode: "open",
+      currency: "INR",
+    });
+    expect(pCol.status).toBe(201);
+    const linksList = await L("GET", "/ledger/public-links");
+    expect(linksList.body.some((lnk: any) => lnk.kind === "collection" && lnk.label === "Team Snacks")).toBe(true);
+
+    expect((await L("DELETE", "/me")).status).toBe(200);
+    const pubAfterDelete = await PUB("GET", `/public/${pCol.body.token}`);
+    expect(pubAfterDelete.body.status).toBe("revoked");
   }, 25_000);
 });

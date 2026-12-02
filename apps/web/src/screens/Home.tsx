@@ -473,15 +473,13 @@ export function Home() {
                     </button>
                   );
                 })}
-                {friendsList.length === 0 && (
-                  <input
-                    value={qaFriendName}
-                    onChange={(e) => setQaFriendName(e.target.value)}
-                    placeholder={t("finalSpec.friendsExtra.friendName")}
-                    className={cn(inputClass, "py-1.5 text-xs")}
-                  />
-                )}
               </div>
+              <input
+                value={qaFriendName}
+                onChange={(e) => setQaFriendName(e.target.value)}
+                placeholder={t("finalSpec.quickAdd.orTypeFriend")}
+                className={cn(inputClass, "mt-2 py-1.5 text-xs")}
+              />
             </div>
 
             <PrimaryButton

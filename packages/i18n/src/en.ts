@@ -1,7 +1,7 @@
 const en = {
   app: {
     name: "Hisab",
-    tagline: "Smart trip planning, receipt OCR & group expense splitting.",
+    tagline: "Friend money made clear — Chhota everyday splits & Bada group ledgers.",
   },
   nav: {
     main: "Main navigation",
@@ -63,7 +63,7 @@ const en = {
     tryDemo: "Instant Demo Access",
     demoButton: "Enter Demo Workspace",
     demoStarting: "Opening Demo…",
-    demoSubtitle: "Pre-loaded with trips, itemized splits, settlements & AI chat.",
+    demoSubtitle: "Explore live Chhota splits, Udhaar book, flat bills & receipt scans.",
     fillDemo: "Fill Demo Credentials",
     sendCode: "Send login code",
     changeEmail: "Change email",
@@ -77,10 +77,10 @@ const en = {
     resendIn: "Resend in {{seconds}}s",
     unavailable: "Sign-in is not configured on the server.",
     pillars: {
-      plan: "Plan Trips",
-      scan: "Scan Bills",
-      split: "Split Fairly",
-      settle: "Settle Fast",
+      plan: "Chhota Hisab",
+      scan: "Udhaar Book",
+      split: "Scan Bills",
+      settle: "Pay Links",
     },
   },
   home: {
@@ -577,6 +577,8 @@ const en = {
     settledAlready: "All settled up! Nothing pending right now.",
     payUpi: "Open UPI app ({{amount}})",
     orScanQr: "Scan UPI QR to pay",
+    copyUpi: "Copy UPI ID",
+    copiedUpi: "UPI ID copied",
     ivePaid: "I've paid",
     claimedTitle: "Payment marked for confirmation",
     claimedBody: "{{name}} has been notified. Balances update once they tap Confirm.",
@@ -700,13 +702,14 @@ const en = {
       searchEmpty: "Type a friend, group, or expense name to jump straight there.",
       notificationsTitle: "Today",
       notificationsEmpty: "Sab sorted! Nothing pending right now.",
-      upiPromptTitle: "Add your UPI ID",
-      upiPromptBody: "So friends can pay you in one tap from any Pay Link.",
+      upiPromptTitle: "Complete your quick setup",
+      upiPromptBody: "Set your UPI ID & default currency so friends can pay you in one tap.",
       upiPromptBtn: "Save UPI ID",
     },
     quickAdd: {
       title: "Quick Add",
       withWho: "With",
+      orTypeFriend: "+ New friend name (optional)",
       paidBy: "Paid by · Equal",
       addBtn: "Add",
       oneLineLabel: "One-line quick entry",
