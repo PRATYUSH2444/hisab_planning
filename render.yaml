@@ -6,11 +6,12 @@ databases:
 
 services:
   - type: web
-    name: hisab-api
+    name: hisab_planning
     env: node
     plan: free
-    buildCommand: pnpm install
-    startCommand: pnpm --filter @hisab/gateway start
+    autoDeploy: true
+    buildCommand: pnpm install --frozen-lockfile && pnpm run build
+    startCommand: node services/gateway/dist/server.mjs
     healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV

@@ -1,0 +1,22 @@
+name: Auto-Deploy Render on Push
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  trigger-render:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Render Deploy Hook
+        env:
+          RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK" ]; then
+            echo "::notice::Add RENDER_DEPLOY_HOOK in GitHub Repository Secrets (from Render Settings -> Deploy -> Deploy Hook) to auto-trigger Render even if Render's GitHub App webhook is disconnected."
+            exit 0
+          fi
+          curl -fsS --retry 2 -X POST "$RENDER_DEPLOY_HOOK"
+          echo "Triggered Render auto-deploy cleanly."
