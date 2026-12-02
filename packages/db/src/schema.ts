@@ -359,6 +359,8 @@ export const loans = pgTable(
     confirmedByCounterparty: boolean("confirmed_by_counterparty").notNull().default(false),
     status: text("status").notNull().default("pending_confirm"),
     confirmTokenHash: text("confirm_token_hash"),
+    deleteRequestedBy: text("delete_requested_by"),
+    deleteRequestedAt: bigint("delete_requested_at", { mode: "number" }),
     createdAt: bigint("created_at", { mode: "number" }).notNull(),
     updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
     deletedAt: bigint("deleted_at", { mode: "number" }),

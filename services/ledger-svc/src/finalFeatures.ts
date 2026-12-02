@@ -444,6 +444,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
         for (const l of matchingLoans) {
           const repId = newId();
           const amount = Math.abs(l.netMinor);
+          const viewerIsLender = l.netMinor > 0;
           await tx.insert(loanRepayments).values({
             id: repId,
             loanId: l.loanId,
@@ -452,19 +453,21 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
             method,
             note,
             enteredBy: userId,
-            status: "confirmed",
+            status: viewerIsLender ? "confirmed" : "pending",
             createdAt: now,
-            resolvedAt: now,
+            resolvedAt: viewerIsLender ? now : null,
           });
           await tx.insert(loanEvents).values({
             id: newId(),
             loanId: l.loanId,
             actorId: userId,
-            type: "repayment_confirmed",
+            type: viewerIsLender ? "repayment_confirmed" : "repayment_submitted",
             data: { repaymentId: repId, amount, via: "settle_all" },
             createdAt: now,
           });
-          await tx.update(loans).set({ status: "settled", updatedAt: now }).where(eq(loans.id, l.loanId));
+          if (viewerIsLender) {
+            await tx.update(loans).set({ status: "settled", updatedAt: now }).where(eq(loans.id, l.loanId));
+          }
           repaymentIds.push(repId);
         }
       });

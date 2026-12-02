@@ -544,6 +544,9 @@ export interface Loan {
   dueDate: string | null;
   confirmedByCounterparty: boolean;
   status: LoanStatus;
+  deleteRequestedBy?: string | null;
+  deleteRequestedAt?: number | null;
+  canConfirmDelete?: boolean;
   confirmLinkUrl?: string | null;
   viewerRole: "lender" | "borrower";
   canConfirm: boolean;
@@ -602,6 +605,7 @@ export type TodayItemKind =
   | "chillar_maaf_confirm"
   | "collection_claim_confirm"
   | "loan_confirm_needed"
+  | "loan_delete_confirm_needed"
   | "repayment_confirm_needed"
   | "recurring_due"
   | "loan_due_soon"

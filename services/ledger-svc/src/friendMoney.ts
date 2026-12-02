@@ -222,6 +222,9 @@ function formatLoanRow(
     dueDate: row.dueDate,
     confirmedByCounterparty: row.confirmedByCounterparty,
     status: row.status as LoanStatus,
+    deleteRequestedBy: row.deleteRequestedBy ?? null,
+    deleteRequestedAt: row.deleteRequestedAt ?? null,
+    canConfirmDelete: Boolean(row.deleteRequestedBy && row.deleteRequestedBy !== viewerUserId),
     viewerRole,
     canConfirm,
     repayments,
@@ -1158,16 +1161,136 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
     return c.json({ ok: true, forgivenMinor: remainingMinor, status: "forgiven" });
   });
 
+  app.post("/ledger/loans/:id/share-link", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const viewer = (await db.select().from(users).where(eq(users.id, userId)))[0];
+    if (!viewer) throw new ApiError(401, "not_signed_in");
+    const { loanRows } = await loadLoansForUser(userId, viewer.email);
+    const row = loanRows.find((r) => r.id === id);
+    if (!row) throw new ApiError(404, "not_found");
+
+    const rawToken = newId();
+    const tokenHash = await sha256(rawToken);
+    const now = Date.now();
+    const counterpartyName = row.lenderUserId === userId ? row.borrowerName : row.lenderName;
+
+    await db.insert(publicLinks).values({
+      tokenHash,
+      kind: "loan",
+      ownerId: userId,
+      targetType: "loan",
+      targetId: row.id,
+      meta: { counterpartyName, currency: row.currency },
+      expiresAt: now + 30 * DAY_MS,
+      revokedAt: null,
+      createdAt: now,
+      lastAccessedAt: null,
+    });
+
+    return c.json({ token: rawToken, url: `/loan/${rawToken}` }, 201);
+  });
+
   app.delete("/ledger/loans/:id", async (c) => {
     const userId = requireUserId(c);
     const id = c.req.param("id");
     const db = await getDb();
-    const row = (await db.select().from(loans).where(and(eq(loans.id, id), isNull(loans.deletedAt))))[0];
-    if (!row || (row.lenderUserId !== userId && row.borrowerUserId !== userId)) {
-      throw new ApiError(404, "not_found");
-    }
+    const viewer = (await db.select().from(users).where(eq(users.id, userId)))[0];
+    if (!viewer) throw new ApiError(401, "not_signed_in");
+    const { loanRows, repaymentsByLoan } = await loadLoansForUser(userId, viewer.email);
+    const row = loanRows.find((r) => r.id === id);
+    if (!row) throw new ApiError(404, "not_found");
 
     const now = Date.now();
+    // Unconfirmed / declined drafts can only be deleted by the creator who entered them.
+    if (!row.confirmedByCounterparty || row.status === "rejected") {
+      if (row.createdBy !== userId) {
+        throw new ApiError(403, "only_creator_can_delete_draft");
+      }
+      await db.transaction(async (tx) => {
+        await tx.update(loans).set({ deletedAt: now, updatedAt: now }).where(eq(loans.id, id));
+        await tx.insert(loanEvents).values({
+          id: newId(),
+          loanId: id,
+          actorId: userId,
+          type: "loan_deleted",
+          data: {},
+          createdAt: now,
+        });
+      });
+      return c.json({ ok: true, pendingMutualDelete: false, canUndoUntil: now + UNDO_WINDOW_MS });
+    }
+
+    const reps = repaymentsByLoan.get(row.id) ?? [];
+    const confirmedRepaid = reps.filter((r) => r.status === "confirmed").reduce((s, r) => s + r.amount, 0);
+    const { remainingMinor } = computeLoanMetrics({
+      principal: row.principal,
+      repaidMinor: confirmedRepaid,
+      forgivenMinor: row.forgivenMinor,
+    });
+
+    // Already settled or forgiven Udhaar (₹0 remaining) can be archived/deleted safely with 7-day undo.
+    if (remainingMinor === 0) {
+      await db.transaction(async (tx) => {
+        await tx.update(loans).set({ deletedAt: now, updatedAt: now }).where(eq(loans.id, id));
+        await tx.insert(loanEvents).values({
+          id: newId(),
+          loanId: id,
+          actorId: userId,
+          type: "loan_deleted",
+          data: { remainingMinor: 0 },
+          createdAt: now,
+        });
+      });
+      return c.json({ ok: true, pendingMutualDelete: false, canUndoUntil: now + UNDO_WINDOW_MS });
+    }
+
+    // Confirmed Udhaar with remaining balance and both parties known MUST have mutual confirmation.
+    const hasCounterpartyAccountOrEmail =
+      Boolean(row.lenderUserId && row.borrowerUserId && row.lenderUserId !== row.borrowerUserId) ||
+      Boolean(row.lenderEmail && row.borrowerEmail && row.lenderEmail.toLowerCase() !== row.borrowerEmail.toLowerCase());
+
+    if (hasCounterpartyAccountOrEmail || row.createdBy !== userId) {
+      if (row.deleteRequestedBy === userId) {
+        throw new ApiError(409, "delete_already_requested");
+      }
+      if (row.deleteRequestedBy && row.deleteRequestedBy !== userId) {
+        await db.transaction(async (tx) => {
+          await tx
+            .update(loans)
+            .set({ deletedAt: now, deleteRequestedBy: null, deleteRequestedAt: null, updatedAt: now })
+            .where(eq(loans.id, id));
+          await tx.insert(loanEvents).values({
+            id: newId(),
+            loanId: id,
+            actorId: userId,
+            type: "loan_deleted_mutual",
+            data: { requestedBy: row.deleteRequestedBy, confirmedBy: userId },
+            createdAt: now,
+          });
+        });
+        return c.json({ ok: true, pendingMutualDelete: false });
+      }
+
+      await db.transaction(async (tx) => {
+        await tx
+          .update(loans)
+          .set({ deleteRequestedBy: userId, deleteRequestedAt: now, updatedAt: now })
+          .where(eq(loans.id, id));
+        await tx.insert(loanEvents).values({
+          id: newId(),
+          loanId: id,
+          actorId: userId,
+          type: "delete_requested",
+          data: {},
+          createdAt: now,
+        });
+      });
+      return c.json({ ok: true, pendingMutualDelete: true, deleteRequestedBy: userId });
+    }
+
+    // Single-party offline record with no counterparty account/email (creator owns the record)
     await db.transaction(async (tx) => {
       await tx.update(loans).set({ deletedAt: now, updatedAt: now }).where(eq(loans.id, id));
       await tx.insert(loanEvents).values({
@@ -1179,7 +1302,67 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
         createdAt: now,
       });
     });
-    return c.json({ ok: true, canUndoUntil: now + UNDO_WINDOW_MS });
+    return c.json({ ok: true, pendingMutualDelete: false, canUndoUntil: now + UNDO_WINDOW_MS });
+  });
+
+  app.post("/ledger/loans/:id/confirm-delete", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const viewer = (await db.select().from(users).where(eq(users.id, userId)))[0];
+    if (!viewer) throw new ApiError(401, "not_signed_in");
+    const { loanRows } = await loadLoansForUser(userId, viewer.email);
+    const row = loanRows.find((r) => r.id === id);
+    if (!row) throw new ApiError(404, "not_found");
+    if (!row.deleteRequestedBy) throw new ApiError(400, "no_delete_request");
+    if (row.deleteRequestedBy === userId) throw new ApiError(403, "cannot_self_confirm_delete");
+
+    const now = Date.now();
+    await db.transaction(async (tx) => {
+      await tx
+        .update(loans)
+        .set({ deletedAt: now, deleteRequestedBy: null, deleteRequestedAt: null, updatedAt: now })
+        .where(eq(loans.id, id));
+      await tx.insert(loanEvents).values({
+        id: newId(),
+        loanId: id,
+        actorId: userId,
+        type: "loan_deleted_mutual",
+        data: { requestedBy: row.deleteRequestedBy, confirmedBy: userId },
+        createdAt: now,
+      });
+    });
+    return c.json({ ok: true, status: "deleted" });
+  });
+
+  app.post("/ledger/loans/:id/cancel-delete", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const viewer = (await db.select().from(users).where(eq(users.id, userId)))[0];
+    if (!viewer) throw new ApiError(401, "not_signed_in");
+    const { loanRows } = await loadLoansForUser(userId, viewer.email);
+    const row = loanRows.find((r) => r.id === id);
+    if (!row) throw new ApiError(404, "not_found");
+    if (!row.deleteRequestedBy) return c.json({ ok: true, status: row.status });
+
+    const now = Date.now();
+    const evType = row.deleteRequestedBy === userId ? "delete_cancelled" : "delete_rejected";
+    await db.transaction(async (tx) => {
+      await tx
+        .update(loans)
+        .set({ deleteRequestedBy: null, deleteRequestedAt: null, updatedAt: now })
+        .where(eq(loans.id, id));
+      await tx.insert(loanEvents).values({
+        id: newId(),
+        loanId: id,
+        actorId: userId,
+        type: evType,
+        data: {},
+        createdAt: now,
+      });
+    });
+    return c.json({ ok: true, status: row.status });
   });
 
   app.post("/ledger/loans/:id/revert", async (c) => {
@@ -1192,6 +1375,16 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
     }
     if (!row.deletedAt) throw new ApiError(400, "not_deleted");
     if (Date.now() - row.deletedAt > UNDO_WINDOW_MS) throw new ApiError(400, "undo_window_expired");
+
+    const evs = await db
+      .select()
+      .from(loanEvents)
+      .where(eq(loanEvents.loanId, id))
+      .orderBy(desc(loanEvents.createdAt))
+      .limit(3);
+    if (evs[0]?.type === "loan_deleted_mutual") {
+      throw new ApiError(403, "cannot_revert_mutual_delete");
+    }
 
     const now = Date.now();
     await db.transaction(async (tx) => {
@@ -1316,8 +1509,22 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
       }
     }
 
-    // 2. Incoming Udhaar loans needing mutual confirmation
+    // 2. Incoming Udhaar loans needing mutual confirmation OR mutual delete confirmation
     for (const row of ctx.loanRows) {
+      if (row.deleteRequestedBy && row.deleteRequestedBy !== userId) {
+        const otherName = row.lenderUserId === userId ? row.borrowerName : row.lenderName;
+        items.push({
+          id: `loan_delete:${row.id}`,
+          kind: "loan_delete_confirm_needed",
+          priority: 1,
+          title: `${otherName} requested to delete ${formatMoney(row.principal, row.currency, ctx.viewer.lang)} Udhaar`,
+          subtitle: "Both parties must agree before an active Udhaar is deleted",
+          currency: row.currency,
+          amountMinor: row.principal,
+          loanId: row.id,
+        });
+      }
+
       if (!row.confirmedByCounterparty && row.createdBy !== userId && row.status === "pending_confirm") {
         const otherName = row.lenderUserId === userId ? row.borrowerName : row.lenderName;
         items.push({

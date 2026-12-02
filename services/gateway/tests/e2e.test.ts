@@ -755,4 +755,83 @@ describe("Hisab Microservices E2E", () => {
     expect(delRes.status).toBe(200);
     expect((await U2("GET", "/me")).status).toBe(401);
   }, 30_000);
+
+  it("enforces mutual consent on Udhaar deletion & protects against unilateral borrower deletion or settle-all", async () => {
+    const tag = Date.now();
+    const L = makeClient(); // Lender
+    const B = makeClient(); // Borrower
+    const PUB = makeClient();
+
+    const lUser = await login(L, `lender-${tag}@test.hisab`);
+    const bUser = await login(B, `borrower-${tag}@test.hisab`);
+    await L("PATCH", "/me", { name: "Arjun" });
+    await B("PATCH", "/me", { name: "Vikram" });
+
+    // 1. Lender creates ₹1000 Udhaar -> Borrower cannot delete unconfirmed draft
+    const createRes = await L("POST", "/ledger/loans", {
+      direction: "lent",
+      counterpartyUserId: bUser.id,
+      counterpartyName: "Vikram",
+      counterpartyEmail: bUser.email,
+      currency: "INR",
+      principal: 100000,
+      note: "Laptop repair advance",
+      date: new Date().toISOString().slice(0, 10),
+    });
+    expect(createRes.status).toBe(201);
+    const loanId = createRes.body.id;
+
+    // Share link endpoint always works cleanly
+    const slRes = await L("POST", `/ledger/loans/${loanId}/share-link`);
+    expect(slRes.status).toBe(201);
+    expect((await PUB("GET", `/public/${slRes.body.token}`)).status).toBe(200);
+
+    // Borrower CANNOT delete creator's unconfirmed draft
+    const badDraftDel = await B("DELETE", `/ledger/loans/${loanId}`);
+    expect(badDraftDel.status).toBe(403);
+
+    // Borrower accepts Udhaar -> now active & confirmed
+    expect((await B("POST", `/ledger/loans/${loanId}/confirm`)).status).toBe(200);
+
+    // 2. Borrower tries to delete active Udhaar -> MUST NOT delete unilaterally!
+    const bReqDel = await B("DELETE", `/ledger/loans/${loanId}`);
+    expect(bReqDel.status).toBe(200);
+    expect(bReqDel.body.pendingMutualDelete).toBe(true);
+
+    // Borrower cannot self-confirm deletion
+    expect((await B("POST", `/ledger/loans/${loanId}/confirm-delete`)).status).toBe(403);
+    expect((await B("DELETE", `/ledger/loans/${loanId}`)).status).toBe(409);
+
+    // Loan MUST still exist in Lender's & Borrower's ledgers
+    const lLoan = await L("GET", `/ledger/loans/${loanId}`);
+    expect(lLoan.status).toBe(200);
+    expect(lLoan.body.remainingMinor).toBe(100000);
+    expect(lLoan.body.canConfirmDelete).toBe(true);
+
+    // Lender sees mutual delete request in Today feed
+    const lToday = await L("GET", "/ledger/today");
+    expect(lToday.body.some((it: any) => it.kind === "loan_delete_confirm_needed" && it.loanId === loanId)).toBe(true);
+
+    // Lender keeps loan active (declines delete request)
+    expect((await L("POST", `/ledger/loans/${loanId}/cancel-delete`)).status).toBe(200);
+    expect((await L("GET", `/ledger/loans/${loanId}`)).body.deleteRequestedBy).toBeNull();
+
+    // 3. Borrower CANNOT mark Udhaar settled via settle-all without lender confirming receipt
+    const bSettleAll = await B("POST", `/ledger/friends/${encodeURIComponent(`u:${lUser.id}`)}/settle-all`, {
+      currency: "INR",
+      method: "upi",
+    });
+    expect(bSettleAll.status).toBe(201);
+    const lAfterSettle = await L("GET", `/ledger/loans/${loanId}`);
+    expect(lAfterSettle.body.status).toBe("active");
+    expect(lAfterSettle.body.remainingMinor).toBe(100000);
+    expect(lAfterSettle.body.repayments[0].status).toBe("pending");
+
+    // 4. Both parties agree to delete -> permanent mutual deletion (cannot unilaterally revert)
+    expect((await L("DELETE", `/ledger/loans/${loanId}`)).body.pendingMutualDelete).toBe(true);
+    expect((await B("POST", `/ledger/loans/${loanId}/confirm-delete`)).status).toBe(200);
+    expect((await L("GET", `/ledger/loans/${loanId}`)).status).toBe(404);
+    expect((await B("GET", `/ledger/loans/${loanId}`)).status).toBe(404);
+    expect((await B("POST", `/ledger/loans/${loanId}/revert`)).status).toBe(403);
+  }, 25_000);
 });

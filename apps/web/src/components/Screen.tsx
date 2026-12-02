@@ -54,6 +54,7 @@ export function Screen({
       item.kind === "chillar_maaf_confirm" ||
       item.kind === "collection_claim_confirm" ||
       item.kind === "loan_confirm_needed" ||
+      item.kind === "loan_delete_confirm_needed" ||
       item.kind === "repayment_confirm_needed" ||
       item.kind === "recurring_due",
   ).length;

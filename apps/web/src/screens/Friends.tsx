@@ -209,6 +209,11 @@ export function Friends() {
                           {t("udhaar.notConfirmed")}
                         </span>
                       )}
+                      {l.deleteRequestedBy && (
+                        <span className="shrink-0 rounded border border-owe-600/40 bg-owe-50 px-1.5 py-0.5 text-[10px] font-bold text-owe-600">
+                          {t("udhaar.requestDelete")}
+                        </span>
+                      )}
                     </div>
                     <p className="truncate text-xs text-muted">{l.note || l.date}</p>
                   </div>

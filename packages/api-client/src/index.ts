@@ -606,8 +606,32 @@ export function useForgiveLoan() {
 
 export function useDeleteLoan() {
   return useMutation({
-    mutationFn: (loanId: string) => api<{ ok: boolean; canUndoUntil: number }>("DELETE", `/ledger/loans/${loanId}`),
+    mutationFn: (loanId: string) =>
+      api<{ ok: boolean; pendingMutualDelete?: boolean; deleteRequestedBy?: string; canUndoUntil?: number }>(
+        "DELETE",
+        `/ledger/loans/${loanId}`,
+      ),
     onSuccess: () => refresh(),
+  });
+}
+
+export function useConfirmDeleteLoan() {
+  return useMutation({
+    mutationFn: (loanId: string) => api<{ ok: boolean; status: string }>("POST", `/ledger/loans/${loanId}/confirm-delete`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useCancelDeleteLoan() {
+  return useMutation({
+    mutationFn: (loanId: string) => api<{ ok: boolean; status: string }>("POST", `/ledger/loans/${loanId}/cancel-delete`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useShareLoanLink() {
+  return useMutation({
+    mutationFn: (loanId: string) => api<{ token: string; url: string }>("POST", `/ledger/loans/${loanId}/share-link`),
   });
 }
 
