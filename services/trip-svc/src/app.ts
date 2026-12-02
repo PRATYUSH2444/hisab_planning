@@ -1,16 +1,16 @@
-import {
-  GROUP_TYPES,
-  itineraryInputSchema,
-  type Expense,
-  type FriendSuggestion,
-  type GroupType,
-  type InviteInfo,
-  type ItineraryItem,
-  type Member,
-  type Settlement,
-  type TripDetail,
-  type TripSummary,
+import type {
+  Expense,
+  FriendSuggestion,
+  GroupType,
+  InviteInfo,
+  ItineraryItem,
+  KittyEntry,
+  Member,
+  Settlement,
+  TripDetail,
+  TripSummary,
 } from "@hisab/contracts";
+import { GROUP_TYPES, itineraryInputSchema } from "@hisab/contracts";
 import { isCurrency } from "@hisab/core";
 import {
   activity,
@@ -18,6 +18,7 @@ import {
   expenseShares,
   getDb,
   itineraryItems,
+  kittyContributions,
   settlements,
   tripMembers,
   trips,
@@ -126,7 +127,7 @@ export function createTripApp() {
     if (myTrips.length === 0) return c.json<TripSummary[]>([]);
     const tripIds = myTrips.map((t) => t.trip.id);
 
-    const [allMembers, allExpenses, allShares, allSettlements] = await Promise.all([
+    const [allMembers, allExpenses, allShares, allSettlements, allKitty] = await Promise.all([
       db.select({ tripId: tripMembers.tripId }).from(tripMembers).where(inArray(tripMembers.tripId, tripIds)),
       db.select().from(expenses).where(and(inArray(expenses.tripId, tripIds), isNull(expenses.deletedAt))),
       db
@@ -141,6 +142,7 @@ export function createTripApp() {
         .innerJoin(expenses, eq(expenses.id, expenseShares.expenseId))
         .where(and(inArray(expenses.tripId, tripIds), isNull(expenses.deletedAt))),
       db.select().from(settlements).where(and(inArray(settlements.tripId, tripIds), isNull(settlements.deletedAt))),
+      db.select().from(kittyContributions).where(and(inArray(kittyContributions.tripId, tripIds), isNull(kittyContributions.deletedAt))),
     ]);
 
     const myMemberByTrip = new Map(myTrips.map((t) => [t.trip.id, t.myMemberId]));
@@ -176,6 +178,14 @@ export function createTripApp() {
       const myMem = myMemberByTrip.get(st.tripId);
       if (st.fromMember === myMem) addMine(st.tripId, st.currency, st.amount);
       if (st.toMember === myMem) addMine(st.tripId, st.currency, -st.amount);
+    }
+
+    for (const k of allKitty) {
+      if (k.memberId === k.holderMemberId) continue;
+      const myMem = myMemberByTrip.get(k.tripId);
+      const sign = k.kind === "deposit" ? 1 : -1;
+      if (k.memberId === myMem) addMine(k.tripId, k.currency, sign * k.amount);
+      if (k.holderMemberId === myMem) addMine(k.tripId, k.currency, -sign * k.amount);
     }
 
     return c.json<TripSummary[]>(
@@ -256,7 +266,7 @@ export function createTripApp() {
     const g = await loadTripForUser(c.req.param("id"), userId);
     const db = await getDb();
 
-    const [members, expenseRows, settlementRows, itinRows] = await Promise.all([
+    const [members, expenseRows, settlementRows, itinRows, kittyRows] = await Promise.all([
       loadTripMembers(g.id),
       db
         .select()
@@ -273,9 +283,15 @@ export function createTripApp() {
         .from(itineraryItems)
         .where(eq(itineraryItems.tripId, g.id))
         .orderBy(asc(itineraryItems.dayNumber), asc(itineraryItems.sortOrder), asc(itineraryItems.createdAt)),
+      db
+        .select()
+        .from(kittyContributions)
+        .where(and(eq(kittyContributions.tripId, g.id), isNull(kittyContributions.deletedAt)))
+        .orderBy(desc(kittyContributions.date), desc(kittyContributions.createdAt)),
     ]);
 
-    const expIds = expenseRows.map((e) => e.id);
+    const visibleExpenses = expenseRows.filter((e) => e.hiddenFromMember !== g.myMemberId);
+    const expIds = visibleExpenses.map((e) => e.id);
     const shareRows = expIds.length > 0 ? await db.select().from(expenseShares).where(inArray(expenseShares.expenseId, expIds)) : [];
     const sharesByExp = new Map<string, Expense["shares"]>();
     for (const s of shareRows) {
@@ -295,6 +311,7 @@ export function createTripApp() {
       inviteToken: g.inviteToken,
       createdBy: g.createdBy,
       myMemberId: g.myMemberId,
+      presets: g.presets ?? [],
       members,
       itinerary: itinRows.map(
         (i): ItineraryItem => ({
@@ -315,7 +332,7 @@ export function createTripApp() {
           startTime: i.startTime,
         }),
       ),
-      expenses: expenseRows.map(
+      expenses: visibleExpenses.map(
         (e): Expense => ({
           id: e.id,
           tripId: g.id,
@@ -327,6 +344,9 @@ export function createTripApp() {
           splitMode: e.splitMode,
           splitInputs: e.splitInputs,
           receiptKey: e.receiptKey,
+          fromKitty: e.fromKitty,
+          hiddenFromMember: e.hiddenFromMember,
+          pinTag: e.pinTag,
           shares: sharesByExp.get(e.id) ?? [],
         }),
       ),
@@ -341,6 +361,20 @@ export function createTripApp() {
           date: s.date,
           method: s.method,
           note: s.note,
+        }),
+      ),
+      kittyEntries: kittyRows.map(
+        (k): KittyEntry => ({
+          id: k.id,
+          tripId: k.tripId,
+          memberId: k.memberId,
+          holderMemberId: k.holderMemberId,
+          currency: k.currency,
+          amount: k.amount,
+          kind: k.kind,
+          note: k.note,
+          date: k.date,
+          createdAt: k.createdAt,
         }),
       ),
     });

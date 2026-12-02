@@ -11,6 +11,7 @@ import {
   BellRingingIcon,
   CaretRightIcon,
   CheckIcon,
+  CoffeeIcon,
   CopyIcon,
   HandCoinsIcon,
   LinkSimpleIcon,
@@ -23,6 +24,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useParams } from "react-router";
 import { Avatar } from "../components/Avatar";
+import { ChaiTabSheet } from "../components/ChaiTabSheet";
 import { NudgeSheet } from "../components/NudgeSheet";
 import { LoadError, Loading } from "../components/feedback";
 import { Card, Screen, SectionTitle } from "../components/Screen";
@@ -41,6 +43,7 @@ export function FriendDetail() {
   const [generatedLink, setGeneratedLink] = useState<{ url: string; currency: string; amount: number } | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const [nudgeOpen, setNudgeOpen] = useState(false);
+  const [chaiOpen, setChaiOpen] = useState(false);
 
   if (friendQuery.isPending) return <Screen back="/friends"><Loading /></Screen>;
   if (friendQuery.isError) {
@@ -167,6 +170,14 @@ export function FriendDetail() {
             <HandCoinsIcon size={15} weight="bold" />
             {t("friends.newUdhaar")}
           </Link>
+          <button
+            type="button"
+            onClick={() => setChaiOpen(true)}
+            className="inline-flex items-center justify-center gap-1.5 rounded-md border border-line bg-surface px-3 py-2.5 text-xs font-bold text-ink hover:border-ink/40"
+          >
+            <CoffeeIcon size={15} weight="bold" />
+            {t("chai.title")}
+          </button>
         </div>
       </Card>
 
@@ -331,6 +342,12 @@ export function FriendDetail() {
         amountMinor={positiveAmount}
         context={friend.groups[0]?.tripName || t("friends.udhaarLabel")}
         lastNudgeAt={friend.lastNudgeAt}
+      />
+
+      <ChaiTabSheet
+        open={chaiOpen}
+        onClose={() => setChaiOpen(false)}
+        defaultFriend={{ name: friend.name, email: friend.email, userId: friend.userId }}
       />
     </Screen>
   );

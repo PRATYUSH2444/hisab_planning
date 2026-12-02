@@ -13,6 +13,7 @@ import { loadTripForUser, loadTripMembers } from "@hisab/trip-svc";
 import { and, desc, eq, inArray, isNotNull, isNull, lt } from "drizzle-orm";
 import { Hono } from "hono";
 import { mountFriendMoneyRoutes, runWithIdempotency } from "./friendMoney";
+import { mountPhase5Routes } from "./phase5";
 import {
   createSignedReceiptUrl,
   deleteReceiptNow,
@@ -41,6 +42,12 @@ function validateExpenseShares(e: ExpenseInput, members: Member[]) {
   const owedTotal = shares.reduce((sum, s) => sum + s.owed, 0);
   if (paidTotal !== e.amount || owedTotal !== e.amount) throw new ApiError(400, "shares_do_not_add_up");
 
+  if (e.hiddenFromMember) {
+    if (!memberIds.has(e.hiddenFromMember)) throw new ApiError(400, "invalid_input");
+    const hiddenShare = shares.find((s) => s.memberId === e.hiddenFromMember);
+    if (hiddenShare) throw new ApiError(400, "cannot_charge_hidden_member");
+  }
+
   if (e.splitInputs) {
     for (const memberId of Object.keys(e.splitInputs)) {
       if (!memberIds.has(memberId)) throw new ApiError(400, "invalid_input");
@@ -50,21 +57,28 @@ function validateExpenseShares(e: ExpenseInput, members: Member[]) {
 }
 
 function buildExpenseActivity(
-  e: Pick<ExpenseInput, "description" | "amount" | "currency" | "shares">,
+  e: Pick<ExpenseInput, "description" | "amount" | "currency" | "shares" | "hiddenFromMember">,
   members: Member[],
 ): { data: ActivityData; userIds: string[] } {
   const userOf = new Map(members.map((m) => [m.id, m.userId]));
+  const hiddenFromUserId = e.hiddenFromMember ? userOf.get(e.hiddenFromMember) ?? null : null;
   const nets: Record<string, number> = {};
   const userIds: string[] = [];
   for (const s of e.shares) {
     const uid = userOf.get(s.memberId) ?? null;
-    if (uid) {
+    if (uid && uid !== hiddenFromUserId) {
       userIds.push(uid);
       nets[uid] = s.paid - s.owed;
     }
   }
   return {
-    data: { description: e.description, amount: e.amount, currency: e.currency, nets },
+    data: {
+      description: e.description,
+      amount: e.amount,
+      currency: e.currency,
+      nets,
+      ...(hiddenFromUserId ? { hiddenFromUserId } : {}),
+    },
     userIds,
   };
 }
@@ -158,6 +172,9 @@ export function createLedgerApp() {
           splitMode: body.splitMode,
           splitInputs: body.splitInputs ?? null,
           receiptKey: body.receiptKey ?? null,
+          fromKitty: body.fromKitty ?? false,
+          hiddenFromMember: body.hiddenFromMember ?? null,
+          pinTag: body.pinTag ?? null,
           createdBy: userId,
           createdAt: now,
           updatedAt: now,
@@ -222,6 +239,9 @@ export function createLedgerApp() {
           splitMode: body.splitMode,
           splitInputs: body.splitInputs ?? null,
           receiptKey: body.receiptKey ?? existing.receiptKey,
+          fromKitty: body.fromKitty ?? existing.fromKitty,
+          hiddenFromMember: body.hiddenFromMember !== undefined ? body.hiddenFromMember : existing.hiddenFromMember,
+          pinTag: body.pinTag !== undefined ? body.pinTag : existing.pinTag,
           updatedAt: now,
         })
         .where(eq(expenses.id, id));
@@ -447,7 +467,9 @@ export function createLedgerApp() {
       .orderBy(desc(activity.createdAt))
       .limit(100);
 
-    const visible = rows.filter((r) => r.tripDeletedAt === null || r.type === "group_deleted");
+    const visible = rows.filter(
+      (r) => (r.tripDeletedAt === null || r.type === "group_deleted") && r.data.hiddenFromUserId !== userId,
+    );
     const expIds = visible.map((r) => r.data.expenseId).filter((x): x is string => Boolean(x));
     const payIds = visible.map((r) => r.data.paymentId).filter((x): x is string => Boolean(x));
 
@@ -513,6 +535,7 @@ export function createLedgerApp() {
   });
 
   mountFriendMoneyRoutes(app);
+  mountPhase5Routes(app);
 
   return attachErrorHandler(app);
 }

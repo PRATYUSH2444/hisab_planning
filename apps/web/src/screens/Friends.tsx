@@ -2,6 +2,7 @@ import { useFriendLedgers, useLoans } from "@hisab/api-client";
 import { formatMoney } from "@hisab/core";
 import {
   CaretRightIcon,
+  CoffeeIcon,
   HandCoinsIcon,
   MagnifyingGlassIcon,
   PlusIcon,
@@ -10,6 +11,7 @@ import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { Avatar } from "../components/Avatar";
+import { ChaiTabSheet } from "../components/ChaiTabSheet";
 import { inputClass } from "../components/controls";
 import { EmptyState, LoadError, Loading } from "../components/feedback";
 import { Card, Screen, SectionTitle } from "../components/Screen";
@@ -23,6 +25,7 @@ export function Friends() {
   const loans = useLoans();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<FilterKind>("all");
+  const [chaiOpen, setChaiOpen] = useState(false);
 
   const filtered = useMemo(() => {
     const list = friends.data ?? [];
@@ -46,15 +49,25 @@ export function Friends() {
 
   return (
     <Screen tabs>
-      <div className="mb-3 flex items-center justify-between px-1">
+      <div className="mb-3 flex items-center justify-between gap-2 px-1">
         <h1 className="text-2xl font-extrabold tracking-tight text-ink">{t("friends.title")}</h1>
-        <Link
-          to="/loans/new"
-          className="inline-flex items-center gap-1.5 rounded-md bg-ink px-3.5 py-2 text-xs font-bold text-canvas transition hover:opacity-90"
-        >
-          <PlusIcon size={14} weight="bold" />
-          {t("friends.newUdhaar")}
-        </Link>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setChaiOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-saffron-400 bg-saffron-100 px-3 py-2 text-xs font-bold text-saffron-700 transition hover:opacity-90"
+          >
+            <CoffeeIcon size={14} weight="bold" />
+            {t("chai.title")}
+          </button>
+          <Link
+            to="/loans/new"
+            className="inline-flex items-center gap-1.5 rounded-md bg-ink px-3 py-2 text-xs font-bold text-canvas transition hover:opacity-90"
+          >
+            <PlusIcon size={14} weight="bold" />
+            {t("friends.newUdhaar")}
+          </Link>
+        </div>
       </div>
 
       {/* Search & Filter */}
@@ -202,6 +215,8 @@ export function Friends() {
           )}
         </section>
       )}
+
+      <ChaiTabSheet open={chaiOpen} onClose={() => setChaiOpen(false)} />
     </Screen>
   );
 }

@@ -32,20 +32,23 @@ import {
   expenseShares,
   getDb,
   idempotencyKeys,
+  kittyContributions,
   loanEvents,
   loanRepayments,
   loans,
   nudgeLogs,
   payClaims,
   publicLinks,
+  recurringBills,
   settlements,
   tripMembers,
   trips,
   users,
 } from "@hisab/db";
 import { ApiError, cacheGet, cacheSet, newId, readBody, requireUserId, sha256, type ServiceEnv } from "@hisab/service-kit";
-import { and, desc, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, lte, or } from "drizzle-orm";
 import type { Hono } from "hono";
+import { materializeFixedRecurringForTrips } from "./phase5";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const UNDO_WINDOW_MS = 7 * DAY_MS;
@@ -209,6 +212,7 @@ function formatLoanRow(
     pendingRepaidMinor: pendingRepaid,
     forgivenMinor: row.forgivenMinor,
     remainingMinor,
+    tag: row.tag,
     note: row.note,
     date: row.date,
     dueDate: row.dueDate,
@@ -240,11 +244,12 @@ async function loadViewerFriendContext(viewerUserId: string) {
   const userById = new Map<string, typeof users.$inferSelect>();
 
   if (tripIds.length > 0) {
-    const [tripRows, allMembers, expRows, setRows] = await Promise.all([
+    const [tripRows, allMembers, expRows, setRows, kittyRows] = await Promise.all([
       db.select().from(trips).where(and(inArray(trips.id, tripIds), isNull(trips.deletedAt))),
       db.select().from(tripMembers).where(inArray(tripMembers.tripId, tripIds)),
       db.select().from(expenses).where(and(inArray(expenses.tripId, tripIds), isNull(expenses.deletedAt))),
       db.select().from(settlements).where(and(inArray(settlements.tripId, tripIds), isNull(settlements.deletedAt))),
+      db.select().from(kittyContributions).where(and(inArray(kittyContributions.tripId, tripIds), isNull(kittyContributions.deletedAt))),
     ]);
 
     const expIds = expRows.map((e) => e.id);
@@ -290,9 +295,18 @@ async function loadViewerFriendContext(viewerUserId: string) {
       expenses: expRows
         .filter((e) => e.tripId === t.id)
         .map((e) => ({ currency: e.currency, shares: sharesByExp.get(e.id) ?? [] })),
-      settlements: setRows
-        .filter((s) => s.tripId === t.id)
-        .map((s) => ({ currency: s.currency, from: s.fromMember, to: s.toMember, amount: s.amount })),
+      settlements: [
+        ...setRows
+          .filter((s) => s.tripId === t.id)
+          .map((s) => ({ currency: s.currency, from: s.fromMember, to: s.toMember, amount: s.amount })),
+        ...kittyRows
+          .filter((k) => k.tripId === t.id && k.memberId !== k.holderMemberId)
+          .map((k) =>
+            k.kind === "deposit"
+              ? { currency: k.currency, from: k.memberId, to: k.holderMemberId, amount: k.amount }
+              : { currency: k.currency, from: k.holderMemberId, to: k.memberId, amount: k.amount },
+          ),
+      ],
     }));
   }
 
@@ -1143,10 +1157,48 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
   // -------------------------------------------------------------------------
   app.get("/ledger/today", async (c) => {
     const userId = requireUserId(c);
+    const db = await getDb();
+    const myTripRows = await db.select({ tripId: tripMembers.tripId }).from(tripMembers).where(eq(tripMembers.userId, userId));
+    const myTripIds = [...new Set(myTripRows.map((m) => m.tripId))];
+    if (myTripIds.length > 0) {
+      await materializeFixedRecurringForTrips(myTripIds);
+    }
+
     const ctx = await loadViewerFriendContext(userId);
     const items: TodayItem[] = [];
     const now = Date.now();
+    const todayDate = new Date(now).toISOString().slice(0, 10);
     const soonIso = new Date(now + 3 * DAY_MS).toISOString().slice(0, 10);
+
+    // Variable recurring bills due (e.g. Monthly Bijli / Gas bill needing amount confirmation)
+    if (myTripIds.length > 0) {
+      const dueVar = await db
+        .select()
+        .from(recurringBills)
+        .where(
+          and(
+            inArray(recurringBills.tripId, myTripIds),
+            eq(recurringBills.isVariable, true),
+            eq(recurringBills.paused, false),
+            lte(recurringBills.nextDueDate, todayDate),
+          ),
+        );
+      const groupNameById = new Map(ctx.groups.map((g) => [g.id, g.name]));
+      for (const b of dueVar) {
+        items.push({
+          id: `rec:${b.id}`,
+          kind: "recurring_due",
+          priority: 3,
+          title: `${b.title} is due`,
+          subtitle: `${groupNameById.get(b.tripId) ?? "Group"} · Enter this month's amount`,
+          currency: b.currency,
+          amountMinor: b.amount ?? undefined,
+          recurringId: b.id,
+          tripId: b.tripId,
+          dueDate: b.nextDueDate,
+        });
+      }
+    }
 
     // 1. Incoming Pay Claims needing confirmation
     for (const claim of ctx.claims) {

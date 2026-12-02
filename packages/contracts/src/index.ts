@@ -24,6 +24,18 @@ export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 export const SPLIT_MODES = ["equal", "exact", "percent", "shares"] as const;
 export type SplitMode = (typeof SPLIT_MODES)[number];
 
+export const PIN_TAGS = ["warranty", "ticket", "rent"] as const;
+export type PinTag = (typeof PIN_TAGS)[number];
+
+export const QUICK_TAB_TAGS = ["chai", "auto", "snacks", "lunch", "other"] as const;
+export type QuickTabTag = (typeof QUICK_TAB_TAGS)[number];
+
+export interface SplitPreset {
+  id: string;
+  name: string;
+  memberIds: string[];
+}
+
 export const LANGS = ["en", "hi"] as const;
 export type Lang = (typeof LANGS)[number];
 
@@ -98,6 +110,9 @@ export interface Expense {
   splitMode: SplitMode;
   splitInputs: Record<string, number> | null;
   receiptKey?: string | null;
+  fromKitty?: boolean;
+  hiddenFromMember?: string | null;
+  pinTag?: PinTag | null;
   shares: Share[];
 }
 
@@ -112,6 +127,9 @@ export const expenseInputSchema = z.object({
   splitMode: z.enum(SPLIT_MODES),
   splitInputs: z.record(z.string(), z.number().min(0).max(1_000_000)).nullable().optional(),
   receiptKey: z.string().max(255).nullable().optional(),
+  fromKitty: z.boolean().optional(),
+  hiddenFromMember: z.string().max(60).nullable().optional(),
+  pinTag: z.enum(PIN_TAGS).nullable().optional(),
   idempotencyKey: z.string().min(6).max(120).optional(),
   shares: z
     .array(
@@ -218,10 +236,12 @@ export interface TripDetail {
   inviteToken: string;
   createdBy: string;
   myMemberId: string;
+  presets?: SplitPreset[];
   members: Member[];
   itinerary: ItineraryItem[];
   expenses: Expense[];
   settlements: Settlement[];
+  kittyEntries?: KittyEntry[];
 }
 
 export interface InviteInfo {
@@ -250,6 +270,7 @@ export interface ActivityData {
   expenseId?: string;
   paymentId?: string;
   userId?: string | null;
+  hiddenFromUserId?: string | null;
   description?: string;
   nets?: Record<string, number>;
   amount?: number;
@@ -512,6 +533,7 @@ export interface Loan {
   pendingRepaidMinor: number;
   forgivenMinor: number;
   remainingMinor: number;
+  tag?: string | null;
   note: string | null;
   date: string;
   dueDate: string | null;
@@ -549,6 +571,7 @@ export interface PublicLoanDetail {
   currency: string;
   principal: number;
   remainingMinor: number;
+  tag?: string | null;
   note: string | null;
   date: string;
   dueDate: string | null;
@@ -573,6 +596,7 @@ export type TodayItemKind =
   | "pay_claim_confirm"
   | "loan_confirm_needed"
   | "repayment_confirm_needed"
+  | "recurring_due"
   | "loan_due_soon"
   | "nudge_ready"
   | "you_owe_friend"
@@ -590,6 +614,128 @@ export interface TodayItem {
   loanId?: string;
   claimId?: string;
   repaymentId?: string;
+  recurringId?: string;
+  tripId?: string;
   dueDate?: string;
 }
+
+// ---------------------------------------------------------------------------
+// Phase 5 — Chai Tab, Recurring + Baari Turns, Kitty/Gullak, Presets, Wrap-up
+// ---------------------------------------------------------------------------
+
+export const quickTabInputSchema = z.object({
+  direction: z.enum(["they_owe", "i_owe"]),
+  counterpartyUserId: z.string().min(1).max(60).nullable().optional(),
+  counterpartyName: z.string().trim().min(1).max(80),
+  counterpartyEmail: z.string().trim().email().max(160).nullable().optional(),
+  currency: currencySchema,
+  amount: minorAmountSchema,
+  tag: z.enum(QUICK_TAB_TAGS).default("chai"),
+  note: z.string().trim().max(120).nullable().optional(),
+  idempotencyKey: z.string().min(6).max(120).optional(),
+});
+export type QuickTabInput = z.infer<typeof quickTabInputSchema>;
+
+export const recurringBillInputSchema = z.object({
+  title: z.string().trim().min(1).max(100),
+  category: z.enum(CATEGORIES).default("utilities"),
+  currency: currencySchema,
+  amount: minorAmountSchema.nullable().optional(),
+  isVariable: z.boolean().default(false),
+  cadence: z.enum(["weekly", "monthly"]),
+  dayOfPeriod: z.number().int().min(0).max(31).default(1),
+  paidByMember: z.string().min(1).max(60),
+  memberIds: z.array(z.string().min(1).max(60)).min(1),
+  nextDueDate: isoDateSchema,
+});
+export type RecurringBillInput = z.infer<typeof recurringBillInputSchema>;
+
+export interface RecurringBill {
+  id: string;
+  tripId: string;
+  title: string;
+  category: Category;
+  currency: string;
+  amount: number | null;
+  isVariable: boolean;
+  cadence: "weekly" | "monthly";
+  dayOfPeriod: number;
+  paidByMember: string;
+  memberIds: string[];
+  nextDueDate: string;
+  lastPostedDate: string | null;
+  paused: boolean;
+  createdAt: number;
+}
+
+export const turnTrackerInputSchema = z.object({
+  title: z.string().trim().min(1).max(80),
+  memberIds: z.array(z.string().min(1).max(60)).min(2),
+});
+export type TurnTrackerInput = z.infer<typeof turnTrackerInputSchema>;
+
+export interface TurnTracker {
+  id: string;
+  tripId: string;
+  title: string;
+  memberIds: string[];
+  currentIndex: number;
+  currentMemberId: string;
+  lastDoneAt: number | null;
+  lastDoneBy: string | null;
+  createdAt: number;
+}
+
+export const kittyEntryInputSchema = z.object({
+  memberId: z.string().min(1).max(60),
+  holderMemberId: z.string().min(1).max(60),
+  currency: currencySchema,
+  amount: minorAmountSchema,
+  kind: z.enum(["deposit", "refund"]).default("deposit"),
+  note: z.string().trim().max(160).nullable().optional(),
+  date: isoDateSchema,
+  idempotencyKey: z.string().min(6).max(120).optional(),
+});
+export type KittyEntryInput = z.infer<typeof kittyEntryInputSchema>;
+
+export interface KittyEntry {
+  id: string;
+  tripId: string;
+  memberId: string;
+  holderMemberId: string;
+  currency: string;
+  amount: number;
+  kind: "deposit" | "refund";
+  note: string | null;
+  date: string;
+  createdAt: number;
+}
+
+export interface KittySummary {
+  holderMemberId: string | null;
+  totalsByCurrency: Record<
+    string,
+    { deposited: number; spent: number; refunded: number; remaining: number }
+  >;
+  entries: KittyEntry[];
+}
+
+export interface WrapupTransferItem {
+  fromMemberId: string;
+  fromName: string;
+  toMemberId: string;
+  toName: string;
+  currency: string;
+  amount: number;
+  payLinkUrl?: string | null;
+}
+
+export interface WrapupSummary {
+  tripId: string;
+  tripName: string;
+  totalSpentByCurrency: Record<string, number>;
+  transfers: WrapupTransferItem[];
+  shareText: string;
+}
+
 

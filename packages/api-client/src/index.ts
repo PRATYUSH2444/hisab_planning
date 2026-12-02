@@ -11,6 +11,8 @@ import type {
   FriendSuggestion,
   GroupType,
   InviteInfo,
+  KittyEntryInput,
+  KittySummary,
   Loan,
   LoanInput,
   LoanUpdateInput,
@@ -21,12 +23,19 @@ import type {
   PublicLinkSummary,
   PublicLoanDetail,
   PublicPayDetail,
+  QuickTabInput,
+  RecurringBill,
+  RecurringBillInput,
   RepaymentInput,
   SettlementInput,
+  SplitPreset,
   TodayItem,
   TripDetail,
   TripSummary,
+  TurnTracker,
+  TurnTrackerInput,
   User,
+  WrapupSummary,
 } from "@hisab/contracts";
 import { netBalances, pairwiseDebts, simplifyDebts, type Transfer } from "@hisab/core";
 import { QueryClient, useMutation, useQuery } from "@tanstack/react-query";
@@ -215,6 +224,10 @@ function refresh(tripId?: string) {
     queryClient.invalidateQueries({ queryKey: ["today"] }),
     queryClient.invalidateQueries({ queryKey: ["publicLinks"] }),
     tripId ? queryClient.invalidateQueries({ queryKey: ["trip", tripId] }) : null,
+    tripId ? queryClient.invalidateQueries({ queryKey: ["recurring", tripId] }) : null,
+    tripId ? queryClient.invalidateQueries({ queryKey: ["turns", tripId] }) : null,
+    tripId ? queryClient.invalidateQueries({ queryKey: ["kitty", tripId] }) : null,
+    tripId ? queryClient.invalidateQueries({ queryKey: ["wrapup", tripId] }) : null,
   ]);
 }
 
@@ -374,7 +387,12 @@ export interface TripLedger {
 }
 
 export function tripLedger(trip: TripDetail, simplify: boolean): TripLedger {
-  const currencies = new Set([...trip.expenses.map((e) => e.currency), ...trip.settlements.map((s) => s.currency)]);
+  const kittyRows = trip.kittyEntries ?? [];
+  const currencies = new Set([
+    ...trip.expenses.map((e) => e.currency),
+    ...trip.settlements.map((s) => s.currency),
+    ...kittyRows.map((k) => k.currency),
+  ]);
   const result: TripLedger = { transfers: {}, rawCount: {}, mine: {} };
   for (const cur of currencies) {
     const expenses = trip.expenses
@@ -383,7 +401,16 @@ export function tripLedger(trip: TripDetail, simplify: boolean): TripLedger {
         paid: Object.fromEntries(e.shares.map((s) => [s.memberId, s.paid])),
         owed: Object.fromEntries(e.shares.map((s) => [s.memberId, s.owed])),
       }));
-    const payments = trip.settlements.filter((s) => s.currency === cur);
+    const payments = [
+      ...trip.settlements.filter((s) => s.currency === cur),
+      ...kittyRows
+        .filter((k) => k.currency === cur && k.memberId !== k.holderMemberId)
+        .map((k) =>
+          k.kind === "deposit"
+            ? { from: k.memberId, to: k.holderMemberId, amount: k.amount }
+            : { from: k.holderMemberId, to: k.memberId, amount: k.amount },
+        ),
+    ];
     const net = netBalances(expenses, payments);
     const raw = pairwiseDebts(expenses, payments);
     result.rawCount[cur] = raw.length;
@@ -600,5 +627,135 @@ export function useSubmitPublicLoanConfirm(token: string) {
         { action },
       ),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["publicLink", token] }),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Phase 5 — Chai Tab, Recurring + Baari, Kitty/Gullak, Presets, Wrap-up
+// ---------------------------------------------------------------------------
+
+export function useCreateQuickTab() {
+  return useMutation({
+    mutationFn: (input: QuickTabInput) =>
+      api<{ id: string; tag: string; note: string }>("POST", "/ledger/quick-tab", {
+        ...input,
+        idempotencyKey: input.idempotencyKey ?? makeIdemKey(),
+      }),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useRecurringBills(tripId: string | undefined) {
+  return useQuery({
+    queryKey: ["recurring", tripId],
+    queryFn: () => api<RecurringBill[]>("GET", `/trips/${tripId}/recurring`),
+    enabled: Boolean(tripId),
+  });
+}
+
+export function useCreateRecurringBill(tripId: string) {
+  return useMutation({
+    mutationFn: (input: RecurringBillInput) => api<{ id: string }>("POST", `/trips/${tripId}/recurring`, input),
+    onSuccess: () => refresh(tripId),
+  });
+}
+
+export function usePostRecurringBill(tripId?: string) {
+  return useMutation({
+    mutationFn: ({ id, amount }: { id: string; amount?: number }) =>
+      api<{ ok: boolean; expenseId: string }>("POST", `/recurring/${id}/post`, amount ? { amount } : {}),
+    onSuccess: () => refresh(tripId),
+  });
+}
+
+export function useToggleRecurringBill(tripId: string) {
+  return useMutation({
+    mutationFn: ({ id, paused }: { id: string; paused: boolean }) =>
+      api("PATCH", `/recurring/${id}`, { paused }),
+    onSuccess: () => refresh(tripId),
+  });
+}
+
+export function useDeleteRecurringBill(tripId: string) {
+  return useMutation({
+    mutationFn: (id: string) => api("DELETE", `/recurring/${id}`),
+    onSuccess: () => refresh(tripId),
+  });
+}
+
+export function useTurnTrackers(tripId: string | undefined) {
+  return useQuery({
+    queryKey: ["turns", tripId],
+    queryFn: () => api<TurnTracker[]>("GET", `/trips/${tripId}/turns`),
+    enabled: Boolean(tripId),
+  });
+}
+
+export function useCreateTurnTracker(tripId: string) {
+  return useMutation({
+    mutationFn: (input: TurnTrackerInput) => api<{ id: string }>("POST", `/trips/${tripId}/turns`, input),
+    onSuccess: () => refresh(tripId),
+  });
+}
+
+export function useAdvanceTurn(tripId: string) {
+  return useMutation({
+    mutationFn: (id: string) => api<{ ok: boolean; currentIndex: number; currentMemberId: string }>("POST", `/turns/${id}/next`),
+    onSuccess: () => refresh(tripId),
+  });
+}
+
+export function useDeleteTurnTracker(tripId: string) {
+  return useMutation({
+    mutationFn: (id: string) => api("DELETE", `/turns/${id}`),
+    onSuccess: () => refresh(tripId),
+  });
+}
+
+export function useKitty(tripId: string | undefined) {
+  return useQuery({
+    queryKey: ["kitty", tripId],
+    queryFn: () => api<KittySummary>("GET", `/trips/${tripId}/kitty`),
+    enabled: Boolean(tripId),
+  });
+}
+
+export function useAddKittyEntry(tripId: string) {
+  return useMutation({
+    mutationFn: (input: KittyEntryInput) =>
+      api<{ id: string }>("POST", `/trips/${tripId}/kitty`, {
+        ...input,
+        idempotencyKey: input.idempotencyKey ?? makeIdemKey(),
+      }),
+    onSuccess: () => refresh(tripId),
+  });
+}
+
+export function useRefundAllKitty(tripId: string) {
+  return useMutation({
+    mutationFn: (currency?: string) => api("POST", `/trips/${tripId}/kitty/refund-all`, currency ? { currency } : {}),
+    onSuccess: () => refresh(tripId),
+  });
+}
+
+export function useDeleteKittyEntry(tripId: string) {
+  return useMutation({
+    mutationFn: (id: string) => api("DELETE", `/kitty/${id}`),
+    onSuccess: () => refresh(tripId),
+  });
+}
+
+export function useSavePresets(tripId: string) {
+  return useMutation({
+    mutationFn: (presets: SplitPreset[]) => api<{ ok: boolean; presets: SplitPreset[] }>("PATCH", `/trips/${tripId}/presets`, { presets }),
+    onSuccess: () => refresh(tripId),
+  });
+}
+
+export function useWrapup(tripId: string | undefined, enabled = true) {
+  return useQuery({
+    queryKey: ["wrapup", tripId],
+    queryFn: () => api<WrapupSummary>("GET", `/trips/${tripId}/wrapup`),
+    enabled: Boolean(tripId) && enabled,
   });
 }

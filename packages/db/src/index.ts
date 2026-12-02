@@ -263,6 +263,58 @@ CREATE TABLE IF NOT EXISTS nudge_logs (
   created_at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS nudge_logs_user_friend_idx ON nudge_logs(from_user_id, friend_key, created_at);
+ALTER TABLE trips ADD COLUMN IF NOT EXISTS presets JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS from_kitty BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS hidden_from_member TEXT;
+ALTER TABLE expenses ADD COLUMN IF NOT EXISTS pin_tag TEXT;
+ALTER TABLE loans ADD COLUMN IF NOT EXISTS tag TEXT;
+CREATE TABLE IF NOT EXISTS recurring_bills (
+  id TEXT PRIMARY KEY,
+  trip_id TEXT NOT NULL REFERENCES trips(id),
+  title TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'utilities',
+  currency TEXT NOT NULL,
+  amount BIGINT,
+  is_variable BOOLEAN NOT NULL DEFAULT false,
+  cadence TEXT NOT NULL DEFAULT 'monthly',
+  day_of_period INTEGER NOT NULL DEFAULT 1,
+  paid_by_member TEXT NOT NULL,
+  member_ids JSONB NOT NULL,
+  next_due_date TEXT NOT NULL,
+  last_posted_date TEXT,
+  paused BOOLEAN NOT NULL DEFAULT false,
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS recurring_bills_trip_idx ON recurring_bills(trip_id, next_due_date);
+CREATE TABLE IF NOT EXISTS turn_trackers (
+  id TEXT PRIMARY KEY,
+  trip_id TEXT NOT NULL REFERENCES trips(id),
+  title TEXT NOT NULL,
+  member_ids JSONB NOT NULL,
+  current_index INTEGER NOT NULL DEFAULT 0,
+  last_done_at BIGINT,
+  last_done_by TEXT,
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at BIGINT NOT NULL,
+  deleted_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS turn_trackers_trip_idx ON turn_trackers(trip_id);
+CREATE TABLE IF NOT EXISTS kitty_contributions (
+  id TEXT PRIMARY KEY,
+  trip_id TEXT NOT NULL REFERENCES trips(id),
+  member_id TEXT NOT NULL REFERENCES trip_members(id),
+  holder_member_id TEXT NOT NULL REFERENCES trip_members(id),
+  currency TEXT NOT NULL,
+  amount BIGINT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'deposit',
+  note TEXT,
+  date TEXT NOT NULL,
+  created_by TEXT NOT NULL REFERENCES users(id),
+  created_at BIGINT NOT NULL,
+  deleted_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS kitty_trip_idx ON kitty_contributions(trip_id, created_at);
 `;
 
 let cachedDb: HisabDb | null = null;

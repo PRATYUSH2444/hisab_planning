@@ -302,3 +302,22 @@ export function aggregateFriendLedgers(params: {
 
   return result;
 }
+
+export function advanceRecurringDate(
+  isoDate: string,
+  cadence: "weekly" | "monthly",
+  dayOfPeriod: number,
+): string {
+  const [y, m, d] = isoDate.split("-").map(Number);
+  const base = new Date(Date.UTC(y!, m! - 1, d!));
+  if (cadence === "weekly") {
+    base.setUTCDate(base.getUTCDate() + 7);
+    return base.toISOString().slice(0, 10);
+  }
+  const targetMonth = base.getUTCMonth() + 1;
+  const targetYear = base.getUTCFullYear() + Math.floor(targetMonth / 12);
+  const normMonth = targetMonth % 12;
+  const maxDaysInMonth = new Date(Date.UTC(targetYear, normMonth + 1, 0)).getUTCDate();
+  const clampedDay = Math.min(Math.max(1, dayOfPeriod || d!), maxDaysInMonth);
+  return new Date(Date.UTC(targetYear, normMonth, clampedDay)).toISOString().slice(0, 10);
+}

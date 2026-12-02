@@ -9,5 +9,14 @@
   "theme_color": "#F6F5F1",
   "icons": [
     { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }
-  ]
+  ],
+  "share_target": {
+    "action": "/expense/new",
+    "method": "GET",
+    "params": {
+      "title": "desc",
+      "text": "sharedText",
+      "url": "sharedUrl"
+    }
+  }
 }

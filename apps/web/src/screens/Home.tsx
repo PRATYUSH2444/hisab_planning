@@ -1,6 +1,15 @@
-import { useConfirmLoan, useConfirmPayClaim, useConfirmRepayment, useFriendLedgers, useTodayFeed, useTrips, useUser } from "@hisab/api-client";
-import { isTripSettled } from "@hisab/contracts";
-import { formatMoney } from "@hisab/core";
+import {
+  useConfirmLoan,
+  useConfirmPayClaim,
+  useConfirmRepayment,
+  useFriendLedgers,
+  usePostRecurringBill,
+  useTodayFeed,
+  useTrips,
+  useUser,
+} from "@hisab/api-client";
+import { isTripSettled, type TodayItem } from "@hisab/contracts";
+import { amountToText, formatMoney, minorDigits, parseAmount } from "@hisab/core";
 import {
   ArrowRightIcon,
   ArrowsLeftRightIcon,
@@ -19,9 +28,10 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useNavigate } from "react-router";
 import { Avatar } from "../components/Avatar";
-import { EmptyState, LoadError, Loading } from "../components/feedback";
+import { EmptyState, LoadError, Loading, Sheet } from "../components/feedback";
+import { inputClass } from "../components/controls";
 import { LogoArcs } from "../components/Logo";
-import { Card, Screen, SectionTitle } from "../components/Screen";
+import { Card, PrimaryButton, Screen, SectionTitle } from "../components/Screen";
 import { TripRow } from "../components/TripRow";
 import { firstName } from "../lib/format";
 
@@ -46,8 +56,11 @@ export function Home() {
   const confirmClaim = useConfirmPayClaim();
   const confirmLoan = useConfirmLoan();
   const confirmRepayment = useConfirmRepayment();
+  const postRecurring = usePostRecurringBill();
   const [showSettled, setShowSettled] = useState(false);
   const [aiQuery, setAiQuery] = useState("");
+  const [dueRecurring, setDueRecurring] = useState<TodayItem | null>(null);
+  const [varAmountText, setVarAmountText] = useState("");
 
   const owed: Record<string, number> = {};
   const owe: Record<string, number> = {};
@@ -243,6 +256,19 @@ export function Home() {
                     >
                       {t("today.confirm")}
                     </button>
+                  ) : item.kind === "recurring_due" && item.recurringId ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDueRecurring(item);
+                        setVarAmountText(
+                          item.amountMinor && item.currency ? amountToText(item.amountMinor, item.currency) : "",
+                        );
+                      }}
+                      className="shrink-0 rounded-md bg-ink px-3 py-1.5 text-xs font-bold text-canvas hover:opacity-90"
+                    >
+                      {t("phase5.postNow")}
+                    </button>
                   ) : (
                     <Link
                       to={targetUrl}
@@ -315,6 +341,41 @@ export function Home() {
           </Card>
         </>
       )}
+
+      <Sheet open={Boolean(dueRecurring)} onClose={() => setDueRecurring(null)} label={t("phase5.postNow")}>
+        {dueRecurring && (() => {
+          const cur = dueRecurring.currency ?? me.currency;
+          const parsedAmt = parseAmount(varAmountText, cur);
+          return (
+            <div className="space-y-4">
+              <div>
+                <h2 className="text-lg font-extrabold">{dueRecurring.title}</h2>
+                <p className="text-xs text-muted">{dueRecurring.subtitle}</p>
+              </div>
+              <input
+                inputMode={minorDigits(cur) > 0 ? "decimal" : "numeric"}
+                autoFocus
+                value={varAmountText}
+                onChange={(e) => setVarAmountText(e.target.value.replace(/[^\d.,]/g, ""))}
+                placeholder={`${cur} amount`}
+                className={inputClass}
+              />
+              <PrimaryButton
+                disabled={!parsedAmt || postRecurring.isPending}
+                onClick={() =>
+                  postRecurring.mutate(
+                    { id: dueRecurring.recurringId!, amount: parsedAmt! },
+                    { onSuccess: () => setDueRecurring(null) },
+                  )
+                }
+              >
+                {t("phase5.postNow")}
+                {parsedAmt ? ` · ${formatMoney(parsedAmt, cur, lang)}` : ""}
+              </PrimaryButton>
+            </div>
+          );
+        })()}
+      </Sheet>
     </Screen>
   );
 }

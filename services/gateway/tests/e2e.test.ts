@@ -402,5 +402,178 @@ describe("Hisab Microservices E2E", () => {
     expect((await A("GET", `/ledger/loans/${loanId}`)).status).toBe(404);
     expect((await A("POST", `/ledger/loans/${loanId}/revert`)).status).toBe(200);
     expect((await A("GET", `/ledger/loans/${loanId}`)).status).toBe(200);
-  }, 20_000);
+
+    // -----------------------------------------------------------------------
+    // Phase 5: Chai Tab, Recurring + Baari, Gullak/Kitty, Secret Shagun, Presets, Wrap-up, Vault Pins
+    // -----------------------------------------------------------------------
+
+    // 1. 3-second Chai Tab (immediately active in Friend Ledger)
+    const chaiRes = await A("POST", "/ledger/quick-tab", {
+      direction: "they_owe",
+      counterpartyUserId: meB.body.id,
+      counterpartyName: "Bala",
+      currency: "INR",
+      amount: 6000, // ₹60 chai
+      tag: "chai",
+      idempotencyKey: "chai-idem-1",
+    });
+    expect(chaiRes.status).toBe(201);
+    const afterChaiFriends = await A("GET", "/ledger/friends");
+    const balaWithChai = afterChaiFriends.body.find((f: any) => f.userId === meB.body.id);
+    expect(balaWithChai.nets.INR).toBe(6000);
+
+    // 2. Recurring Bills (Fixed auto-posts + Variable triggers Today item -> 1-tap Post)
+    const fixedRec = await A("POST", `/trips/${tid}/recurring`, {
+      title: "Flat Wi-Fi",
+      category: "utilities",
+      currency: "INR",
+      amount: 100000,
+      isVariable: false,
+      cadence: "monthly",
+      dayOfPeriod: 1,
+      paidByMember: mA,
+      memberIds: [mA, mB],
+      nextDueDate: "2026-12-01",
+    });
+    expect(fixedRec.status).toBe(201);
+
+    const varRec = await A("POST", `/trips/${tid}/recurring`, {
+      title: "Bijli Bill",
+      category: "utilities",
+      currency: "INR",
+      amount: null,
+      isVariable: true,
+      cadence: "monthly",
+      dayOfPeriod: 10,
+      paidByMember: mA,
+      memberIds: [mA, mB],
+      nextDueDate: "2026-11-10",
+    });
+    expect(varRec.status).toBe(201);
+
+    const todayPhase5 = await A("GET", "/ledger/today");
+    expect(todayPhase5.status).toBe(200);
+    // Variable recurring shows up in Today feed
+    const varItem = todayPhase5.body.find((i: any) => i.kind === "recurring_due" && i.recurringId === varRec.body.id);
+    expect(varItem).toBeDefined();
+
+    // Fixed bill materialized automatically onto recurring list with advanced nextDueDate
+    const recList = await A("GET", `/trips/${tid}/recurring`);
+    const wifiBill = recList.body.find((r: any) => r.id === fixedRec.body.id);
+    expect(wifiBill.lastPostedDate).toBe("2026-12-01");
+    expect(wifiBill.nextDueDate).toBe("2027-01-01");
+
+    // Variable bill manual 1-tap post
+    expect((await A("POST", `/recurring/${varRec.body.id}/post`, { amount: 240000 })).status).toBe(201);
+
+    // 3. Baari / Turn Tracker
+    const turnRes = await A("POST", `/trips/${tid}/turns`, {
+      title: "20L Water Can",
+      memberIds: [mA, mB],
+    });
+    expect(turnRes.status).toBe(201);
+    const nextTurnRes = await A("POST", `/turns/${turnRes.body.id}/next`);
+    expect(nextTurnRes.status).toBe(200);
+    expect(nextTurnRes.body.currentMemberId).toBe(mB);
+
+    // 4. Shared Squad Gullak / Kitty
+    expect(
+      (
+        await A("POST", `/trips/${tid}/kitty`, {
+          memberId: mA,
+          holderMemberId: mA,
+          currency: "INR",
+          amount: 50000,
+          kind: "deposit",
+          date: "2026-12-01",
+        })
+      ).status,
+    ).toBe(201);
+    expect(
+      (
+        await B("POST", `/trips/${tid}/kitty`, {
+          memberId: mB,
+          holderMemberId: mA,
+          currency: "INR",
+          amount: 50000,
+          kind: "deposit",
+          date: "2026-12-01",
+        })
+      ).status,
+    ).toBe(201);
+
+    const kittyExp = await A("POST", `/trips/${tid}/expenses`, {
+      description: "Router & Bill Proof",
+      category: "utilities",
+      currency: "INR",
+      amount: 60000,
+      date: "2026-12-01",
+      splitMode: "equal",
+      fromKitty: true,
+      receiptKey: r2Key,
+      pinTag: "warranty",
+      shares: [
+        { memberId: mA, paid: 60000, owed: 30000 },
+        { memberId: mB, paid: 0, owed: 30000 },
+      ],
+    });
+    expect(kittyExp.status).toBe(201);
+
+    const kittyState = await A("GET", `/trips/${tid}/kitty`);
+    expect(kittyState.body.totalsByCurrency.INR.deposited).toBe(100000);
+    expect(kittyState.body.totalsByCurrency.INR.spent).toBe(60000);
+    expect(kittyState.body.totalsByCurrency.INR.remaining).toBe(40000);
+
+    const refundKitty = await A("POST", `/trips/${tid}/kitty/refund-all`, { currency: "INR" });
+    expect(refundKitty.status).toBe(200);
+    expect(refundKitty.body.refunded).toBe(40000);
+    const kittyAfterRefund = await A("GET", `/trips/${tid}/kitty`);
+    expect(kittyAfterRefund.body.totalsByCurrency.INR.remaining).toBe(0);
+
+    // 5. Secret Shagun / Surprise Gift Mode (Hidden & excluded from Bala)
+    const badGift = await A("POST", `/trips/${tid}/expenses`, {
+      description: "Secret Birthday Cake",
+      category: "food",
+      currency: "INR",
+      amount: 50000,
+      date: "2026-12-01",
+      splitMode: "equal",
+      hiddenFromMember: mB,
+      shares: [
+        { memberId: mA, paid: 50000, owed: 25000 },
+        { memberId: mB, paid: 0, owed: 25000 },
+      ],
+    });
+    expect(badGift.status).toBe(400);
+
+    const goodGift = await A("POST", `/trips/${tid}/expenses`, {
+      description: "Secret Birthday Cake",
+      category: "food",
+      currency: "INR",
+      amount: 50000,
+      date: "2026-12-01",
+      splitMode: "exact",
+      hiddenFromMember: mB,
+      shares: [{ memberId: mA, paid: 50000, owed: 50000 }],
+    });
+    expect(goodGift.status).toBe(201);
+
+    // Bala must NOT see "Secret Birthday Cake" in trip detail OR activity!
+    const tripForB = await B("GET", `/trips/${tid}`);
+    expect(tripForB.body.expenses.some((e: any) => e.id === goodGift.body.id)).toBe(false);
+    const tripForA = await A("GET", `/trips/${tid}`);
+    const pinnedRow = tripForA.body.expenses.find((e: any) => e.id === kittyExp.body.id);
+    expect(pinnedRow.pinTag).toBe("warranty");
+
+    // 6. Squad Presets & Hisab Wrap-up
+    const presetRes = await A("PATCH", `/trips/${tid}/presets`, {
+      presets: [{ id: "p1", name: "Pure Veg", memberIds: [mA] }],
+    });
+    expect(presetRes.status).toBe(200);
+    expect(presetRes.body.presets.length).toBe(1);
+
+    const wrapupRes = await A("GET", `/trips/${tid}/wrapup`);
+    expect(wrapupRes.status).toBe(200);
+    expect(wrapupRes.body.shareText).toContain("Hisab Wrap-up");
+  }, 25_000);
 });

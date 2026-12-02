@@ -7,16 +7,19 @@ import {
   useFriends,
   useOcrReceipt,
   useSaveExpense,
+  useSavePresets,
   useTrips,
   useUser,
 } from "@hisab/api-client";
 import {
   CATEGORIES,
   isTripSettled,
+  PIN_TAGS,
   type Category,
   type Expense,
   type FriendSuggestion,
   type OcrReceiptResult,
+  type PinTag,
   type SplitMode,
   type TripDetail,
 } from "@hisab/contracts";
@@ -152,10 +155,14 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
   const save = useSaveExpense(trip.id, expense?.id);
   const remove = useDeleteExpense(trip.id);
   const ocr = useOcrReceipt();
+  const savePresets = useSavePresets(trip.id);
   const name = useMemberName(trip);
   const members = trip.members.map((m) => m.id);
   const backTo = `/trips/${trip.id}`;
   const fileRef = useRef<HTMLInputElement>(null);
+
+  const kittyHolderId = trip.kittyEntries?.[0]?.holderMemberId ?? null;
+  const sharedTextInit = [params.get("sharedText"), params.get("sharedUrl")].filter(Boolean).join(" ").trim();
 
   const savedInputs = expense?.splitInputs ?? null;
   const initialMode: SplitMode = !expense
@@ -172,6 +179,11 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
   const [category, setCategory] = useState<Category>(expense?.category ?? (params.get("cat") as Category) ?? "general");
   const [date, setDate] = useState(expense?.date ?? todayIso());
   const [receiptKey, setReceiptKey] = useState<string | null>(expense?.receiptKey ?? null);
+  const [pinTag, setPinTag] = useState<PinTag | null>(expense?.pinTag ?? null);
+  const [fromKitty, setFromKitty] = useState<boolean>(Boolean(expense?.fromKitty));
+  const [hiddenFromMember, setHiddenFromMember] = useState<string | null>(expense?.hiddenFromMember ?? null);
+  const [newPresetName, setNewPresetName] = useState("");
+  const [savingPresetOpen, setSavingPresetOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   // OCR Itemized split state
@@ -181,8 +193,8 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
   const [ocrProgress, setOcrProgress] = useState<number>(0);
   const [ocrError, setOcrError] = useState<string | null>(null);
   const [cropFile, setCropFile] = useState<File | null>(null);
-  const [pasteModalOpen, setPasteModalOpen] = useState(params.get("paste") === "1");
-  const [pasteText, setPasteText] = useState("");
+  const [pasteModalOpen, setPasteModalOpen] = useState(params.get("paste") === "1" || Boolean(sharedTextInit));
+  const [pasteText, setPasteText] = useState(sharedTextInit);
   const [photoModalOpen, setPhotoModalOpen] = useState(false);
   const [signedPhotoUrl, setSignedPhotoUrl] = useState<string | null>(null);
   const [photoLoading, setPhotoLoading] = useState(false);
@@ -341,16 +353,30 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
         date,
         splitMode: mode,
         receiptKey,
+        fromKitty,
+        hiddenFromMember,
+        pinTag,
         splitInputs:
           mode === "percent"
-            ? Object.fromEntries(members.map((m) => [m, Number(percent[m] || 0)]))
+            ? Object.fromEntries(members.map((m) => [m, m === hiddenFromMember ? 0 : Number(percent[m] || 0)]))
             : mode === "shares"
-              ? Object.fromEntries(members.map((m) => [m, shares[m] ?? 0]))
+              ? Object.fromEntries(members.map((m) => [m, m === hiddenFromMember ? 0 : (shares[m] ?? 0)]))
               : null,
         shares: members.map((m) => ({
           memberId: m,
-          paid: isMultiplePayer ? (parseAmount(multiplePaid[m] ?? "", currency) ?? 0) : m === payer ? total : 0,
-          owed: split.amounts[m] ?? 0,
+          paid:
+            m === hiddenFromMember
+              ? 0
+              : fromKitty && kittyHolderId
+                ? m === kittyHolderId
+                  ? total
+                  : 0
+                : isMultiplePayer
+                  ? (parseAmount(multiplePaid[m] ?? "", currency) ?? 0)
+                  : m === payer
+                    ? total
+                    : 0,
+          owed: m === hiddenFromMember ? 0 : (split.amounts[m] ?? 0),
         })),
       },
       { onSuccess: () => navigate(backTo, { replace: true }) },
@@ -474,26 +500,54 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
             className={inputClass}
           />
           {receiptKey && (
-            <div className="mt-2.5 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={async () => {
-                  setPhotoModalOpen(true);
-                  setPhotoLoading(true);
-                  try {
-                    const res = await fetchSignedReceiptUrl(receiptKey);
-                    setSignedPhotoUrl(res.url);
-                  } catch {
-                    setSignedPhotoUrl(null);
-                  } finally {
-                    setPhotoLoading(false);
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 rounded-md border border-line bg-canvas px-3 py-1.5 text-xs font-bold text-ink hover:border-ink"
-              >
-                <ReceiptIcon size={14} weight="bold" className="text-saffron-400" />
-                {t("friends.viewBillPhoto")}
-              </button>
+            <div className="mt-2.5 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setPhotoModalOpen(true);
+                    setPhotoLoading(true);
+                    try {
+                      const res = await fetchSignedReceiptUrl(receiptKey);
+                      setSignedPhotoUrl(res.url);
+                    } catch {
+                      setSignedPhotoUrl(null);
+                    } finally {
+                      setPhotoLoading(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-line bg-canvas px-3 py-1.5 text-xs font-bold text-ink hover:border-ink"
+                >
+                  <ReceiptIcon size={14} weight="bold" className="text-saffron-400" />
+                  {t("friends.viewBillPhoto")}
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-semibold text-muted">{t("phase5.pinLabel")}:</span>
+                <button
+                  type="button"
+                  onClick={() => setPinTag(null)}
+                  className={cn(
+                    "rounded px-2 py-0.5 text-[11px] font-bold border",
+                    pinTag === null ? "border-ink bg-ink text-canvas" : "border-line bg-canvas text-muted",
+                  )}
+                >
+                  {t("phase5.pinNone")}
+                </button>
+                {PIN_TAGS.map((pt) => (
+                  <button
+                    key={pt}
+                    type="button"
+                    onClick={() => setPinTag(pt)}
+                    className={cn(
+                      "rounded px-2 py-0.5 text-[11px] font-bold border",
+                      pinTag === pt ? "border-saffron-400 bg-saffron-100 text-saffron-700" : "border-line bg-canvas text-muted",
+                    )}
+                  >
+                    {t(`phase5.pins.${pt}`)}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
         </div>
@@ -544,33 +598,108 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
       </Card>
 
       <h2 className="mb-2 mt-6 px-1 font-bold">{t("expense.paidBy")}</h2>
-      <div className="flex flex-wrap gap-2">
-        {trip.members.map((m) => (
+      {kittyHolderId && (
+        <div className="mb-3 flex items-center justify-between rounded-md border border-saffron-400/50 bg-saffron-100/50 px-3.5 py-2.5">
+          <span className="text-xs font-bold text-saffron-700">{t("phase5.paidFromKitty")}</span>
+          <input
+            type="checkbox"
+            checked={fromKitty}
+            onChange={(e) => {
+              const checked = e.target.checked;
+              setFromKitty(checked);
+              if (checked) {
+                setIsMultiplePayer(false);
+                setPayer(kittyHolderId);
+              }
+            }}
+            className="size-4 accent-ink"
+          />
+        </div>
+      )}
+      {!fromKitty && (
+        <div className="flex flex-wrap gap-2">
+          {trip.members.map((m) => (
+            <Chip
+              key={m.id}
+              selected={!isMultiplePayer && payer === m.id}
+              onClick={() => {
+                setIsMultiplePayer(false);
+                setPayer(m.id);
+              }}
+            >
+              <Avatar id={m.id} name={m.name} avatar={m.avatar} size="sm" />
+              {name(m.id)}
+            </Chip>
+          ))}
           <Chip
-            key={m.id}
-            selected={!isMultiplePayer && payer === m.id}
+            selected={isMultiplePayer}
             onClick={() => {
-              setIsMultiplePayer(false);
-              setPayer(m.id);
+              setIsMultiplePayer(true);
+              setPayerSheetOpen(true);
             }}
           >
-            <Avatar id={m.id} name={m.name} avatar={m.avatar} size="sm" />
-            {name(m.id)}
+            <UsersThreeIcon size={18} weight="bold" />
+            {t("expense.multiplePeople")}
           </Chip>
-        ))}
-        <Chip
-          selected={isMultiplePayer}
-          onClick={() => {
-            setIsMultiplePayer(true);
-            setPayerSheetOpen(true);
-          }}
-        >
-          <UsersThreeIcon size={18} weight="bold" />
-          {t("expense.multiplePeople")}
-        </Chip>
-      </div>
+        </div>
+      )}
 
-      {isMultiplePayer && (
+      {/* Secret Shagun / Surprise Gift Toggle */}
+      {members.length > 2 && (
+        <Card className="mt-4 space-y-2 p-3.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-ink">{t("phase5.giftToggle")}</span>
+            <input
+              type="checkbox"
+              checked={hiddenFromMember !== null}
+              onChange={(e) => {
+                if (e.target.checked) {
+                  const candidate = members.find((m) => m !== trip.myMemberId) ?? null;
+                  setHiddenFromMember(candidate);
+                  if (candidate) {
+                    const next = new Set(included);
+                    next.delete(candidate);
+                    setIncluded(next);
+                  }
+                } else {
+                  setHiddenFromMember(null);
+                }
+              }}
+              className="size-4 accent-ink"
+            />
+          </div>
+          {hiddenFromMember !== null && (
+            <div className="space-y-1.5 pt-1">
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-muted">{t("phase5.giftHideLabel")}:</span>
+                <select
+                  value={hiddenFromMember}
+                  onChange={(e) => {
+                    const target = e.target.value;
+                    setHiddenFromMember(target);
+                    const next = new Set(included);
+                    next.delete(target);
+                    setIncluded(next);
+                    if (payer === target) setPayer(trip.myMemberId);
+                  }}
+                  className="rounded border border-line bg-canvas px-2 py-1 text-xs font-bold text-ink"
+                >
+                  {trip.members
+                    .filter((m) => m.id !== trip.myMemberId)
+                    .map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <p className="text-[11px] text-muted">{t("phase5.giftHint")}</p>
+            </div>
+          )}
+        </Card>
+      )}
+
+      {!fromKitty && isMultiplePayer && (
         <div className="mt-3 flex items-center justify-between rounded-md border border-line bg-canvas p-3.5">
           <p className={cn("text-xs font-semibold", sumMultiplePaid === total ? "text-owed-700" : "text-owe-600")}>
             {t("expense.totalPaid", { paid: fmt(sumMultiplePaid), total: total > 0 ? fmt(total) : "–" })}
@@ -581,7 +710,69 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
         </div>
       )}
 
-      <h2 className="mb-2 mt-6 px-1 font-bold">{t("expense.splitHow")}</h2>
+      <div className="mb-2 mt-6 flex items-center justify-between px-1">
+        <h2 className="font-bold">{t("expense.splitHow")}</h2>
+        <button
+          type="button"
+          onClick={() => setSavingPresetOpen((s) => !s)}
+          className="text-xs font-bold text-ink hover:underline"
+        >
+          + {t("phase5.presetSave")}
+        </button>
+      </div>
+
+      {/* Squad Split Presets */}
+      {(trip.presets && trip.presets.length > 0 || savingPresetOpen) && (
+        <div className="mb-3 space-y-2">
+          {trip.presets && trip.presets.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {trip.presets.map((pr) => (
+                <button
+                  key={pr.id}
+                  type="button"
+                  onClick={() => {
+                    setMode("equal");
+                    setIncluded(new Set(pr.memberIds.filter((id) => id !== hiddenFromMember)));
+                  }}
+                  className="rounded-full border border-line bg-surface px-3 py-1 text-xs font-bold text-ink hover:border-ink"
+                >
+                  {pr.name} ({pr.memberIds.length})
+                </button>
+              ))}
+            </div>
+          )}
+          {savingPresetOpen && (
+            <div className="flex gap-2">
+              <input
+                value={newPresetName}
+                onChange={(e) => setNewPresetName(e.target.value)}
+                placeholder={t("phase5.presetNamePlaceholder")}
+                className={cn(inputClass, "py-1.5 text-xs")}
+              />
+              <button
+                type="button"
+                disabled={!newPresetName.trim() || savePresets.isPending}
+                onClick={() => {
+                  const next = [
+                    ...(trip.presets ?? []),
+                    { id: String(Date.now()), name: newPresetName.trim(), memberIds: [...included] },
+                  ];
+                  savePresets.mutate(next, {
+                    onSuccess: () => {
+                      setNewPresetName("");
+                      setSavingPresetOpen(false);
+                    },
+                  });
+                }}
+                className="shrink-0 rounded-md bg-ink px-3 py-1.5 text-xs font-bold text-canvas"
+              >
+                {t("common.save")}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       <Segmented
         label={t("expense.splitHow")}
         value={mode}
@@ -591,7 +782,9 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
 
       <Card className="mt-3 overflow-hidden">
         <ul className="divide-y divide-line">
-          {trip.members.map(({ id: m, name: fullName, avatar }) => {
+          {trip.members
+            .filter(({ id: m }) => m !== hiddenFromMember)
+            .map(({ id: m, name: fullName, avatar }) => {
             const share = split.amounts[m];
             const pct = total > 0 && share ? Math.min(100, Math.round((share / total) * 100)) : 0;
             return (
@@ -1106,8 +1299,14 @@ export function NewExpenseRedirect() {
     else setFriends((p) => [...p, { id: String(Date.now()), name: s.name, email: s.email ?? "" }]);
   };
 
-  const suffix =
-    params.get("scan") === "1" ? "?scan=1" : params.get("paste") === "1" ? "?paste=1" : "";
+  const forward = new URLSearchParams();
+  if (params.get("scan") === "1") forward.set("scan", "1");
+  if (params.get("paste") === "1") forward.set("paste", "1");
+  if (params.get("sharedText")) forward.set("sharedText", params.get("sharedText")!);
+  if (params.get("sharedUrl")) forward.set("sharedUrl", params.get("sharedUrl")!);
+  if (params.get("desc")) forward.set("desc", params.get("desc")!);
+  const qs = forward.toString();
+  const suffix = qs ? `?${qs}` : "";
 
   const handleQuickCreate = async (e: FormEvent) => {
     e.preventDefault();

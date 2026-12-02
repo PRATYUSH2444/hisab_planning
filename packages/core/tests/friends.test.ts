@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aggregateFriendLedgers, canonicalFriendKey, computeLoanMetrics } from "../src/friends";
+import { advanceRecurringDate, aggregateFriendLedgers, canonicalFriendKey, computeLoanMetrics } from "../src/friends";
 import { netBalances } from "../src/simplify";
 
 describe("friend ledger & loan aggregation invariants", () => {
@@ -154,5 +154,11 @@ describe("friend ledger & loan aggregation invariants", () => {
       settled: true,
       overpaidMinor: 5000,
     });
+  });
+
+  it("advances weekly & monthly recurring dates safely including month-end clamping", () => {
+    expect(advanceRecurringDate("2026-12-01", "weekly", 2)).toBe("2026-12-08");
+    expect(advanceRecurringDate("2026-01-31", "monthly", 31)).toBe("2026-02-28");
+    expect(advanceRecurringDate("2026-02-28", "monthly", 31)).toBe("2026-03-31");
   });
 });

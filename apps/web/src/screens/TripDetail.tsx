@@ -18,7 +18,9 @@ import { ITINERARY_TYPES, type AiCard, type Expense, type ItineraryType, type Me
 import { formatMoney } from "@hisab/core";
 import {
   ArrowRightIcon,
+  ArrowsClockwiseIcon,
   ArrowsLeftRightIcon,
+  CalendarCheckIcon,
   CheckIcon,
   CompassIcon,
   CopyIcon,
@@ -27,12 +29,14 @@ import {
   PaperPlaneRightIcon,
   PencilSimpleIcon,
   PhoneIcon,
+  PiggyBankIcon,
   PlusIcon,
   ReceiptIcon,
   ShareNetworkIcon,
   SparkleIcon,
   TrashIcon,
   UserPlusIcon,
+  VaultIcon,
   XIcon,
 } from "@phosphor-icons/react";
 import { useState, type FormEvent, type ReactNode } from "react";
@@ -41,6 +45,7 @@ import { Link, useNavigate, useParams } from "react-router";
 import { Avatar, AvatarStack } from "../components/Avatar";
 import { Segmented, Switch, inputClass } from "../components/controls";
 import { ConfirmSheet, EmptyState, ErrorNote, LoadError, Loading, Sheet } from "../components/feedback";
+import { GroupToolsSheet, type GroupToolMode } from "../components/GroupToolsSheet";
 import { CategoryIcon, GroupIcon } from "../components/icons";
 import { Money, useMoney } from "../components/Money";
 import { PlaceCard } from "../components/PlaceCard";
@@ -87,6 +92,21 @@ function ExpenseRow({ e, trip }: { e: Expense; trip: Trip }) {
           <span className="flex items-center gap-1.5">
             <span className="truncate font-semibold text-ink">{e.description}</span>
             {e.receiptKey && <ReceiptIcon size={13} weight="bold" className="shrink-0 text-saffron-400" />}
+            {e.fromKitty && (
+              <span className="shrink-0 rounded bg-saffron-100 px-1.5 py-0.5 text-[10px] font-bold text-saffron-700">
+                Gullak
+              </span>
+            )}
+            {e.hiddenFromMember && (
+              <span className="shrink-0 rounded border border-line bg-canvas px-1.5 py-0.5 text-[10px] font-bold text-ink">
+                Shagun
+              </span>
+            )}
+            {e.pinTag && (
+              <span className="shrink-0 rounded border border-line bg-canvas px-1.5 py-0.5 text-[10px] font-bold text-muted">
+                {t(`phase5.pins.${e.pinTag}`)}
+              </span>
+            )}
           </span>
           <span className="block truncate text-xs text-muted">{payerText}</span>
         </span>
@@ -275,6 +295,7 @@ function TripView({ trip }: { trip: Trip }) {
 
   const [tab, setTab] = useState<"plan" | "ai" | "expenses" | "balances">("expenses");
   const [moreOpen, setMoreOpen] = useState(false);
+  const [toolMode, setToolMode] = useState<GroupToolMode>(null);
   const [peopleOpen, setPeopleOpen] = useState(false);
   const [confirmDeleteTrip, setConfirmDeleteTrip] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -417,14 +438,58 @@ function TripView({ trip }: { trip: Trip }) {
           </div>
         )}
 
-        <div className="flex items-center justify-between border-t border-line pt-3">
-          <span className="truncate text-xs text-muted">{myOwe ? t("trips.youOweTo", { name: name(myOwe.to) }) : t("trips.settleHelp")}</span>
-          <Link to={settleUrl} className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-ink px-4 py-2 text-xs font-bold text-canvas hover:opacity-90">
-            <ArrowsLeftRightIcon size={16} weight="bold" />
-            {t("trips.settleUp")}
-          </Link>
-        </div>
+          <div className="flex items-center justify-between border-t border-line pt-3">
+            <span className="truncate text-xs text-muted">{myOwe ? t("trips.youOweTo", { name: name(myOwe.to) }) : t("trips.settleHelp")}</span>
+            <Link to={settleUrl} className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-ink px-4 py-2 text-xs font-bold text-canvas hover:opacity-90">
+              <ArrowsLeftRightIcon size={16} weight="bold" />
+              {t("trips.settleUp")}
+            </Link>
+          </div>
       </Card>
+
+      {/* Lightweight Desi-English Flat & Squad Quick Strip */}
+      <div className="mt-3 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none]">
+        <button
+          type="button"
+          onClick={() => setToolMode("kitty")}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-2 text-xs font-bold text-ink hover:border-ink"
+        >
+          <PiggyBankIcon size={15} weight="duotone" className="text-saffron-400" />
+          Gullak
+        </button>
+        <button
+          type="button"
+          onClick={() => setToolMode("recurring")}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-2 text-xs font-bold text-ink hover:border-ink"
+        >
+          <CalendarCheckIcon size={15} weight="duotone" className="text-saffron-400" />
+          Flat & Bijli
+        </button>
+        <button
+          type="button"
+          onClick={() => setToolMode("turns")}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-2 text-xs font-bold text-ink hover:border-ink"
+        >
+          <ArrowsClockwiseIcon size={15} weight="duotone" className="text-saffron-400" />
+          Baari
+        </button>
+        <button
+          type="button"
+          onClick={() => setToolMode("wrapup")}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-2 text-xs font-bold text-ink hover:border-ink"
+        >
+          <ShareNetworkIcon size={15} weight="duotone" />
+          {t("phase5.wrapupTitle")}
+        </button>
+        <button
+          type="button"
+          onClick={() => setToolMode("vault")}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-2 text-xs font-bold text-ink hover:border-ink"
+        >
+          <VaultIcon size={15} weight="duotone" />
+          Vault
+        </button>
+      </div>
 
       {/* Money-first Tabs + Group More Menu (Plan, AI, Explore) */}
       <div className="mt-5 flex items-center gap-2">
@@ -720,6 +785,16 @@ function TripView({ trip }: { trip: Trip }) {
               </Card>
             ))
           )}
+          {totalTransfers > 0 && (
+            <button
+              type="button"
+              onClick={() => setToolMode("wrapup")}
+              className="flex w-full items-center justify-center gap-2 rounded-md border border-saffron-400/60 bg-saffron-100/60 py-2.5 text-xs font-extrabold text-saffron-700 hover:bg-saffron-100"
+            >
+              <ShareNetworkIcon size={15} weight="bold" />
+              {t("phase5.wrapupTitle")} · {t("phase5.wrapupSub")}
+            </button>
+          )}
         </div>
       )}
 
@@ -800,6 +875,8 @@ function TripView({ trip }: { trip: Trip }) {
           </button>
         </div>
       </Sheet>
+
+      <GroupToolsSheet trip={trip} mode={toolMode} onClose={() => setToolMode(null)} />
     </Screen>
   );
 }

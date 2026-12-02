@@ -226,7 +226,63 @@ function cleanDishName(raw: string): string {
     .trim();
 }
 
+function parseUpiOrDeliverySms(rawText: string, defaultCurrency: string): OcrReceiptResult | null {
+  const cleaned = rawText.replace(/\s+/g, " ").trim();
+  if (!cleaned || cleaned.length > 500 || TABLE_HEADER_REGEX.test(cleaned)) return null;
+
+  const isUpiOrSms =
+    /\b(upi|gpay|google\s*pay|phonepe|paytm|cred|debited|paid|sent|transferred|swiggy|zomato|zepto|blinkit|uber|ola|rapido|instamart|bigbasket|bookmyshow)\b/i.test(
+      cleaned,
+    );
+  if (!isUpiOrSms) return null;
+
+  const amtMatch =
+    /(?:rs\.?|inr|₹|paid|debited(?:\s+with)?(?:\s+by)?|sent)\s*(?:rs\.?|inr|₹)?\s*([\d,]+(?:\.\d{1,2})?)/i.exec(cleaned) ||
+    /(?:\$|usd)\s*([\d,]+(?:\.\d{1,2})?)/i.exec(cleaned);
+  if (!amtMatch) return null;
+
+  const currency = /\$|usd/i.test(amtMatch[0]) ? "USD" : /₹|rs\.?|inr/i.test(amtMatch[0]) ? "INR" : defaultCurrency;
+  const numeric = Number(amtMatch[1]!.replaceAll(",", ""));
+  if (!Number.isFinite(numeric) || numeric <= 0) return null;
+  const totalMinor = Math.round(numeric * 10 ** minorDigits(currency));
+
+  let merchant = "";
+  const knownApps = /\b(Swiggy|Zomato|Zepto|Blinkit|Uber|Ola|Rapido|Instamart|BigBasket|BookMyShow|Amazon|Flipkart|Dominos|McDonald's|Starbucks|IRCTC)\b/i.exec(
+    cleaned,
+  );
+  if (knownApps) {
+    merchant = knownApps[1]!;
+  } else {
+    const toMatch = /\b(?:to|at|towards|paid)\s+([A-Za-z][A-Za-z0-9\s&'.-]{1,32}?)(?=\s+(?:via|on|for|using|from|ref|utr|upi|a\/c|acct|\d)|[.,;]|$)/i.exec(
+      cleaned,
+    );
+    if (toMatch) merchant = toMatch[1]!.trim();
+  }
+  if (!merchant) merchant = "UPI Payment";
+
+  const utrMatch = /\b(?:utr|ref(?:\s*no)?|upi\s*ref)[:#\s-]*([A-Z0-9]{8,22})\b/i.exec(cleaned);
+  const date = parseDate(cleaned);
+
+  return {
+    merchant,
+    ...(utrMatch ? { invoiceNo: utrMatch[1] } : {}),
+    paymentMode: "UPI",
+    date,
+    currency,
+    subtotalMinor: totalMinor,
+    taxMinor: 0,
+    tipMinor: 0,
+    totalMinor,
+    items: [{ id: "item_1", name: merchant, qty: 1, quantity: 1, unitPriceMinor: totalMinor, priceMinor: totalMinor }],
+    confidence: "high",
+    extractionSource: "regex",
+  };
+}
+
 export function parseReceiptText(rawText: string, defaultCurrency = "INR"): OcrReceiptResult {
+  const smsHit = parseUpiOrDeliverySms(rawText, defaultCurrency);
+  if (smsHit) return smsHit;
+
   const lines = rawText
     .split(/\r?\n/)
     .map((l) => l.trim())

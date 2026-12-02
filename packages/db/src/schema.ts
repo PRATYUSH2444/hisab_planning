@@ -1,4 +1,15 @@
-import type { ActivityData, ActivityType, Category, GroupType, ItineraryType, Lang, PaymentMethod, SplitMode } from "@hisab/contracts";
+import type {
+  ActivityData,
+  ActivityType,
+  Category,
+  GroupType,
+  ItineraryType,
+  Lang,
+  PaymentMethod,
+  PinTag,
+  SplitMode,
+  SplitPreset,
+} from "@hisab/contracts";
 import {
   bigint,
   boolean,
@@ -61,6 +72,7 @@ export const trips = pgTable("trips", {
   currency: text("currency").notNull().default("INR"),
   budgetMinor: bigint("budget_minor", { mode: "number" }),
   simplify: boolean("simplify").notNull().default(true),
+  presets: jsonb("presets").$type<SplitPreset[]>().notNull().default([]),
   inviteToken: text("invite_token").notNull().unique(),
   startDate: text("start_date"),
   endDate: text("end_date"),
@@ -137,6 +149,9 @@ export const expenses = pgTable(
     splitMode: text("split_mode").$type<SplitMode>().notNull().default("equal"),
     splitInputs: jsonb("split_inputs").$type<Record<string, number> | null>(),
     receiptKey: text("receipt_key"),
+    fromKitty: boolean("from_kitty").notNull().default(false),
+    hiddenFromMember: text("hidden_from_member"),
+    pinTag: text("pin_tag").$type<PinTag | null>(),
     createdBy: text("created_by")
       .notNull()
       .references(() => users.id),
@@ -329,6 +344,7 @@ export const loans = pgTable(
     currency: text("currency").notNull(),
     principal: bigint("principal", { mode: "number" }).notNull(),
     forgivenMinor: bigint("forgiven_minor", { mode: "number" }).notNull().default(0),
+    tag: text("tag"),
     note: text("note"),
     date: text("date").notNull(),
     dueDate: text("due_date"),
@@ -403,4 +419,79 @@ export const nudgeLogs = pgTable(
     createdAt: bigint("created_at", { mode: "number" }).notNull(),
   },
   (t) => [index("nudge_logs_user_friend_idx").on(t.fromUserId, t.friendKey, t.createdAt)],
+);
+
+export const recurringBills = pgTable(
+  "recurring_bills",
+  {
+    id: text("id").primaryKey(),
+    tripId: text("trip_id")
+      .notNull()
+      .references(() => trips.id),
+    title: text("title").notNull(),
+    category: text("category").$type<Category>().notNull().default("utilities"),
+    currency: text("currency").notNull(),
+    amount: bigint("amount", { mode: "number" }),
+    isVariable: boolean("is_variable").notNull().default(false),
+    cadence: text("cadence").$type<"weekly" | "monthly">().notNull().default("monthly"),
+    dayOfPeriod: integer("day_of_period").notNull().default(1),
+    paidByMember: text("paid_by_member").notNull(),
+    memberIds: jsonb("member_ids").$type<string[]>().notNull(),
+    nextDueDate: text("next_due_date").notNull(),
+    lastPostedDate: text("last_posted_date"),
+    paused: boolean("paused").notNull().default(false),
+    createdBy: text("created_by")
+      .notNull()
+      .references(() => users.id),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+  },
+  (t) => [index("recurring_bills_trip_idx").on(t.tripId, t.nextDueDate)],
+);
+
+export const turnTrackers = pgTable(
+  "turn_trackers",
+  {
+    id: text("id").primaryKey(),
+    tripId: text("trip_id")
+      .notNull()
+      .references(() => trips.id),
+    title: text("title").notNull(),
+    memberIds: jsonb("member_ids").$type<string[]>().notNull(),
+    currentIndex: integer("current_index").notNull().default(0),
+    lastDoneAt: bigint("last_done_at", { mode: "number" }),
+    lastDoneBy: text("last_done_by"),
+    createdBy: text("created_by")
+      .notNull()
+      .references(() => users.id),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    deletedAt: bigint("deleted_at", { mode: "number" }),
+  },
+  (t) => [index("turn_trackers_trip_idx").on(t.tripId)],
+);
+
+export const kittyContributions = pgTable(
+  "kitty_contributions",
+  {
+    id: text("id").primaryKey(),
+    tripId: text("trip_id")
+      .notNull()
+      .references(() => trips.id),
+    memberId: text("member_id")
+      .notNull()
+      .references(() => tripMembers.id),
+    holderMemberId: text("holder_member_id")
+      .notNull()
+      .references(() => tripMembers.id),
+    currency: text("currency").notNull(),
+    amount: bigint("amount", { mode: "number" }).notNull(),
+    kind: text("kind").$type<"deposit" | "refund">().notNull().default("deposit"),
+    note: text("note"),
+    date: text("date").notNull(),
+    createdBy: text("created_by")
+      .notNull()
+      .references(() => users.id),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    deletedAt: bigint("deleted_at", { mode: "number" }),
+  },
+  (t) => [index("kitty_trip_idx").on(t.tripId, t.createdAt)],
 );

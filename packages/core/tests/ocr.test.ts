@@ -170,4 +170,25 @@ describe("Receipt OCR & Itemized Splitting", () => {
     expect(res.items.reduce((s, i) => s + i.priceMinor, 0) + res.taxMinor).toBe(113900);
     expect(res.confidence).toBe("high");
   });
+
+  it("parses Indian UPI, HDFC/SBI bank SMS, and Swiggy/Zomato notifications cleanly", () => {
+    const gpaySms = "Paid Rs.840.00 to Swiggy via Google Pay. UPI Ref No: 432198765432 on 02/12/2026";
+    const r1 = parseReceiptText(gpaySms, "INR");
+    expect(r1.merchant).toBe("Swiggy");
+    expect(r1.totalMinor).toBe(84000);
+    expect(r1.paymentMode).toBe("UPI");
+    expect(r1.invoiceNo).toBe("432198765432");
+    expect(r1.date).toBe("2026-12-02");
+    expect(r1.items[0]?.priceMinor).toBe(84000);
+
+    const bankSms = "Rs 1,250.50 debited from A/c **4521 on 01/12/26 to Zomato via UPI Ref 998877665544.";
+    const r2 = parseReceiptText(bankSms, "INR");
+    expect(r2.merchant).toBe("Zomato");
+    expect(r2.totalMinor).toBe(125050);
+
+    const uberSms = "Your Uber Auto trip with Ramesh cost ₹145.00 paid via UPI.";
+    const r3 = parseReceiptText(uberSms, "INR");
+    expect(r3.merchant).toBe("Uber");
+    expect(r3.totalMinor).toBe(14500);
+  });
 });
