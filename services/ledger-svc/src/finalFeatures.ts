@@ -1,0 +1,1133 @@
+import {
+  commentInputSchema,
+  contactInputSchema,
+  createClaimLinkInputSchema,
+  createCollectionInputSchema,
+  PAYMENT_METHODS,
+  type Collection,
+  type CollectionContribution,
+  type CollectionMode,
+  type DishClaimSelection,
+  type DishClaimSession,
+  type ExpenseComment,
+  type MySpendSummary,
+  type PaymentMethod,
+  type PublicClaimDetail,
+  type PublicCollectionDetail,
+  type UserContact,
+} from "@hisab/contracts";
+import {
+  amountToText,
+  canonicalFriendKey,
+  prorateReceiptTaxesAndTips,
+  splitByWeights,
+} from "@hisab/core";
+import {
+  activity,
+  collectionContributions,
+  collections,
+  dishClaimSessions,
+  expenseComments,
+  expenses,
+  expenseShares,
+  getDb,
+  loanEvents,
+  loanRepayments,
+  loans,
+  payClaims,
+  publicLinks,
+  settlements,
+  tripMembers,
+  trips,
+  userContacts,
+  users,
+} from "@hisab/db";
+import { ApiError, newId, readBody, readRawJson, requireUserId, sha256, type ServiceEnv } from "@hisab/service-kit";
+import { loadTripForUser, loadTripMembers } from "@hisab/trip-svc";
+import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
+import type { Hono } from "hono";
+import {
+  checkPublicRateLimit,
+  clientIpFromReq,
+  loadViewerFriendContext,
+  runWithIdempotency,
+  setNoIndexHeaders,
+} from "./friendMoney";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function mapContribution(row: typeof collectionContributions.$inferSelect): CollectionContribution {
+  return {
+    id: row.id,
+    collectionId: row.collectionId,
+    contributorUserId: row.contributorUserId,
+    contributorName: row.contributorName,
+    amount: row.amount,
+    method: row.method as PaymentMethod,
+    reference: row.reference,
+    note: row.note,
+    isSpend: row.isSpend,
+    status: row.status,
+    createdAt: row.createdAt,
+    resolvedAt: row.resolvedAt,
+  };
+}
+
+function summarizeCollection(
+  row: typeof collections.$inferSelect,
+  ownerName: string,
+  ownerUpiId: string | null,
+  contribs: CollectionContribution[],
+): Collection {
+  let collectedMinor = 0;
+  let pendingMinor = 0;
+  let spentMinor = 0;
+  for (const c of contribs) {
+    if (c.isSpend) {
+      if (c.status === "confirmed") spentMinor += c.amount;
+    } else if (c.status === "confirmed") {
+      collectedMinor += c.amount;
+    } else if (c.status === "pending") {
+      pendingMinor += c.amount;
+    }
+  }
+  return {
+    id: row.id,
+    tripId: row.tripId,
+    ownerId: row.ownerId,
+    ownerName,
+    ownerUpiId,
+    title: row.title,
+    mode: row.mode as CollectionMode,
+    currency: row.currency,
+    targetAmount: row.targetAmount,
+    perHeadAmount: row.perHeadAmount,
+    deadline: row.deadline,
+    status: row.status,
+    collectedMinor,
+    pendingMinor,
+    spentMinor,
+    contributions: contribs,
+    createdAt: row.createdAt,
+    closedAt: row.closedAt,
+  };
+}
+
+export async function loadPublicClaimDetail(
+  targetId: string,
+  linkStatus: "active" | "expired" | "revoked",
+  expiresAt: number,
+): Promise<PublicClaimDetail | null> {
+  const db = await getDb();
+  const sess = (await db.select().from(dishClaimSessions).where(eq(dishClaimSessions.id, targetId)))[0];
+  if (!sess) return null;
+  const [tripRow] = await db.select().from(trips).where(eq(trips.id, sess.tripId));
+  const [host] = await db.select().from(users).where(eq(users.id, sess.ownerId));
+  const members = await loadTripMembers(sess.tripId);
+  return {
+    kind: "claim",
+    status: linkStatus,
+    sessionId: sess.id,
+    tripName: tripRow?.name ?? "Group",
+    hostName: host?.name ?? "Host",
+    merchant: sess.merchant,
+    date: sess.date,
+    currency: sess.currency,
+    items: sess.items,
+    taxMinor: sess.taxMinor,
+    tipMinor: sess.tipMinor,
+    discountMinor: sess.discountMinor,
+    members: members.map((m) => ({ id: m.id, name: m.name })),
+    selections: sess.selections ?? [],
+    locked: sess.locked,
+    expiresAt,
+  };
+}
+
+export async function loadPublicCollectionDetail(
+  targetId: string,
+  linkStatus: "active" | "expired" | "revoked",
+  expiresAt: number,
+): Promise<PublicCollectionDetail | null> {
+  const db = await getDb();
+  const col = (await db.select().from(collections).where(eq(collections.id, targetId)))[0];
+  if (!col) return null;
+  const [owner] = await db.select().from(users).where(eq(users.id, col.ownerId));
+  const contribs = await db
+    .select()
+    .from(collectionContributions)
+    .where(eq(collectionContributions.collectionId, col.id));
+  const confirmedContribs = contribs.filter((c) => !c.isSpend && c.status === "confirmed");
+  const collectedMinor = confirmedContribs.reduce((s, c) => s + c.amount, 0);
+  return {
+    kind: "collection",
+    status: linkStatus,
+    collectionStatus: col.status,
+    title: col.title,
+    organiserName: owner?.name ?? "Organiser",
+    organiserUpiId: owner?.upiId ?? null,
+    mode: col.mode as CollectionMode,
+    currency: col.currency,
+    targetAmount: col.targetAmount,
+    perHeadAmount: col.perHeadAmount,
+    collectedMinor,
+    contributorCount: confirmedContribs.length,
+    deadline: col.deadline,
+    expiresAt,
+  };
+}
+
+export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
+  // -------------------------------------------------------------------------
+  // Contacts (Manual friends in Friends tab + Chhota Quick Add)
+  // -------------------------------------------------------------------------
+  app.get("/ledger/contacts", async (c) => {
+    const userId = requireUserId(c);
+    const db = await getDb();
+    const rows = await db
+      .select()
+      .from(userContacts)
+      .where(eq(userContacts.userId, userId))
+      .orderBy(asc(userContacts.name));
+
+    const emails = rows.map((r) => r.email?.toLowerCase()).filter((e): e is string => Boolean(e));
+    const emailToUid = new Map<string, string>();
+    if (emails.length > 0) {
+      const matched = await db.select({ id: users.id, email: users.email }).from(users).where(inArray(users.email, emails));
+      for (const u of matched) emailToUid.set(u.email.toLowerCase(), u.id);
+    }
+
+    return c.json<UserContact[]>(
+      rows.map((r) => ({
+        id: r.id,
+        name: r.name,
+        email: r.email,
+        phone: r.phone,
+        friendKey: canonicalFriendKey({ email: r.email, name: r.name }, emailToUid),
+        createdAt: r.createdAt,
+      })),
+    );
+  });
+
+  app.post("/ledger/contacts", async (c) => {
+    const userId = requireUserId(c);
+    const body = await readBody(c, contactInputSchema);
+    const db = await getDb();
+    const email = body.email ? body.email.trim().toLowerCase() : null;
+    const phone = body.phone ? body.phone.trim() : null;
+    const id = newId();
+    const now = Date.now();
+    await db.insert(userContacts).values({
+      id,
+      userId,
+      name: body.name,
+      email,
+      phone,
+      createdAt: now,
+    });
+
+    const matched = email ? (await db.select({ id: users.id }).from(users).where(eq(users.email, email)))[0] : undefined;
+    const contact: UserContact = {
+      id,
+      name: body.name,
+      email,
+      phone,
+      friendKey: canonicalFriendKey({ userId: matched?.id ?? null, email, name: body.name }),
+      createdAt: now,
+    };
+    return c.json(contact, 201);
+  });
+
+  app.delete("/ledger/contacts/:id", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    await db.delete(userContacts).where(and(eq(userContacts.id, id), eq(userContacts.userId, userId)));
+    return c.json({ ok: true });
+  });
+
+  // -------------------------------------------------------------------------
+  // Expense Comments
+  // -------------------------------------------------------------------------
+  app.get("/expenses/:id/comments", async (c) => {
+    const userId = requireUserId(c);
+    const expId = c.req.param("id");
+    const db = await getDb();
+    const exp = (await db.select().from(expenses).where(and(eq(expenses.id, expId), isNull(expenses.deletedAt))))[0];
+    if (!exp) throw new ApiError(404, "not_found");
+    await loadTripForUser(exp.tripId, userId);
+
+    const rows = await db
+      .select()
+      .from(expenseComments)
+      .where(eq(expenseComments.expenseId, expId))
+      .orderBy(asc(expenseComments.createdAt));
+
+    return c.json<ExpenseComment[]>(rows);
+  });
+
+  app.post("/expenses/:id/comments", async (c) => {
+    const userId = requireUserId(c);
+    const expId = c.req.param("id");
+    const body = await readBody(c, commentInputSchema);
+    const db = await getDb();
+    const exp = (await db.select().from(expenses).where(and(eq(expenses.id, expId), isNull(expenses.deletedAt))))[0];
+    if (!exp) throw new ApiError(404, "not_found");
+    await loadTripForUser(exp.tripId, userId);
+    const members = await loadTripMembers(exp.tripId);
+    const myMember = members.find((m) => m.userId === userId);
+    if (exp.hiddenFromMember && myMember?.id === exp.hiddenFromMember) {
+      throw new ApiError(404, "not_found");
+    }
+
+    const viewer = (await db.select().from(users).where(eq(users.id, userId)))[0];
+    if (!viewer) throw new ApiError(401, "not_signed_in");
+
+    const id = newId();
+    const now = Date.now();
+    const comment: ExpenseComment = {
+      id,
+      expenseId: expId,
+      authorUserId: userId,
+      authorName: viewer.name,
+      body: body.body,
+      createdAt: now,
+    };
+    await db.insert(expenseComments).values(comment);
+    return c.json(comment, 201);
+  });
+
+  // -------------------------------------------------------------------------
+  // Chillar Maaf (mutual confirmation before clearing small change)
+  // -------------------------------------------------------------------------
+  app.post("/ledger/friends/:key/chillar-maaf", async (c) => {
+    const userId = requireUserId(c);
+    const key = decodeURIComponent(c.req.param("key"));
+    const body = await readRawJson(c);
+    const ctx = await loadViewerFriendContext(userId);
+    const friend = ctx.aggregated.find((f) => f.friendKey === key);
+    if (!friend) throw new ApiError(404, "not_found");
+
+    const currency = typeof body.currency === "string" && body.currency.trim() ? body.currency.trim().toUpperCase() : ctx.viewer.currency;
+    const net = friend.nets[currency] ?? 0;
+    if (net === 0) throw new ApiError(400, "nothing_to_forgive");
+
+    const absNet = Math.abs(net);
+    const amount =
+      typeof body.amountMinor === "number" && body.amountMinor > 0
+        ? Math.min(Math.round(body.amountMinor), absNet)
+        : absNet;
+
+    const idemKey = typeof body.idempotencyKey === "string" ? body.idempotencyKey : undefined;
+    const result = await runWithIdempotency(idemKey, userId, `chillar_maaf_${key}`, async () => {
+      const db = await getDb();
+      const id = newId();
+      const tokenHash = `chillar:${id}`;
+      const now = Date.now();
+      const targetUserId = friend.userId ?? userId;
+      const claimFriendKey = friend.userId ? `u:${userId}` : friend.friendKey;
+      await db.transaction(async (tx) => {
+        await tx.insert(publicLinks).values({
+          tokenHash,
+          kind: "pay",
+          ownerId: userId,
+          targetType: "chillar_maaf",
+          targetId: friend.friendKey,
+          meta: { friendName: friend.name, currency },
+          expiresAt: now + 7 * DAY_MS,
+          revokedAt: now,
+          createdAt: now,
+          lastAccessedAt: null,
+        });
+        await tx.insert(payClaims).values({
+          id,
+          tokenHash,
+          fromUserId: userId,
+          fromName: friend.userId ? ctx.viewer.name : friend.name,
+          toUserId: targetUserId,
+          friendKey: claimFriendKey,
+          currency,
+          amount,
+          method: "other",
+          claimType: "chillar_maaf",
+          reference: null,
+          note: typeof body.note === "string" && body.note.trim() ? body.note.trim().slice(0, 140) : "Chillar Maaf",
+          status: "pending",
+          settlementIds: null,
+          createdAt: now,
+          resolvedAt: null,
+          resolvedBy: null,
+        });
+      });
+      return {
+        status: 201,
+        body: {
+          id,
+          status: "pending",
+          requiresOtherConfirmation: Boolean(friend.userId && friend.userId !== userId),
+          amount,
+          currency,
+        },
+      };
+    });
+    return c.json(result.body, result.status as 201);
+  });
+
+  // -------------------------------------------------------------------------
+  // Net-All Settle across every shared group + confirmed Udhaar for 1 friend
+  // -------------------------------------------------------------------------
+  app.post("/ledger/friends/:key/settle-all", async (c) => {
+    const userId = requireUserId(c);
+    const key = decodeURIComponent(c.req.param("key"));
+    const body = await readRawJson(c);
+    const ctx = await loadViewerFriendContext(userId);
+    const friend = ctx.aggregated.find((f) => f.friendKey === key);
+    if (!friend) throw new ApiError(404, "not_found");
+
+    const currency = typeof body.currency === "string" && body.currency.trim() ? body.currency.trim().toUpperCase() : ctx.viewer.currency;
+    const method: PaymentMethod = PAYMENT_METHODS.includes(body.method as PaymentMethod)
+      ? (body.method as PaymentMethod)
+      : "upi";
+    const note = typeof body.note === "string" && body.note.trim() ? body.note.trim().slice(0, 140) : "Net-All Settle";
+
+    const matchingGroups = friend.groups.filter((g) => g.currency === currency && g.netMinor !== 0);
+    const matchingLoans = friend.loans.filter((l) => l.confirmed && l.currency === currency && l.netMinor !== 0);
+    if (matchingGroups.length === 0 && matchingLoans.length === 0) {
+      throw new ApiError(400, "nothing_to_settle");
+    }
+
+    const idemKey = typeof body.idempotencyKey === "string" ? body.idempotencyKey : undefined;
+    const result = await runWithIdempotency(idemKey, userId, `settle_all_${key}_${currency}`, async () => {
+      const db = await getDb();
+      const now = Date.now();
+      const today = new Date(now).toISOString().slice(0, 10);
+      const settlementIds: string[] = [];
+      const repaymentIds: string[] = [];
+
+      await db.transaction(async (tx) => {
+        for (const g of matchingGroups) {
+          const sid = newId();
+          const friendOwesMe = g.netMinor > 0;
+          const amount = Math.abs(g.netMinor);
+          await tx.insert(settlements).values({
+            id: sid,
+            tripId: g.tripId,
+            currency,
+            fromMember: friendOwesMe ? g.friendMemberId : g.myMemberId,
+            toMember: friendOwesMe ? g.myMemberId : g.friendMemberId,
+            amount,
+            date: today,
+            method,
+            note,
+            createdBy: userId,
+            createdAt: now,
+          });
+          await tx.insert(activity).values({
+            id: newId(),
+            tripId: g.tripId,
+            actorId: userId,
+            type: "payment_added",
+            data: {
+              paymentId: sid,
+              amount,
+              currency,
+              fromName: friendOwesMe ? friend.name : ctx.viewer.name,
+              fromUserId: friendOwesMe ? friend.userId : userId,
+              toName: friendOwesMe ? ctx.viewer.name : friend.name,
+              toUserId: friendOwesMe ? userId : friend.userId,
+            },
+            createdAt: now,
+          });
+          settlementIds.push(sid);
+        }
+
+        for (const l of matchingLoans) {
+          const repId = newId();
+          const amount = Math.abs(l.netMinor);
+          await tx.insert(loanRepayments).values({
+            id: repId,
+            loanId: l.loanId,
+            amount,
+            date: today,
+            method,
+            note,
+            enteredBy: userId,
+            status: "confirmed",
+            createdAt: now,
+            resolvedAt: now,
+          });
+          await tx.insert(loanEvents).values({
+            id: newId(),
+            loanId: l.loanId,
+            actorId: userId,
+            type: "repayment_confirmed",
+            data: { repaymentId: repId, amount, via: "settle_all" },
+            createdAt: now,
+          });
+          await tx.update(loans).set({ status: "settled", updatedAt: now }).where(eq(loans.id, l.loanId));
+          repaymentIds.push(repId);
+        }
+      });
+
+      return {
+        status: 201,
+        body: {
+          ok: true,
+          currency,
+          netMinor: friend.nets[currency] ?? 0,
+          settledGroupCount: settlementIds.length,
+          settledLoanCount: repaymentIds.length,
+          settlementIds,
+          repaymentIds,
+        },
+      };
+    });
+
+    return c.json(result.body, result.status as 201);
+  });
+
+  // -------------------------------------------------------------------------
+  // Claim Your Dish (Itemized Public Link + Lock & Apply)
+  // -------------------------------------------------------------------------
+  app.post("/ledger/claim-links", async (c) => {
+    const userId = requireUserId(c);
+    const body = await readBody(c, createClaimLinkInputSchema);
+    await loadTripForUser(body.tripId, userId);
+
+    const db = await getDb();
+    const rawToken = newId();
+    const tokenHash = await sha256(rawToken);
+    const sessionId = newId();
+    const now = Date.now();
+    const expiresAt = now + 7 * DAY_MS;
+
+    await db.transaction(async (tx) => {
+      await tx.insert(dishClaimSessions).values({
+        id: sessionId,
+        tripId: body.tripId,
+        ownerId: userId,
+        merchant: body.merchant,
+        date: body.date,
+        currency: body.currency,
+        receiptKey: body.receiptKey ?? null,
+        items: body.items.map((it) => ({
+          id: it.id,
+          name: it.name,
+          qty: it.qty ?? 1,
+          priceMinor: it.priceMinor,
+        })),
+        taxMinor: body.taxMinor,
+        tipMinor: body.tipMinor,
+        discountMinor: body.discountMinor,
+        selections: [],
+        locked: false,
+        appliedExpenseId: null,
+        tokenHash,
+        createdAt: now,
+      });
+
+      await tx.insert(publicLinks).values({
+        tokenHash,
+        kind: "claim",
+        ownerId: userId,
+        targetType: "claim_session",
+        targetId: sessionId,
+        meta: { merchant: body.merchant, tripId: body.tripId },
+        expiresAt,
+        revokedAt: null,
+        createdAt: now,
+        lastAccessedAt: null,
+      });
+    });
+
+    const session: DishClaimSession = {
+      id: sessionId,
+      tripId: body.tripId,
+      merchant: body.merchant,
+      date: body.date,
+      currency: body.currency,
+      items: body.items.map((it) => ({ id: it.id, name: it.name, qty: it.qty ?? 1, priceMinor: it.priceMinor })),
+      taxMinor: body.taxMinor ?? 0,
+      tipMinor: body.tipMinor ?? 0,
+      discountMinor: body.discountMinor ?? 0,
+      selections: [],
+      locked: false,
+      appliedExpenseId: null,
+      claimUrl: `/claim/${rawToken}`,
+      createdAt: now,
+    };
+    return c.json({ session, token: rawToken, url: `/claim/${rawToken}`, expiresAt }, 201);
+  });
+
+  app.get("/ledger/claim-sessions/:id", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const sess = (await db.select().from(dishClaimSessions).where(eq(dishClaimSessions.id, id)))[0];
+    if (!sess) throw new ApiError(404, "not_found");
+    await loadTripForUser(sess.tripId, userId);
+
+    const out: DishClaimSession = {
+      id: sess.id,
+      tripId: sess.tripId,
+      merchant: sess.merchant,
+      date: sess.date,
+      currency: sess.currency,
+      items: sess.items,
+      taxMinor: sess.taxMinor,
+      tipMinor: sess.tipMinor,
+      discountMinor: sess.discountMinor,
+      selections: sess.selections ?? [],
+      locked: sess.locked,
+      appliedExpenseId: sess.appliedExpenseId,
+      createdAt: sess.createdAt,
+    };
+    return c.json(out);
+  });
+
+  app.post("/ledger/claim-sessions/:id/lock", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const body = await readRawJson(c);
+    const db = await getDb();
+    const sess = (await db.select().from(dishClaimSessions).where(eq(dishClaimSessions.id, id)))[0];
+    if (!sess) throw new ApiError(404, "not_found");
+    const trip = await loadTripForUser(sess.tripId, userId);
+    if (sess.locked && sess.appliedExpenseId) {
+      return c.json({ ok: true, expenseId: sess.appliedExpenseId, alreadyLocked: true });
+    }
+
+    const members = await loadTripMembers(trip.id);
+    if (members.length === 0) throw new ApiError(400, "no_members");
+    const myMember = members.find((m) => m.userId === userId) ?? members[0]!;
+    const paidByMemberId =
+      typeof body.paidByMemberId === "string" && members.some((m) => m.id === body.paidByMemberId)
+        ? body.paidByMemberId
+        : myMember.id;
+
+    // Resolve selections to tripMembers IDs
+    const memberItemClaims: Record<string, string[]> = {};
+    for (const m of members) memberItemClaims[m.id] = [];
+
+    for (const sel of sess.selections ?? []) {
+      const target =
+        members.find((m) => m.id === sel.claimantKey) ??
+        members.find((m) => m.name.trim().toLowerCase() === sel.claimantName.trim().toLowerCase());
+      const mappedId = target?.id ?? paidByMemberId;
+      const set = new Set([...(memberItemClaims[mappedId] ?? []), ...sel.itemIds]);
+      memberItemClaims[mappedId] = [...set];
+    }
+
+    // Any unclaimed item defaults to all members equally so total bill conservation holds
+    const normalizedItems = sess.items.map((it, idx) => ({
+      id: it.id ?? `item_${idx}`,
+      name: it.name,
+      qty: it.qty,
+      priceMinor: it.priceMinor,
+    }));
+    const claimedItemIds = new Set(Object.values(memberItemClaims).flat());
+    for (const item of normalizedItems) {
+      if (!claimedItemIds.has(item.id)) {
+        for (const m of members) {
+          memberItemClaims[m.id]!.push(item.id);
+        }
+      }
+    }
+
+    const prorated = prorateReceiptTaxesAndTips(normalizedItems, sess.taxMinor, sess.tipMinor, memberItemClaims);
+    const subtotalSum = normalizedItems.reduce((s, it) => s + it.priceMinor, 0);
+    const grossTotal = subtotalSum + sess.taxMinor + sess.tipMinor;
+    const netTotal = Math.max(1, grossTotal - Math.min(sess.discountMinor, grossTotal - 1));
+
+    const weights = members.map((m) => prorated[m.id]?.totalMinor ?? 0);
+    const sumWeights = weights.reduce((s, w) => s + w, 0);
+    const owedShares = splitByWeights(
+      netTotal,
+      sumWeights > 0 ? weights : members.map(() => 1),
+    );
+
+    const now = Date.now();
+    const expId = newId();
+    const actId = newId();
+    const actor = (await db.select().from(users).where(eq(users.id, userId)))[0]!;
+
+    const shares = members.map((m, i) => ({
+      memberId: m.id,
+      paid: m.id === paidByMemberId ? netTotal : 0,
+      owed: owedShares[i] ?? 0,
+    }));
+
+    const nets: Record<string, number> = {};
+    for (const s of shares) {
+      const uid = members.find((m) => m.id === s.memberId)?.userId;
+      if (uid) nets[uid] = s.paid - s.owed;
+    }
+
+    await db.transaction(async (tx) => {
+      await tx.insert(expenses).values({
+        id: expId,
+        tripId: trip.id,
+        description: sess.merchant,
+        category: "food",
+        currency: sess.currency,
+        amount: netTotal,
+        date: sess.date,
+        splitMode: "exact",
+        splitInputs: Object.fromEntries(shares.map((s) => [s.memberId, s.owed])),
+        receiptKey: sess.receiptKey,
+        fromKitty: false,
+        hiddenFromMember: null,
+        pinTag: null,
+        createdBy: userId,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      await tx.insert(expenseShares).values(
+        shares
+          .filter((s) => s.paid > 0 || s.owed > 0)
+          .map((s) => ({
+            expenseId: expId,
+            memberId: s.memberId,
+            paid: s.paid,
+            owed: s.owed,
+          })),
+      );
+
+      await tx.insert(activity).values({
+        id: actId,
+        tripId: trip.id,
+        actorId: actor.id,
+        type: "expense_added",
+        data: {
+          expenseId: expId,
+          description: sess.merchant,
+          amount: netTotal,
+          currency: sess.currency,
+          nets,
+        },
+        createdAt: now,
+      });
+
+      await tx
+        .update(dishClaimSessions)
+        .set({ locked: true, appliedExpenseId: expId })
+        .where(eq(dishClaimSessions.id, sess.id));
+    });
+
+    return c.json({ ok: true, expenseId: expId, amount: netTotal, currency: sess.currency }, 201);
+  });
+
+  app.post("/public/:token/claim-select", async (c) => {
+    setNoIndexHeaders(c);
+    await checkPublicRateLimit(clientIpFromReq(c), "claim_select", 30);
+
+    const token = c.req.param("token");
+    const tokenHash = await sha256(token);
+    const db = await getDb();
+    const link = (await db.select().from(publicLinks).where(eq(publicLinks.tokenHash, tokenHash)))[0];
+    if (!link || link.kind !== "claim") throw new ApiError(404, "not_found");
+    if (link.revokedAt || link.expiresAt < Date.now()) throw new ApiError(400, "link_inactive");
+
+    const raw = (await c.req.json().catch(() => null)) as {
+      claimantKey?: string;
+      claimantName?: string;
+      itemIds?: string[];
+    } | null;
+    if (!raw || typeof raw.claimantKey !== "string" || typeof raw.claimantName !== "string" || !Array.isArray(raw.itemIds)) {
+      throw new ApiError(400, "invalid_input");
+    }
+
+    const sess = (await db.select().from(dishClaimSessions).where(eq(dishClaimSessions.id, link.targetId)))[0];
+    if (!sess) throw new ApiError(404, "not_found");
+    if (sess.locked) throw new ApiError(409, "session_locked");
+
+    const validIds = new Set(sess.items.map((it) => it.id));
+    const filteredIds = [...new Set(raw.itemIds.filter((id) => validIds.has(id)))];
+    const cleanKey = raw.claimantKey.trim().slice(0, 80);
+    const cleanName = raw.claimantName.trim().slice(0, 80);
+    if (!cleanKey || !cleanName) throw new ApiError(400, "invalid_input");
+
+    const nextSelections: DishClaimSelection[] = [
+      ...(sess.selections ?? []).filter((s) => s.claimantKey !== cleanKey),
+      { claimantKey: cleanKey, claimantName: cleanName, itemIds: filteredIds },
+    ];
+
+    await db
+      .update(dishClaimSessions)
+      .set({ selections: nextSelections })
+      .where(eq(dishClaimSessions.id, sess.id));
+
+    return c.json({ ok: true, selections: nextSelections });
+  });
+
+  // -------------------------------------------------------------------------
+  // Collections (Money Pots for events, gifts, parties)
+  // -------------------------------------------------------------------------
+  app.get("/ledger/collections", async (c) => {
+    const userId = requireUserId(c);
+    const db = await getDb();
+    const rows = await db
+      .select()
+      .from(collections)
+      .where(eq(collections.ownerId, userId))
+      .orderBy(desc(collections.createdAt));
+
+    if (rows.length === 0) return c.json<Collection[]>([]);
+    const colIds = rows.map((r) => r.id);
+    const [ownerRow] = await db.select().from(users).where(eq(users.id, userId));
+    const contribRows = await db
+      .select()
+      .from(collectionContributions)
+      .where(inArray(collectionContributions.collectionId, colIds))
+      .orderBy(desc(collectionContributions.createdAt));
+
+    const byCol = new Map<string, CollectionContribution[]>();
+    for (const r of contribRows) {
+      const arr = byCol.get(r.collectionId) ?? [];
+      arr.push(mapContribution(r));
+      byCol.set(r.collectionId, arr);
+    }
+
+    return c.json<Collection[]>(
+      rows.map((r) => summarizeCollection(r, ownerRow?.name ?? "Organiser", ownerRow?.upiId ?? null, byCol.get(r.id) ?? [])),
+    );
+  });
+
+  app.post("/ledger/collections", async (c) => {
+    const userId = requireUserId(c);
+    const body = await readBody(c, createCollectionInputSchema);
+    const idem = await runWithIdempotency(body.idempotencyKey, userId, "create_collection", async () => {
+      const db = await getDb();
+      if (body.tripId) {
+        await loadTripForUser(body.tripId, userId);
+      }
+      const owner = (await db.select().from(users).where(eq(users.id, userId)))[0];
+      const id = newId();
+      const rawToken = newId();
+      const tokenHash = await sha256(rawToken);
+      const now = Date.now();
+      const expiresAt = now + 45 * DAY_MS;
+
+      await db.transaction(async (tx) => {
+        await tx.insert(collections).values({
+          id,
+          tripId: body.tripId ?? null,
+          ownerId: userId,
+          title: body.title,
+          mode: body.mode,
+          currency: body.currency,
+          targetAmount: body.targetAmount ?? null,
+          perHeadAmount: body.perHeadAmount ?? null,
+          deadline: body.deadline ?? null,
+          status: "open",
+          tokenHash,
+          createdAt: now,
+          closedAt: null,
+        });
+        await tx.insert(publicLinks).values({
+          tokenHash,
+          kind: "collection",
+          ownerId: userId,
+          targetType: "collection",
+          targetId: id,
+          meta: { title: body.title, currency: body.currency },
+          expiresAt,
+          revokedAt: null,
+          createdAt: now,
+          lastAccessedAt: null,
+        });
+      });
+
+      const createdRow = (await db.select().from(collections).where(eq(collections.id, id)))[0]!;
+      const col = summarizeCollection(createdRow, owner?.name ?? "Organiser", owner?.upiId ?? null, []);
+      col.publicTokenUrl = `/c/${rawToken}`;
+      return { status: 201, body: { collection: col, token: rawToken, url: `/c/${rawToken}`, expiresAt } };
+    });
+
+    return c.json(idem.body, idem.status as 201);
+  });
+
+  app.get("/ledger/collections/:id", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const row = (await db.select().from(collections).where(eq(collections.id, id)))[0];
+    if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
+    const [owner] = await db.select().from(users).where(eq(users.id, row.ownerId));
+    const contribs = await db
+      .select()
+      .from(collectionContributions)
+      .where(eq(collectionContributions.collectionId, row.id))
+      .orderBy(desc(collectionContributions.createdAt));
+
+    return c.json<Collection>(
+      summarizeCollection(row, owner?.name ?? "Organiser", owner?.upiId ?? null, contribs.map(mapContribution)),
+    );
+  });
+
+  app.post("/ledger/collections/:id/share-link", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const row = (await db.select().from(collections).where(eq(collections.id, id)))[0];
+    if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
+
+    const rawToken = newId();
+    const tokenHash = await sha256(rawToken);
+    const now = Date.now();
+    const expiresAt = now + 45 * DAY_MS;
+
+    await db.transaction(async (tx) => {
+      await tx.insert(publicLinks).values({
+        tokenHash,
+        kind: "collection",
+        ownerId: userId,
+        targetType: "collection",
+        targetId: row.id,
+        meta: { title: row.title, currency: row.currency },
+        expiresAt,
+        revokedAt: null,
+        createdAt: now,
+        lastAccessedAt: null,
+      });
+      await tx.update(collections).set({ tokenHash }).where(eq(collections.id, row.id));
+    });
+
+    return c.json({ token: rawToken, url: `/c/${rawToken}`, expiresAt }, 201);
+  });
+
+  app.post("/ledger/collections/:id/contributions", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const body = await readRawJson(c);
+    const db = await getDb();
+    const row = (await db.select().from(collections).where(eq(collections.id, id)))[0];
+    if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
+    if (row.status === "closed") throw new ApiError(400, "collection_closed");
+
+    const amount = typeof body.amount === "number" && body.amount > 0 ? Math.round(body.amount) : 0;
+    const contributorName = typeof body.contributorName === "string" && body.contributorName.trim() ? body.contributorName.trim().slice(0, 80) : "";
+    if (!amount || !contributorName) throw new ApiError(400, "invalid_input");
+
+    const cid = newId();
+    const now = Date.now();
+    const method: PaymentMethod = PAYMENT_METHODS.includes(body.method as PaymentMethod) ? (body.method as PaymentMethod) : "cash";
+    await db.insert(collectionContributions).values({
+      id: cid,
+      collectionId: row.id,
+      contributorUserId: null,
+      contributorName,
+      amount,
+      method,
+      reference: typeof body.reference === "string" ? body.reference.slice(0, 80) : null,
+      note: typeof body.note === "string" ? body.note.slice(0, 200) : null,
+      isSpend: body.isSpend === true,
+      status: "confirmed",
+      createdAt: now,
+      resolvedAt: now,
+    });
+
+    return c.json({ id: cid, status: "confirmed" }, 201);
+  });
+
+  app.post("/ledger/collections/:id/contributions/:contribId/confirm", async (c) => {
+    const userId = requireUserId(c);
+    const { id, contribId } = c.req.param();
+    const db = await getDb();
+    const row = (await db.select().from(collections).where(eq(collections.id, id)))[0];
+    if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
+
+    const contrib = (await db
+      .select()
+      .from(collectionContributions)
+      .where(and(eq(collectionContributions.id, contribId), eq(collectionContributions.collectionId, row.id))))[0];
+    if (!contrib) throw new ApiError(404, "not_found");
+
+    await db
+      .update(collectionContributions)
+      .set({ status: "confirmed", resolvedAt: Date.now() })
+      .where(eq(collectionContributions.id, contribId));
+    return c.json({ ok: true, status: "confirmed" });
+  });
+
+  app.post("/ledger/collections/:id/contributions/:contribId/reject", async (c) => {
+    const userId = requireUserId(c);
+    const { id, contribId } = c.req.param();
+    const db = await getDb();
+    const row = (await db.select().from(collections).where(eq(collections.id, id)))[0];
+    if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
+
+    await db
+      .update(collectionContributions)
+      .set({ status: "rejected", resolvedAt: Date.now() })
+      .where(and(eq(collectionContributions.id, contribId), eq(collectionContributions.collectionId, row.id)));
+    return c.json({ ok: true, status: "rejected" });
+  });
+
+  app.post("/ledger/collections/:id/close", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const row = (await db.select().from(collections).where(eq(collections.id, id)))[0];
+    if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
+
+    await db
+      .update(collections)
+      .set({ status: "closed", closedAt: Date.now() })
+      .where(eq(collections.id, row.id));
+    return c.json({ ok: true, status: "closed" });
+  });
+
+  app.post("/public/:token/collection-pay", async (c) => {
+    setNoIndexHeaders(c);
+    await checkPublicRateLimit(clientIpFromReq(c), "collection_pay", 20);
+
+    const token = c.req.param("token");
+    const tokenHash = await sha256(token);
+    const db = await getDb();
+    const link = (await db.select().from(publicLinks).where(eq(publicLinks.tokenHash, tokenHash)))[0];
+    if (!link || link.kind !== "collection") throw new ApiError(404, "not_found");
+    if (link.revokedAt || link.expiresAt < Date.now()) throw new ApiError(400, "link_inactive");
+
+    const col = (await db.select().from(collections).where(eq(collections.id, link.targetId)))[0];
+    if (!col || col.status === "closed") throw new ApiError(400, "collection_closed");
+
+    const raw = (await c.req.json().catch(() => null)) as {
+      contributorName?: string;
+      amount?: number;
+      method?: PaymentMethod;
+      reference?: string;
+      note?: string;
+      idempotencyKey?: string;
+    } | null;
+    if (!raw || typeof raw.contributorName !== "string" || !raw.contributorName.trim() || !raw.amount || raw.amount <= 0) {
+      throw new ApiError(400, "invalid_input");
+    }
+
+    const result = await runWithIdempotency(raw.idempotencyKey, `pub:${tokenHash}`, "public_collection_pay", async () => {
+      const id = newId();
+      const now = Date.now();
+      const amount = Math.round(raw.amount!);
+      const method: PaymentMethod = PAYMENT_METHODS.includes(raw.method as PaymentMethod) ? (raw.method as PaymentMethod) : "upi";
+      await db.insert(collectionContributions).values({
+        id,
+        collectionId: col.id,
+        contributorUserId: null,
+        contributorName: raw.contributorName!.trim().slice(0, 80),
+        amount,
+        method,
+        reference: raw.reference?.slice(0, 80) ?? null,
+        note: raw.note?.slice(0, 200) ?? null,
+        isSpend: false,
+        status: "pending",
+        createdAt: now,
+        resolvedAt: null,
+      });
+      return {
+        status: 201,
+        body: { id, status: "pending", amountText: amountToText(amount, col.currency) },
+      };
+    });
+
+    return c.json(result.body, result.status as 201);
+  });
+
+  // -------------------------------------------------------------------------
+  // My Spend & Personal Budget + Data Export
+  // -------------------------------------------------------------------------
+  app.get("/ledger/my-spend", async (c) => {
+    const userId = requireUserId(c);
+    const db = await getDb();
+    const viewer = (await db.select().from(users).where(eq(users.id, userId)))[0];
+    if (!viewer) throw new ApiError(401, "not_signed_in");
+
+    const month = new Date().toISOString().slice(0, 7);
+    const memberships = await db
+      .select({ memberId: tripMembers.id, tripId: tripMembers.tripId })
+      .from(tripMembers)
+      .where(eq(tripMembers.userId, userId));
+
+    const spentThisMonthByCurrency: Record<string, number> = {};
+    const totalSpentAllTimeByCurrency: Record<string, number> = {};
+
+    if (memberships.length > 0) {
+      const tripIds = [...new Set(memberships.map((m) => m.tripId))];
+      const memberIds = memberships.map((m) => m.memberId);
+      const activeTrips = await db
+        .select({ id: trips.id })
+        .from(trips)
+        .where(and(inArray(trips.id, tripIds), isNull(trips.deletedAt)));
+      const activeTripSet = new Set(activeTrips.map((t) => t.id));
+
+      if (activeTripSet.size > 0) {
+        const expRows = await db
+          .select()
+          .from(expenses)
+          .where(and(inArray(expenses.tripId, [...activeTripSet]), isNull(expenses.deletedAt)));
+        const expMap = new Map(expRows.map((e) => [e.id, e]));
+        const expIds = expRows.map((e) => e.id);
+        if (expIds.length > 0) {
+          const shares = await db
+            .select()
+            .from(expenseShares)
+            .where(and(inArray(expenseShares.expenseId, expIds), inArray(expenseShares.memberId, memberIds)));
+          for (const sh of shares) {
+            if (sh.owed <= 0) continue;
+            const exp = expMap.get(sh.expenseId);
+            if (!exp) continue;
+            totalSpentAllTimeByCurrency[exp.currency] = (totalSpentAllTimeByCurrency[exp.currency] ?? 0) + sh.owed;
+            if (exp.date.startsWith(month)) {
+              spentThisMonthByCurrency[exp.currency] = (spentThisMonthByCurrency[exp.currency] ?? 0) + sh.owed;
+            }
+          }
+        }
+      }
+    }
+
+    const summary: MySpendSummary = {
+      month,
+      monthlyAllowanceMinor: viewer.monthlyAllowanceMinor ?? null,
+      currency: viewer.currency,
+      spentThisMonthByCurrency,
+      totalSpentAllTimeByCurrency,
+    };
+    return c.json(summary);
+  });
+
+  app.get("/ledger/export", async (c) => {
+    const userId = requireUserId(c);
+    const ctx = await loadViewerFriendContext(userId);
+    const db = await getDb();
+    const [contacts, ownedCollections] = await Promise.all([
+      db.select().from(userContacts).where(eq(userContacts.userId, userId)),
+      db.select().from(collections).where(eq(collections.ownerId, userId)),
+    ]);
+
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      user: {
+        id: ctx.viewer.id,
+        name: ctx.viewer.name,
+        email: ctx.viewer.email,
+        currency: ctx.viewer.currency,
+        lang: ctx.viewer.lang,
+        upiId: ctx.viewer.upiId,
+        monthlyAllowanceMinor: ctx.viewer.monthlyAllowanceMinor ?? null,
+      },
+      groups: ctx.groups.map((g) => ({
+        id: g.id,
+        name: g.name,
+        memberCount: g.members.length,
+        expenseCount: g.expenses.length,
+      })),
+      friends: ctx.aggregated,
+      loans: ctx.loanRows,
+      contacts,
+      collections: ownedCollections,
+    };
+
+    c.header("Content-Disposition", 'attachment; filename="hisab-export.json"');
+    return c.json(payload);
+  });
+}

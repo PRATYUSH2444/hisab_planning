@@ -2,14 +2,18 @@ import {
   CameraIcon,
   CoffeeIcon,
   CompassIcon,
+  DiceFiveIcon,
   FileTextIcon,
   HandCoinsIcon,
+  LightningIcon,
+  PiggyBankIcon,
   ReceiptIcon,
 } from "@phosphor-icons/react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 import { ChaiTabSheet } from "./ChaiTabSheet";
+import { BillRouletteSheet, OneLineEntrySheet } from "./FinalSpecModals";
 import { Sheet } from "./feedback";
 
 export function QuickAddSheet({
@@ -24,6 +28,8 @@ export function QuickAddSheet({
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [chaiOpen, setChaiOpen] = useState(false);
+  const [oneLineOpen, setOneLineOpen] = useState(false);
+  const [rouletteOpen, setRouletteOpen] = useState(false);
 
   const go = (to: string) => {
     onClose();
@@ -47,6 +53,17 @@ export function QuickAddSheet({
       accent: true,
     },
     {
+      key: "oneLine",
+      icon: LightningIcon,
+      title: t("finalSpec.quickAdd.oneLineLabel"),
+      sub: t("finalSpec.quickAdd.oneLineHint"),
+      onClick: () => {
+        onClose();
+        setOneLineOpen(true);
+      },
+      accent: false,
+    },
+    {
       key: "expense",
       icon: ReceiptIcon,
       title: t("quickAdd.expense"),
@@ -63,6 +80,14 @@ export function QuickAddSheet({
       accent: false,
     },
     {
+      key: "collection",
+      icon: PiggyBankIcon,
+      title: t("finalSpec.collections.title"),
+      sub: t("finalSpec.collections.subtitle"),
+      onClick: () => go("/collections"),
+      accent: false,
+    },
+    {
       key: "scan",
       icon: CameraIcon,
       title: t("quickAdd.scan"),
@@ -76,6 +101,17 @@ export function QuickAddSheet({
       title: t("quickAdd.paste"),
       sub: t("quickAdd.pasteSub"),
       onClick: () => go(pasteTarget),
+      accent: false,
+    },
+    {
+      key: "roulette",
+      icon: DiceFiveIcon,
+      title: t("finalSpec.quickAdd.rouletteTitle"),
+      sub: t("finalSpec.quickAdd.rouletteSub"),
+      onClick: () => {
+        onClose();
+        setRouletteOpen(true);
+      },
       accent: false,
     },
     {
@@ -119,6 +155,8 @@ export function QuickAddSheet({
       </Sheet>
 
       <ChaiTabSheet open={chaiOpen} onClose={() => setChaiOpen(false)} />
+      <OneLineEntrySheet open={oneLineOpen} onClose={() => setOneLineOpen(false)} tripId={tripId} />
+      <BillRouletteSheet open={rouletteOpen} onClose={() => setRouletteOpen(false)} />
     </>
   );
 }

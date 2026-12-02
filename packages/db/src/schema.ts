@@ -2,9 +2,12 @@ import type {
   ActivityData,
   ActivityType,
   Category,
+  CollectionMode,
+  DishClaimSelection,
   GroupType,
   ItineraryType,
   Lang,
+  OcrReceiptItem,
   PaymentMethod,
   PinTag,
   SplitMode,
@@ -36,6 +39,7 @@ export const users = pgTable("users", {
   lang: text("lang").$type<Lang>().notNull().default("en"),
   currency: text("currency").notNull().default("INR"),
   upiId: text("upi_id"),
+  monthlyAllowanceMinor: bigint("monthly_allowance_minor", { mode: "number" }),
   pushToken: text("push_token"),
   notifyGroup: boolean("notify_group").notNull().default(true),
   notifyExpense: boolean("notify_expense").notNull().default(true),
@@ -93,6 +97,9 @@ export const tripMembers = pgTable(
     userId: text("user_id").references(() => users.id),
     name: text("name").notNull(),
     email: text("email"),
+    rentWeight: integer("rent_weight").notNull().default(100),
+    depositMinor: bigint("deposit_minor", { mode: "number" }).notNull().default(0),
+    stayDays: integer("stay_days"),
     createdAt: bigint("created_at", { mode: "number" }).notNull(),
   },
   (t) => [
@@ -314,6 +321,7 @@ export const payClaims = pgTable(
     currency: text("currency").notNull(),
     amount: bigint("amount", { mode: "number" }).notNull(),
     method: text("method").$type<PaymentMethod>().notNull().default("upi"),
+    claimType: text("claim_type").$type<"pay" | "chillar_maaf">().notNull().default("pay"),
     reference: text("reference"),
     status: text("status").notNull().default("pending"),
     settlementIds: jsonb("settlement_ids").$type<string[]>(),
@@ -494,4 +502,106 @@ export const kittyContributions = pgTable(
     deletedAt: bigint("deleted_at", { mode: "number" }),
   },
   (t) => [index("kitty_trip_idx").on(t.tripId, t.createdAt)],
+);
+
+export const userContacts = pgTable(
+  "user_contacts",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id),
+    name: text("name").notNull(),
+    email: text("email"),
+    phone: text("phone"),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+  },
+  (t) => [index("user_contacts_user_idx").on(t.userId)],
+);
+
+export const expenseComments = pgTable(
+  "expense_comments",
+  {
+    id: text("id").primaryKey(),
+    expenseId: text("expense_id")
+      .notNull()
+      .references(() => expenses.id),
+    authorUserId: text("author_user_id")
+      .notNull()
+      .references(() => users.id),
+    authorName: text("author_name").notNull(),
+    body: text("body").notNull(),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+  },
+  (t) => [index("expense_comments_exp_idx").on(t.expenseId, t.createdAt)],
+);
+
+export const collections = pgTable(
+  "collections",
+  {
+    id: text("id").primaryKey(),
+    tripId: text("trip_id").references(() => trips.id),
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => users.id),
+    title: text("title").notNull(),
+    mode: text("mode").$type<CollectionMode>().notNull().default("per_head"),
+    currency: text("currency").notNull(),
+    targetAmount: bigint("target_amount", { mode: "number" }),
+    perHeadAmount: bigint("per_head_amount", { mode: "number" }),
+    deadline: text("deadline"),
+    status: text("status").$type<"open" | "closed">().notNull().default("open"),
+    tokenHash: text("token_hash"),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    closedAt: bigint("closed_at", { mode: "number" }),
+  },
+  (t) => [index("collections_owner_idx").on(t.ownerId, t.createdAt)],
+);
+
+export const collectionContributions = pgTable(
+  "collection_contributions",
+  {
+    id: text("id").primaryKey(),
+    collectionId: text("collection_id")
+      .notNull()
+      .references(() => collections.id),
+    contributorUserId: text("contributor_user_id"),
+    contributorName: text("contributor_name").notNull(),
+    amount: bigint("amount", { mode: "number" }).notNull(),
+    method: text("method").$type<PaymentMethod>().notNull().default("upi"),
+    reference: text("reference"),
+    note: text("note"),
+    isSpend: boolean("is_spend").notNull().default(false),
+    status: text("status").$type<"confirmed" | "pending" | "rejected">().notNull().default("confirmed"),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    resolvedAt: bigint("resolved_at", { mode: "number" }),
+  },
+  (t) => [index("collection_contribs_col_idx").on(t.collectionId, t.createdAt)],
+);
+
+export const dishClaimSessions = pgTable(
+  "dish_claim_sessions",
+  {
+    id: text("id").primaryKey(),
+    tripId: text("trip_id")
+      .notNull()
+      .references(() => trips.id),
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => users.id),
+    merchant: text("merchant").notNull(),
+    date: text("date").notNull(),
+    currency: text("currency").notNull(),
+    receiptKey: text("receipt_key"),
+    items: jsonb("items").$type<OcrReceiptItem[]>().notNull(),
+    taxMinor: bigint("tax_minor", { mode: "number" }).notNull().default(0),
+    tipMinor: bigint("tip_minor", { mode: "number" }).notNull().default(0),
+    discountMinor: bigint("discount_minor", { mode: "number" }).notNull().default(0),
+    selections: jsonb("selections").$type<DishClaimSelection[]>().notNull().default([]),
+    locked: boolean("locked").notNull().default(false),
+    appliedExpenseId: text("applied_expense_id"),
+    tokenHash: text("token_hash"),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+  },
+  (t) => [index("dish_claim_trip_idx").on(t.tripId, t.createdAt)],
 );

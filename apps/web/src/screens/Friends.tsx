@@ -1,4 +1,4 @@
-import { useFriendLedgers, useLoans } from "@hisab/api-client";
+import { useCreateContact, useFriendLedgers, useLoans } from "@hisab/api-client";
 import { formatMoney } from "@hisab/core";
 import {
   CaretRightIcon,
@@ -6,15 +6,17 @@ import {
   HandCoinsIcon,
   MagnifyingGlassIcon,
   PlusIcon,
+  UserPlusIcon,
+  XIcon,
 } from "@phosphor-icons/react";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { Avatar } from "../components/Avatar";
 import { ChaiTabSheet } from "../components/ChaiTabSheet";
-import { inputClass } from "../components/controls";
-import { EmptyState, LoadError, Loading } from "../components/feedback";
-import { Card, Screen, SectionTitle } from "../components/Screen";
+import { Field, inputClass } from "../components/controls";
+import { EmptyState, ErrorNote, LoadError, Loading, Sheet } from "../components/feedback";
+import { Card, PrimaryButton, Screen, SectionTitle } from "../components/Screen";
 import { cn } from "../lib/format";
 
 type FilterKind = "all" | "owed" | "owe" | "udhaar";
@@ -26,6 +28,11 @@ export function Friends() {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<FilterKind>("all");
   const [chaiOpen, setChaiOpen] = useState(false);
+  const [addFriendOpen, setAddFriendOpen] = useState(false);
+  const [fName, setFName] = useState("");
+  const [fEmail, setFEmail] = useState("");
+  const [fPhone, setFPhone] = useState("");
+  const createContact = useCreateContact();
 
   const filtered = useMemo(() => {
     const list = friends.data ?? [];
@@ -54,15 +61,23 @@ export function Friends() {
         <div className="flex items-center gap-1.5">
           <button
             type="button"
+            onClick={() => setAddFriendOpen(true)}
+            className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2.5 py-2 text-xs font-bold text-ink transition hover:border-ink/40"
+          >
+            <UserPlusIcon size={14} weight="bold" />
+            {t("finalSpec.friendsExtra.addFriend")}
+          </button>
+          <button
+            type="button"
             onClick={() => setChaiOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-saffron-400 bg-saffron-100 px-3 py-2 text-xs font-bold text-saffron-700 transition hover:opacity-90"
+            className="inline-flex items-center gap-1 rounded-md border border-saffron-400 bg-saffron-100 px-2.5 py-2 text-xs font-bold text-saffron-700 transition hover:opacity-90"
           >
             <CoffeeIcon size={14} weight="bold" />
             {t("chai.title")}
           </button>
           <Link
             to="/loans/new"
-            className="inline-flex items-center gap-1.5 rounded-md bg-ink px-3 py-2 text-xs font-bold text-canvas transition hover:opacity-90"
+            className="inline-flex items-center gap-1 rounded-md bg-ink px-2.5 py-2 text-xs font-bold text-canvas transition hover:opacity-90"
           >
             <PlusIcon size={14} weight="bold" />
             {t("friends.newUdhaar")}
@@ -217,6 +232,52 @@ export function Friends() {
       )}
 
       <ChaiTabSheet open={chaiOpen} onClose={() => setChaiOpen(false)} />
+
+      <Sheet open={addFriendOpen} onClose={() => setAddFriendOpen(false)} label={t("finalSpec.friendsExtra.addFriend")}>
+        <form
+          onSubmit={(e: FormEvent) => {
+            e.preventDefault();
+            if (!fName.trim()) return;
+            createContact.mutate(
+              {
+                name: fName.trim(),
+                email: fEmail.trim() || null,
+                phone: fPhone.trim() || null,
+              },
+              {
+                onSuccess: () => {
+                  setFName("");
+                  setFEmail("");
+                  setFPhone("");
+                  setAddFriendOpen(false);
+                },
+              },
+            );
+          }}
+          className="space-y-4"
+        >
+          <div className="flex items-center justify-between">
+            <h2 className="text-lg font-extrabold">{t("finalSpec.friendsExtra.addFriend")}</h2>
+            <button type="button" onClick={() => setAddFriendOpen(false)} className="text-muted hover:text-ink">
+              <XIcon size={18} weight="bold" />
+            </button>
+          </div>
+          <Field label={t("finalSpec.friendsExtra.friendName")} htmlFor="add-f-name">
+            <input id="add-f-name" required value={fName} onChange={(e) => setFName(e.target.value)} className={inputClass} />
+          </Field>
+          <Field label={t("finalSpec.friendsExtra.friendEmail")} htmlFor="add-f-email">
+            <input id="add-f-email" type="email" value={fEmail} onChange={(e) => setFEmail(e.target.value)} className={inputClass} />
+          </Field>
+          <Field label={t("finalSpec.friendsExtra.friendPhone")} htmlFor="add-f-phone">
+            <input id="add-f-phone" type="tel" value={fPhone} onChange={(e) => setFPhone(e.target.value)} className={inputClass} />
+          </Field>
+          <ErrorNote error={createContact.error} />
+          <PrimaryButton type="submit" disabled={!fName.trim() || createContact.isPending}>
+            <UserPlusIcon size={16} weight="bold" />
+            {t("finalSpec.friendsExtra.addFriend")}
+          </PrimaryButton>
+        </form>
+      </Sheet>
     </Screen>
   );
 }

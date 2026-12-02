@@ -2,9 +2,17 @@ import type {
   ActivityItem,
   AiChatResponse,
   AppConfig,
+  Collection,
+  CollectionContribInput,
+  ContactInput,
+  CreateClaimLinkInput,
+  CreateCollectionInput,
   CreatePayLinkInput,
   DiscoveryCategory,
+  DishClaimSelectInput,
+  DishClaimSession,
   Expense,
+  ExpenseComment,
   ExpenseInput,
   FriendDetail,
   FriendLedgerItem,
@@ -16,10 +24,15 @@ import type {
   Loan,
   LoanInput,
   LoanUpdateInput,
+  MoveOutResult,
+  MySpendSummary,
   NudgeLogInput,
   OcrReceiptResult,
   PayClaimInput,
+  PaymentMethod,
   PlaceSuggestion,
+  PublicClaimDetail,
+  PublicCollectionDetail,
   PublicLinkSummary,
   PublicLoanDetail,
   PublicPayDetail,
@@ -35,6 +48,7 @@ import type {
   TurnTracker,
   TurnTrackerInput,
   User,
+  UserContact,
   WrapupSummary,
 } from "@hisab/contracts";
 import { netBalances, pairwiseDebts, simplifyDebts, type Transfer } from "@hisab/core";
@@ -219,6 +233,10 @@ function refresh(tripId?: string) {
     queryClient.invalidateQueries({ queryKey: ["friends"] }),
     queryClient.invalidateQueries({ queryKey: ["friendLedgers"] }),
     queryClient.invalidateQueries({ queryKey: ["friendDetail"] }),
+    queryClient.invalidateQueries({ queryKey: ["contacts"] }),
+    queryClient.invalidateQueries({ queryKey: ["collections"] }),
+    queryClient.invalidateQueries({ queryKey: ["collection"] }),
+    queryClient.invalidateQueries({ queryKey: ["mySpend"] }),
     queryClient.invalidateQueries({ queryKey: ["loans"] }),
     queryClient.invalidateQueries({ queryKey: ["loan"] }),
     queryClient.invalidateQueries({ queryKey: ["today"] }),
@@ -288,8 +306,17 @@ export function useAddMember(tripId: string) {
 
 export function useUpdateMember(tripId: string) {
   return useMutation({
-    mutationFn: ({ memberId, ...patch }: { memberId: string; name?: string; email?: string | null }) =>
-      api("PATCH", `/trips/${tripId}/members/${memberId}`, patch),
+    mutationFn: ({
+      memberId,
+      ...patch
+    }: {
+      memberId: string;
+      name?: string;
+      email?: string | null;
+      rentWeight?: number;
+      depositMinor?: number;
+      stayDays?: number | null;
+    }) => api("PATCH", `/trips/${tripId}/members/${memberId}`, patch),
     onSuccess: () => refresh(tripId),
   });
 }
@@ -601,7 +628,11 @@ export function useTodayFeed() {
 export function usePublicLink(token: string | undefined) {
   return useQuery({
     queryKey: ["publicLink", token],
-    queryFn: () => api<PublicPayDetail | PublicLoanDetail>("GET", `/public/${encodeURIComponent(token!)}`),
+    queryFn: () =>
+      api<PublicPayDetail | PublicLoanDetail | PublicClaimDetail | PublicCollectionDetail>(
+        "GET",
+        `/public/${encodeURIComponent(token!)}`,
+      ),
     enabled: Boolean(token),
     retry: 2,
   });
@@ -757,5 +788,217 @@ export function useWrapup(tripId: string | undefined, enabled = true) {
     queryKey: ["wrapup", tripId],
     queryFn: () => api<WrapupSummary>("GET", `/trips/${tripId}/wrapup`),
     enabled: Boolean(tripId) && enabled,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Final Product Spec Additions
+// ---------------------------------------------------------------------------
+
+export function useDeleteMe() {
+  return useMutation({
+    mutationFn: () => api<{ ok: boolean }>("DELETE", "/me"),
+    onSuccess: () => {
+      authToken = null;
+      try {
+        localStorage.removeItem("hisab_auth_token");
+      } catch {}
+      queryClient.setQueryData(["me"], null);
+      queryClient.clear();
+    },
+  });
+}
+
+export function useContacts() {
+  return useQuery({
+    queryKey: ["contacts"],
+    queryFn: () => api<UserContact[]>("GET", "/ledger/contacts"),
+  });
+}
+
+export function useCreateContact() {
+  return useMutation({
+    mutationFn: (input: ContactInput) => api<UserContact>("POST", "/ledger/contacts", input),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useDeleteContact() {
+  return useMutation({
+    mutationFn: (id: string) => api<{ ok: boolean }>("DELETE", `/ledger/contacts/${id}`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useExpenseComments(expenseId: string | undefined) {
+  return useQuery({
+    queryKey: ["expenseComments", expenseId],
+    queryFn: () => api<ExpenseComment[]>("GET", `/expenses/${expenseId}/comments`),
+    enabled: Boolean(expenseId),
+  });
+}
+
+export function useAddExpenseComment(expenseId: string) {
+  return useMutation({
+    mutationFn: (body: string) => api<ExpenseComment>("POST", `/expenses/${expenseId}/comments`, { body }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["expenseComments", expenseId] }),
+  });
+}
+
+export function useChillarMaaf() {
+  return useMutation({
+    mutationFn: ({ friendKey, currency, amountMinor, note }: { friendKey: string; currency: string; amountMinor?: number; note?: string }) =>
+      api<{ id: string; status: string; requiresOtherConfirmation: boolean; amount: number; currency: string }>(
+        "POST",
+        `/ledger/friends/${encodeURIComponent(friendKey)}/chillar-maaf`,
+        { currency, amountMinor, note, idempotencyKey: makeIdemKey() },
+      ),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useSettleAllFriend() {
+  return useMutation({
+    mutationFn: ({ friendKey, currency, method, note }: { friendKey: string; currency: string; method?: PaymentMethod; note?: string }) =>
+      api<{ ok: boolean; settledGroupCount: number; settledLoanCount: number; netMinor: number }>(
+        "POST",
+        `/ledger/friends/${encodeURIComponent(friendKey)}/settle-all`,
+        { currency, method, note, idempotencyKey: makeIdemKey() },
+      ),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useCreateClaimLink() {
+  return useMutation({
+    mutationFn: (input: CreateClaimLinkInput) =>
+      api<{ session: DishClaimSession; token: string; url: string; expiresAt: number }>("POST", "/ledger/claim-links", input),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useClaimSession(id: string | undefined) {
+  return useQuery({
+    queryKey: ["claimSession", id],
+    queryFn: () => api<DishClaimSession>("GET", `/ledger/claim-sessions/${id}`),
+    enabled: Boolean(id),
+    refetchInterval: 4000,
+  });
+}
+
+export function useLockClaimSession() {
+  return useMutation({
+    mutationFn: ({ id, paidByMemberId }: { id: string; paidByMemberId?: string }) =>
+      api<{ ok: boolean; expenseId: string }>("POST", `/ledger/claim-sessions/${id}/lock`, { paidByMemberId }),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useSubmitPublicDishClaim(token: string) {
+  return useMutation({
+    mutationFn: (input: DishClaimSelectInput) =>
+      api<{ ok: boolean }>("POST", `/public/${encodeURIComponent(token)}/claim-select`, input),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["publicLink", token] }),
+  });
+}
+
+export function useCollections() {
+  return useQuery({
+    queryKey: ["collections"],
+    queryFn: () => api<Collection[]>("GET", "/ledger/collections"),
+  });
+}
+
+export function useCollection(id: string | undefined) {
+  return useQuery({
+    queryKey: ["collection", id],
+    queryFn: () => api<Collection>("GET", `/ledger/collections/${id}`),
+    enabled: Boolean(id),
+  });
+}
+
+export function useCreateCollection() {
+  return useMutation({
+    mutationFn: (input: CreateCollectionInput) =>
+      api<{ collection: Collection; token: string; url: string; expiresAt: number }>("POST", "/ledger/collections", {
+        ...input,
+        idempotencyKey: input.idempotencyKey ?? makeIdemKey(),
+      }),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useShareCollectionLink() {
+  return useMutation({
+    mutationFn: (collectionId: string) =>
+      api<{ token: string; url: string; expiresAt: number }>("POST", `/ledger/collections/${collectionId}/share-link`),
+  });
+}
+
+export function useAddCollectionContribution(collectionId: string) {
+  return useMutation({
+    mutationFn: (input: CollectionContribInput) =>
+      api<{ id: string; status: string }>("POST", `/ledger/collections/${collectionId}/contributions`, {
+        ...input,
+        idempotencyKey: input.idempotencyKey ?? makeIdemKey(),
+      }),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useConfirmCollectionContribution(collectionId: string) {
+  return useMutation({
+    mutationFn: (contribId: string) =>
+      api<{ ok: boolean }>("POST", `/ledger/collections/${collectionId}/contributions/${contribId}/confirm`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useRejectCollectionContribution(collectionId: string) {
+  return useMutation({
+    mutationFn: (contribId: string) =>
+      api<{ ok: boolean }>("POST", `/ledger/collections/${collectionId}/contributions/${contribId}/reject`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useCloseCollection(collectionId: string) {
+  return useMutation({
+    mutationFn: () => api<{ ok: boolean }>("POST", `/ledger/collections/${collectionId}/close`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useSubmitPublicCollectionPay(token: string) {
+  return useMutation({
+    mutationFn: (input: CollectionContribInput) =>
+      api<{ id: string; status: string }>("POST", `/public/${encodeURIComponent(token)}/collection-pay`, {
+        ...input,
+        idempotencyKey: input.idempotencyKey ?? makeIdemKey(),
+      }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["publicLink", token] }),
+  });
+}
+
+export function useMoveOutMember(tripId: string) {
+  return useMutation({
+    mutationFn: (input: { memberId: string; monthlyRentMinor?: number; stayDays?: number; daysInMonth?: number; settleNow?: boolean; method?: PaymentMethod }) =>
+      api<MoveOutResult>("POST", `/trips/${tripId}/move-out`, input),
+    onSuccess: () => refresh(tripId),
+  });
+}
+
+export function useImportSplitwise() {
+  return useMutation({
+    mutationFn: (input: { name?: string; currency?: string; type?: GroupType; csv: string }) =>
+      api<{ tripId: string; importedCount: number; memberCount: number }>("POST", "/trips/import-splitwise", input),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useMySpend() {
+  return useQuery({
+    queryKey: ["mySpend"],
+    queryFn: () => api<MySpendSummary>("GET", "/ledger/my-spend"),
   });
 }

@@ -9,13 +9,14 @@ import {
   useDeleteSettlement,
   useDeleteTrip,
   useFriends,
+  useMoveOutMember,
   useRemoveMember,
   useTrip,
   useUpdateMember,
   useUpdateTrip,
 } from "@hisab/api-client";
-import { ITINERARY_TYPES, type AiCard, type Expense, type ItineraryType, type Member, type Settlement, type TripDetail as Trip } from "@hisab/contracts";
-import { formatMoney } from "@hisab/core";
+import { ITINERARY_TYPES, type AiCard, type Expense, type ItineraryType, type Member, type MoveOutResult, type Settlement, type TripDetail as Trip } from "@hisab/contracts";
+import { amountToText, formatMoney, minorDigits, parseAmount } from "@hisab/core";
 import {
   ArrowRightIcon,
   ArrowsClockwiseIcon,
@@ -24,13 +25,16 @@ import {
   CheckIcon,
   CompassIcon,
   CopyIcon,
+  DoorOpenIcon,
   DotsThreeOutlineIcon,
+  DownloadSimpleIcon,
   MapPinIcon,
   PaperPlaneRightIcon,
   PencilSimpleIcon,
   PhoneIcon,
   PiggyBankIcon,
   PlusIcon,
+  PrinterIcon,
   ReceiptIcon,
   ShareNetworkIcon,
   SparkleIcon,
@@ -158,8 +162,18 @@ function PaymentRow({ p, trip }: { p: Settlement; trip: Trip }) {
   );
 }
 
-function PeopleSheet({ trip, open, onClose }: { trip: Trip; open: boolean; onClose: () => void }) {
-  const { t } = useTranslation();
+function PeopleSheet({
+  trip,
+  open,
+  onClose,
+  onOpenMoveOut,
+}: {
+  trip: Trip;
+  open: boolean;
+  onClose: () => void;
+  onOpenMoveOut: () => void;
+}) {
+  const { t, i18n } = useTranslation();
   const add = useAddMember(trip.id);
   const remove = useRemoveMember(trip.id);
   const updateMember = useUpdateMember(trip.id);
@@ -169,6 +183,9 @@ function PeopleSheet({ trip, open, onClose }: { trip: Trip; open: boolean; onClo
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   const [editEmail, setEditEmail] = useState("");
+  const [editWeight, setEditWeight] = useState("100");
+  const [editDeposit, setEditDeposit] = useState("");
+  const [editStayDays, setEditStayDays] = useState("");
 
   const existingNames = new Set(trip.members.map((m) => m.name.toLowerCase().trim()));
   const suggestions = (friendsQuery.data ?? []).filter((f) => !existingNames.has(f.name.toLowerCase().trim()));
@@ -227,12 +244,54 @@ function PeopleSheet({ trip, open, onClose }: { trip: Trip; open: boolean; onClo
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
-                    updateMember.mutate({ memberId: m.id, name: editName.trim(), email: editEmail.trim() || null }, { onSuccess: () => setEditingId(null) });
+                    const depMinor = editDeposit.trim() ? parseAmount(editDeposit, trip.currency) ?? 0 : 0;
+                    const wt = Math.max(1, Math.round(Number(editWeight) || 100));
+                    const sDays = editStayDays.trim() ? Math.min(31, Math.max(0, Math.round(Number(editStayDays)))) : null;
+                    updateMember.mutate(
+                      {
+                        memberId: m.id,
+                        name: editName.trim(),
+                        ...(m.userId === null ? { email: editEmail.trim() || null } : {}),
+                        rentWeight: wt,
+                        depositMinor: depMinor,
+                        stayDays: sDays,
+                      },
+                      { onSuccess: () => setEditingId(null) },
+                    );
                   }}
                   className="space-y-2"
                 >
                   <input required value={editName} onChange={(e) => setEditName(e.target.value)} className={inputClass} />
-                  <input type="email" value={editEmail} onChange={(e) => setEditEmail(e.target.value)} className={inputClass} />
+                  {m.userId === null && (
+                    <input type="email" value={editEmail} onChange={(e) => setEditEmail(e.target.value)} className={inputClass} />
+                  )}
+                  <div className="grid grid-cols-3 gap-2">
+                    <input
+                      type="number"
+                      min={1}
+                      max={1000}
+                      value={editWeight}
+                      onChange={(e) => setEditWeight(e.target.value)}
+                      placeholder="Weight (100)"
+                      className={cn(inputClass, "py-1.5 text-xs")}
+                    />
+                    <input
+                      inputMode="decimal"
+                      value={editDeposit}
+                      onChange={(e) => setEditDeposit(e.target.value.replace(/[^\d.,]/g, ""))}
+                      placeholder={`Deposit (${trip.currency})`}
+                      className={cn(inputClass, "py-1.5 text-xs")}
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      max={31}
+                      value={editStayDays}
+                      onChange={(e) => setEditStayDays(e.target.value)}
+                      placeholder="Stay days"
+                      className={cn(inputClass, "py-1.5 text-xs")}
+                    />
+                  </div>
                   <div className="flex justify-end gap-2">
                     <button type="button" onClick={() => setEditingId(null)} className="px-3 py-1 text-xs font-semibold text-muted">
                       {t("common.cancel")}
@@ -250,26 +309,33 @@ function PeopleSheet({ trip, open, onClose }: { trip: Trip; open: boolean; onClo
                       {m.name}
                       {m.id === trip.myMemberId && <span className="font-normal text-muted"> · {t("common.you")}</span>}
                     </span>
-                    {m.userId === null && <span className="block truncate text-xs text-muted">{m.email ?? t("trips.notJoined")}</span>}
+                    <span className="block truncate text-xs text-muted">
+                      {m.userId === null ? (m.email ?? t("trips.notJoined")) : ""}
+                      {(m.rentWeight && m.rentWeight !== 100) ? ` · wt ${m.rentWeight}` : ""}
+                      {(m.depositMinor && m.depositMinor > 0) ? ` · dep ${formatMoney(m.depositMinor, trip.currency, i18n.language)}` : ""}
+                    </span>
                   </span>
-                  {m.userId === null && (
-                    <div className="flex gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingId(m.id);
-                          setEditName(m.name);
-                          setEditEmail(m.email ?? "");
-                        }}
-                        className="inline-flex size-9 items-center justify-center rounded-md text-muted hover:bg-canvas hover:text-ink"
-                      >
-                        <PencilSimpleIcon size={16} />
-                      </button>
+                  <div className="flex gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingId(m.id);
+                        setEditName(m.name);
+                        setEditEmail(m.email ?? "");
+                        setEditWeight(String(m.rentWeight ?? 100));
+                        setEditDeposit(m.depositMinor ? amountToText(m.depositMinor, trip.currency) : "");
+                        setEditStayDays(m.stayDays !== null && m.stayDays !== undefined ? String(m.stayDays) : "");
+                      }}
+                      className="inline-flex size-9 items-center justify-center rounded-md text-muted hover:bg-canvas hover:text-ink"
+                    >
+                      <PencilSimpleIcon size={16} />
+                    </button>
+                    {m.userId === null && (
                       <button type="button" onClick={() => remove.mutate(m.id)} className="inline-flex size-9 items-center justify-center rounded-md text-muted hover:bg-owe-50 hover:text-owe-600">
                         <TrashIcon size={16} />
                       </button>
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
               )}
             </li>
@@ -279,6 +345,17 @@ function PeopleSheet({ trip, open, onClose }: { trip: Trip; open: boolean; onClo
       <div className="mt-2">
         <ErrorNote error={remove.error ?? updateMember.error} />
       </div>
+      <button
+        type="button"
+        onClick={() => {
+          onClose();
+          onOpenMoveOut();
+        }}
+        className="mt-4 flex w-full items-center justify-center gap-2 rounded-md border border-line bg-canvas py-2.5 text-xs font-bold text-ink hover:border-ink"
+      >
+        <DoorOpenIcon size={15} weight="bold" />
+        {t("finalSpec.flat.moveOutBtn")}
+      </button>
     </Sheet>
   );
 }
@@ -292,11 +369,18 @@ function TripView({ trip }: { trip: Trip }) {
   const addItinerary = useAddItinerary(trip.id);
   const delItinerary = useDeleteItinerary(trip.id);
   const aiChat = useAiChat(trip.id);
+  const moveOut = useMoveOutMember(trip.id);
 
   const [tab, setTab] = useState<"plan" | "ai" | "expenses" | "balances">("expenses");
   const [moreOpen, setMoreOpen] = useState(false);
   const [toolMode, setToolMode] = useState<GroupToolMode>(null);
   const [peopleOpen, setPeopleOpen] = useState(false);
+  const [moveOutOpen, setMoveOutOpen] = useState(false);
+  const [moMemberId, setMoMemberId] = useState(trip.members[0]?.id ?? "");
+  const [moRent, setMoRent] = useState("");
+  const [moDays, setMoDays] = useState("15");
+  const [moCycle, setMoCycle] = useState("30");
+  const [moPreview, setMoPreview] = useState<MoveOutResult | null>(null);
   const [confirmDeleteTrip, setConfirmDeleteTrip] = useState(false);
   const [copied, setCopied] = useState(false);
   const [addStopOpen, setAddStopOpen] = useState(false);
@@ -798,7 +882,117 @@ function TripView({ trip }: { trip: Trip }) {
         </div>
       )}
 
-      <PeopleSheet trip={trip} open={peopleOpen} onClose={() => setPeopleOpen(false)} />
+      <PeopleSheet trip={trip} open={peopleOpen} onClose={() => setPeopleOpen(false)} onOpenMoveOut={() => setMoveOutOpen(true)} />
+
+      <Sheet open={moveOutOpen} onClose={() => setMoveOutOpen(false)} label={t("finalSpec.flat.moveOutTitle")}>
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-lg font-extrabold">{t("finalSpec.flat.moveOutTitle")}</h2>
+              <p className="text-xs text-muted">{t("finalSpec.flat.moveOutDesc")}</p>
+            </div>
+            <button type="button" onClick={() => setMoveOutOpen(false)} className="text-muted hover:text-ink">
+              <XIcon size={18} weight="bold" />
+            </button>
+          </div>
+          <select value={moMemberId} onChange={(e) => { setMoMemberId(e.target.value); setMoPreview(null); }} className={inputClass}>
+            {trip.members.map((m) => (
+              <option key={m.id} value={m.id}>{m.name}</option>
+            ))}
+          </select>
+          <div className="grid grid-cols-3 gap-2">
+            <input
+              inputMode="decimal"
+              value={moRent}
+              onChange={(e) => { setMoRent(e.target.value.replace(/[^\d.,]/g, "")); setMoPreview(null); }}
+              placeholder={t("finalSpec.flat.monthlyRent")}
+              className={cn(inputClass, "text-xs")}
+            />
+            <input
+              type="number"
+              min={0}
+              max={31}
+              value={moDays}
+              onChange={(e) => { setMoDays(e.target.value); setMoPreview(null); }}
+              placeholder={t("finalSpec.flat.daysStayed")}
+              className={cn(inputClass, "text-xs")}
+            />
+            <input
+              type="number"
+              min={1}
+              max={31}
+              value={moCycle}
+              onChange={(e) => { setMoCycle(e.target.value); setMoPreview(null); }}
+              placeholder={t("finalSpec.flat.daysInMonth")}
+              className={cn(inputClass, "text-xs")}
+            />
+          </div>
+          {moPreview && (
+            <div className="space-y-1.5 rounded-card border border-line bg-canvas p-3 text-xs">
+              <div className="flex justify-between">
+                <span className="text-muted">{t("finalSpec.flat.currentLedgerNet")}</span>
+                <span className="num font-bold">{formatMoney(moPreview.currentLedgerNetMinor, moPreview.currency, i18n.language, { signed: true })}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted">{t("finalSpec.flat.depositRefund")}</span>
+                <span className="num font-bold text-owed-700">+{formatMoney(moPreview.depositRefundMinor, moPreview.currency, i18n.language)}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted">{t("finalSpec.flat.proratedRent")}</span>
+                <span className="num font-bold text-owe-600">-{formatMoney(moPreview.proratedRentMinor, moPreview.currency, i18n.language)}</span>
+              </div>
+              <div className="flex justify-between border-t border-line pt-1.5 text-sm font-extrabold">
+                <span>
+                  {moPreview.finalNetMinor >= 0
+                    ? t("finalSpec.flat.finalResultRefund", { name: moPreview.memberName })
+                    : t("finalSpec.flat.finalResultOwes", { name: moPreview.memberName })}
+                </span>
+                <span className={cn("num", moPreview.finalNetMinor >= 0 ? "text-owed-700" : "text-owe-600")}>
+                  {formatMoney(Math.abs(moPreview.finalNetMinor), moPreview.currency, i18n.language)}
+                </span>
+              </div>
+            </div>
+          )}
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={moveOut.isPending || !moMemberId}
+              onClick={() =>
+                moveOut.mutate(
+                  {
+                    memberId: moMemberId,
+                    monthlyRentMinor: moRent ? parseAmount(moRent, trip.currency) ?? 0 : 0,
+                    stayDays: Number(moDays) || 30,
+                    daysInMonth: Number(moCycle) || 30,
+                    settleNow: false,
+                  },
+                  { onSuccess: (res) => setMoPreview(res) },
+                )
+              }
+              className="flex-1 rounded-md border border-line bg-surface py-2.5 text-xs font-bold text-ink"
+            >
+              Calculate
+            </button>
+            <PrimaryButton
+              disabled={moveOut.isPending || !moMemberId}
+              onClick={() =>
+                moveOut.mutate(
+                  {
+                    memberId: moMemberId,
+                    monthlyRentMinor: moRent ? parseAmount(moRent, trip.currency) ?? 0 : 0,
+                    stayDays: Number(moDays) || 30,
+                    daysInMonth: Number(moCycle) || 30,
+                    settleNow: true,
+                  },
+                  { onSuccess: () => setMoveOutOpen(false) },
+                )
+              }
+            >
+              {t("finalSpec.flat.settleAndClose")}
+            </PrimaryButton>
+          </div>
+        </div>
+      </Sheet>
 
       <Sheet open={addStopOpen} onClose={() => setAddStopOpen(false)} label={t("plan.addStop")}>
         <form
@@ -872,6 +1066,43 @@ function TripView({ trip }: { trip: Trip }) {
           >
             <CompassIcon size={20} weight="duotone" />
             <span className="text-sm font-bold text-ink">{t("moreGroup.explore")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const header = "Date,Description,Category,Currency,Amount";
+              const rows = trip.expenses.map((e) =>
+                [
+                  e.date,
+                  `"${e.description.replace(/"/g, '""')}"`,
+                  e.category,
+                  e.currency,
+                  (e.amount / 10 ** minorDigits(e.currency)).toFixed(minorDigits(e.currency)),
+                ].join(","),
+              );
+              const blob = new Blob([[header, ...rows].join("\n")], { type: "text/csv;charset=utf-8;" });
+              const a = document.createElement("a");
+              a.href = URL.createObjectURL(blob);
+              a.download = `${trip.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.csv`;
+              a.click();
+              URL.revokeObjectURL(a.href);
+              setMoreOpen(false);
+            }}
+            className="flex w-full items-center gap-3 rounded-card border border-line bg-canvas p-3.5 text-left hover:border-ink"
+          >
+            <DownloadSimpleIcon size={20} weight="duotone" />
+            <span className="text-sm font-bold text-ink">{t("finalSpec.flat.exportCsv")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMoreOpen(false);
+              setTimeout(() => window.print(), 120);
+            }}
+            className="flex w-full items-center gap-3 rounded-card border border-line bg-canvas p-3.5 text-left hover:border-ink"
+          >
+            <PrinterIcon size={20} weight="duotone" />
+            <span className="text-sm font-bold text-ink">{t("finalSpec.flat.printRecap")}</span>
           </button>
         </div>
       </Sheet>

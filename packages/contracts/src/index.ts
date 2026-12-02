@@ -64,6 +64,7 @@ export interface User {
   currency: string;
   avatar?: string | null;
   upiId?: string | null;
+  monthlyAllowanceMinor?: number | null;
   notifyGroup: boolean;
   notifyExpense: boolean;
   notifyPayment: boolean;
@@ -84,6 +85,9 @@ export interface Member {
   userId: string | null;
   avatar?: string | null;
   upiId?: string | null;
+  rentWeight?: number;
+  depositMinor?: number;
+  stayDays?: number | null;
 }
 
 export interface FriendSuggestion {
@@ -375,7 +379,7 @@ export const nudgeLogInputSchema = z.object({
 });
 export type NudgeLogInput = z.infer<typeof nudgeLogInputSchema>;
 
-export const PUBLIC_LINK_KINDS = ["pay", "loan"] as const;
+export const PUBLIC_LINK_KINDS = ["pay", "loan", "claim", "collection"] as const;
 export type PublicLinkKind = (typeof PUBLIC_LINK_KINDS)[number];
 
 export const createPayLinkInputSchema = z.object({
@@ -408,6 +412,7 @@ export interface PayClaim {
   currency: string;
   amount: number;
   method: PaymentMethod;
+  claimType?: "pay" | "chillar_maaf";
   reference: string | null;
   note: string | null;
   status: PayClaimStatus;
@@ -594,6 +599,8 @@ export interface PublicLinkSummary {
 
 export type TodayItemKind =
   | "pay_claim_confirm"
+  | "chillar_maaf_confirm"
+  | "collection_claim_confirm"
   | "loan_confirm_needed"
   | "repayment_confirm_needed"
   | "recurring_due"
@@ -613,6 +620,7 @@ export interface TodayItem {
   friendKey?: string;
   loanId?: string;
   claimId?: string;
+  collectionId?: string;
   repaymentId?: string;
   recurringId?: string;
   tripId?: string;
@@ -737,5 +745,210 @@ export interface WrapupSummary {
   transfers: WrapupTransferItem[];
   shareText: string;
 }
+
+// ---------------------------------------------------------------------------
+// Final Product Spec Additions: Contacts, Comments, Claim Links, Collections, Flat Mode, My Spend
+// ---------------------------------------------------------------------------
+
+export const contactInputSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  email: z.string().trim().email().max(160).nullable().optional(),
+  phone: z.string().trim().max(30).nullable().optional(),
+});
+export type ContactInput = z.infer<typeof contactInputSchema>;
+
+export interface UserContact {
+  id: string;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  friendKey: string;
+  createdAt: number;
+}
+
+export const commentInputSchema = z.object({
+  body: z.string().trim().min(1).max(500),
+});
+
+export interface ExpenseComment {
+  id: string;
+  expenseId: string;
+  authorUserId: string;
+  authorName: string;
+  body: string;
+  createdAt: number;
+}
+
+export const COLLECTION_MODES = ["per_head", "target_split", "open"] as const;
+export type CollectionMode = (typeof COLLECTION_MODES)[number];
+
+export const createCollectionInputSchema = z.object({
+  title: z.string().trim().min(1).max(100),
+  mode: z.enum(COLLECTION_MODES).default("per_head"),
+  currency: currencySchema,
+  targetAmount: minorAmountSchema.nullable().optional(),
+  perHeadAmount: minorAmountSchema.nullable().optional(),
+  deadline: isoDateSchema.nullable().optional(),
+  tripId: z.string().max(60).nullable().optional(),
+  expectedCount: z.number().int().min(1).max(100).optional(),
+  idempotencyKey: z.string().min(6).max(120).optional(),
+});
+export type CreateCollectionInput = z.infer<typeof createCollectionInputSchema>;
+
+export const collectionContribInputSchema = z.object({
+  contributorName: z.string().trim().min(1).max(80),
+  amount: minorAmountSchema,
+  method: z.enum(PAYMENT_METHODS).default("upi"),
+  reference: z.string().trim().max(80).nullable().optional(),
+  note: z.string().trim().max(200).nullable().optional(),
+  isSpend: z.boolean().optional(),
+  idempotencyKey: z.string().min(6).max(120).optional(),
+});
+export type CollectionContribInput = z.infer<typeof collectionContribInputSchema>;
+
+export interface CollectionContribution {
+  id: string;
+  collectionId: string;
+  contributorUserId: string | null;
+  contributorName: string;
+  amount: number;
+  method: PaymentMethod;
+  reference: string | null;
+  note: string | null;
+  isSpend: boolean;
+  status: "confirmed" | "pending" | "rejected";
+  createdAt: number;
+  resolvedAt: number | null;
+}
+
+export interface Collection {
+  id: string;
+  tripId: string | null;
+  ownerId: string;
+  ownerName: string;
+  ownerUpiId: string | null;
+  title: string;
+  mode: CollectionMode;
+  currency: string;
+  targetAmount: number | null;
+  perHeadAmount: number | null;
+  deadline: string | null;
+  status: "open" | "closed";
+  collectedMinor: number;
+  pendingMinor: number;
+  spentMinor: number;
+  publicTokenUrl?: string | null;
+  contributions: CollectionContribution[];
+  createdAt: number;
+  closedAt: number | null;
+}
+
+export interface PublicCollectionDetail {
+  kind: "collection";
+  status: "active" | "expired" | "revoked";
+  collectionStatus: "open" | "closed";
+  title: string;
+  organiserName: string;
+  organiserUpiId: string | null;
+  mode: CollectionMode;
+  currency: string;
+  targetAmount: number | null;
+  perHeadAmount: number | null;
+  collectedMinor: number;
+  contributorCount: number;
+  deadline: string | null;
+  expiresAt: number;
+}
+
+export const createClaimLinkInputSchema = z.object({
+  tripId: z.string().min(1).max(60),
+  merchant: z.string().trim().min(1).max(120),
+  date: isoDateSchema,
+  currency: currencySchema,
+  receiptKey: z.string().max(255).nullable().optional(),
+  items: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(40),
+        name: z.string().min(1).max(120),
+        qty: z.number().optional(),
+        priceMinor: minorAmountSchema,
+      }),
+    )
+    .min(1),
+  taxMinor: z.number().int().min(0).default(0),
+  tipMinor: z.number().int().min(0).default(0),
+  discountMinor: z.number().int().min(0).default(0),
+});
+export type CreateClaimLinkInput = z.infer<typeof createClaimLinkInputSchema>;
+
+export const dishClaimSelectInputSchema = z.object({
+  claimantKey: z.string().min(1).max(80),
+  claimantName: z.string().trim().min(1).max(80),
+  itemIds: z.array(z.string().min(1).max(40)),
+});
+export type DishClaimSelectInput = z.infer<typeof dishClaimSelectInputSchema>;
+
+export interface DishClaimSelection {
+  claimantKey: string;
+  claimantName: string;
+  itemIds: string[];
+}
+
+export interface DishClaimSession {
+  id: string;
+  tripId: string;
+  merchant: string;
+  date: string;
+  currency: string;
+  items: OcrReceiptItem[];
+  taxMinor: number;
+  tipMinor: number;
+  discountMinor: number;
+  selections: DishClaimSelection[];
+  locked: boolean;
+  appliedExpenseId: string | null;
+  claimUrl?: string;
+  createdAt: number;
+}
+
+export interface PublicClaimDetail {
+  kind: "claim";
+  status: "active" | "expired" | "revoked";
+  sessionId: string;
+  tripName: string;
+  hostName: string;
+  merchant: string;
+  date: string;
+  currency: string;
+  items: OcrReceiptItem[];
+  taxMinor: number;
+  tipMinor: number;
+  discountMinor: number;
+  members: { id: string; name: string }[];
+  selections: DishClaimSelection[];
+  locked: boolean;
+  expiresAt: number;
+}
+
+export interface MoveOutResult {
+  memberId: string;
+  memberName: string;
+  currency: string;
+  proratedRentMinor: number;
+  currentLedgerNetMinor: number;
+  depositRefundMinor: number;
+  /** Positive means member receives money back; negative means member pays to flat. */
+  finalNetMinor: number;
+}
+
+export interface MySpendSummary {
+  month: string;
+  monthlyAllowanceMinor: number | null;
+  currency: string;
+  spentThisMonthByCurrency: Record<string, number>;
+  totalSpentAllTimeByCurrency: Record<string, number>;
+}
+
 
 

@@ -28,6 +28,8 @@ import {
 } from "@hisab/core";
 import {
   activity,
+  collectionContributions,
+  collections,
   expenses,
   expenseShares,
   getDb,
@@ -43,11 +45,13 @@ import {
   settlements,
   tripMembers,
   trips,
+  userContacts,
   users,
 } from "@hisab/db";
 import { ApiError, cacheGet, cacheSet, newId, readBody, requireUserId, sha256, type ServiceEnv } from "@hisab/service-kit";
 import { and, desc, eq, inArray, isNull, lte, or } from "drizzle-orm";
 import type { Hono } from "hono";
+import { loadPublicClaimDetail, loadPublicCollectionDetail } from "./finalFeatures";
 import { materializeFixedRecurringForTrips } from "./phase5";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -81,7 +85,7 @@ export async function runWithIdempotency<T extends Record<string, unknown>>(
   return result;
 }
 
-async function checkPublicRateLimit(ip: string, bucket: string, limitPerMin: number): Promise<void> {
+export async function checkPublicRateLimit(ip: string, bucket: string, limitPerMin: number): Promise<void> {
   const minuteBucket = Math.floor(Date.now() / 60_000);
   const key = `rl:pub:${bucket}:${ip}:${minuteBucket}`;
   const raw = await cacheGet(key);
@@ -93,12 +97,12 @@ async function checkPublicRateLimit(ip: string, bucket: string, limitPerMin: num
   await cacheSet(key, String(count + 1), 70);
 }
 
-function setNoIndexHeaders(c: { header: (k: string, v: string) => void }) {
+export function setNoIndexHeaders(c: { header: (k: string, v: string) => void }) {
   c.header("X-Robots-Tag", "noindex, nofollow");
   c.header("Cache-Control", "no-store");
 }
 
-function clientIpFromReq(c: { req: { header: (k: string) => string | undefined } }): string {
+export function clientIpFromReq(c: { req: { header: (k: string) => string | undefined } }): string {
   const fwd = c.req.header("x-forwarded-for");
   if (fwd) return fwd.split(",")[0]!.trim();
   return c.req.header("cf-connecting-ip") || c.req.header("x-real-ip") || "unknown";
@@ -227,7 +231,7 @@ function formatLoanRow(
   };
 }
 
-async function loadViewerFriendContext(viewerUserId: string) {
+export async function loadViewerFriendContext(viewerUserId: string) {
   const db = await getDb();
   const viewer = (await db.select().from(users).where(eq(users.id, viewerUserId)))[0];
   if (!viewer) throw new ApiError(401, "not_signed_in");
@@ -369,10 +373,47 @@ async function loadViewerFriendContext(viewerUserId: string) {
     }
   }
 
-  const [nudges, claims] = await Promise.all([
+  const [nudges, claims, contacts] = await Promise.all([
     db.select().from(nudgeLogs).where(eq(nudgeLogs.fromUserId, viewerUserId)).orderBy(desc(nudgeLogs.createdAt)),
     db.select().from(payClaims).where(eq(payClaims.toUserId, viewerUserId)).orderBy(desc(payClaims.createdAt)),
+    db.select().from(userContacts).where(eq(userContacts.userId, viewerUserId)),
   ]);
+
+  if (contacts.length > 0) {
+    const contactEmails = contacts.map((c) => c.email?.toLowerCase()).filter((e): e is string => Boolean(e));
+    if (contactEmails.length > 0) {
+      const matched = await db
+        .select({ id: users.id, email: users.email, name: users.name, avatar: users.avatar, upiId: users.upiId })
+        .from(users)
+        .where(inArray(users.email, contactEmails));
+      for (const u of matched) {
+        emailToUserId.set(u.email.toLowerCase(), u.id);
+        userById.set(u.id, { ...viewer, ...u } as typeof users.$inferSelect);
+      }
+    }
+    const existingKeys = new Set(aggregated.map((f) => f.friendKey));
+    for (const c of contacts) {
+      const uid = c.email ? emailToUserId.get(c.email.toLowerCase()) ?? null : null;
+      const key = canonicalFriendKey({ userId: uid, email: c.email, name: c.name }, emailToUserId);
+      if (key === `u:${viewerUserId}` || existingKeys.has(key)) continue;
+      existingKeys.add(key);
+      const u = uid ? userById.get(uid) : undefined;
+      aggregated.push({
+        friendKey: key,
+        name: u?.name ?? c.name,
+        email: u?.email ?? c.email,
+        userId: uid,
+        avatar: u?.avatar ?? null,
+        upiId: u?.upiId ?? null,
+        nets: {},
+        groupIds: [],
+        groups: [],
+        loans: [],
+        confirmedLoanCount: 0,
+        unconfirmedLoanCount: 0,
+      });
+    }
+  }
 
   const lastNudgeByKey = new Map<string, number>();
   for (const n of nudges) {
@@ -394,6 +435,7 @@ async function loadViewerFriendContext(viewerUserId: string) {
       currency: c.currency,
       amount: c.amount,
       method: c.method,
+      claimType: (c.claimType as "pay" | "chillar_maaf") ?? "pay",
       reference: c.reference,
       note: c.note,
       status: c.status as "pending",
@@ -578,25 +620,33 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
     const today = new Date().toISOString().slice(0, 10);
     const createdSettlementIds: string[] = [];
 
+    const isChillarMaaf = claim.claimType === "chillar_maaf";
     await db.transaction(async (tx) => {
-      // 1. Apply against matching group balances where friend owes payee in this currency
+      // 1. Apply against matching group balances in this currency
       if (friend) {
         for (const g of friend.groups) {
           if (remainingToApply <= 0) break;
-          if (g.currency !== claim.currency || g.netMinor <= 0) continue;
-          const apply = Math.min(remainingToApply, g.netMinor);
+          if (g.currency !== claim.currency) continue;
+          if (!isChillarMaaf && g.netMinor <= 0) continue;
+          if (isChillarMaaf && g.netMinor === 0) continue;
+          const friendOwesMe = g.netMinor > 0;
+          const apply = Math.min(remainingToApply, Math.abs(g.netMinor));
           const sid = newId();
           const actId = newId();
           await tx.insert(settlements).values({
             id: sid,
             tripId: g.tripId,
             currency: claim.currency,
-            fromMember: g.friendMemberId,
-            toMember: g.myMemberId,
+            fromMember: friendOwesMe ? g.friendMemberId : g.myMemberId,
+            toMember: friendOwesMe ? g.myMemberId : g.friendMemberId,
             amount: apply,
             date: today,
             method: claim.method,
-            note: claim.note ? `Pay link (${claim.note})` : "Confirmed via Pay Link",
+            note: isChillarMaaf
+              ? "Chillar Maaf (mutual waive)"
+              : claim.note
+                ? `Pay link (${claim.note})`
+                : "Confirmed via Pay Link",
             createdBy: userId,
             createdAt: now,
           });
@@ -609,10 +659,10 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
               paymentId: sid,
               amount: apply,
               currency: claim.currency,
-              fromName: friend.name,
-              fromUserId: friend.userId,
-              toName: ctx.viewer.name,
-              toUserId: userId,
+              fromName: friendOwesMe ? friend.name : ctx.viewer.name,
+              fromUserId: friendOwesMe ? friend.userId : userId,
+              toName: friendOwesMe ? ctx.viewer.name : friend.name,
+              toUserId: friendOwesMe ? userId : friend.userId,
             },
             createdAt: now,
           });
@@ -620,11 +670,13 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
           remainingToApply -= apply;
         }
 
-        // 2. Apply any remainder against confirmed Udhaar loans where payee is lender
+        // 2. Apply any remainder against confirmed Udhaar loans
         for (const l of friend.loans) {
           if (remainingToApply <= 0) break;
-          if (!l.confirmed || l.currency !== claim.currency || l.netMinor <= 0) continue;
-          const apply = Math.min(remainingToApply, l.netMinor);
+          if (!l.confirmed || l.currency !== claim.currency) continue;
+          if (!isChillarMaaf && l.netMinor <= 0) continue;
+          if (isChillarMaaf && l.netMinor === 0) continue;
+          const apply = Math.min(remainingToApply, Math.abs(l.netMinor));
           const repId = newId();
           await tx.insert(loanRepayments).values({
             id: repId,
@@ -632,7 +684,11 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
             amount: apply,
             date: today,
             method: claim.method,
-            note: claim.note ? `Pay link (${claim.note})` : "Confirmed via Pay Link",
+            note: isChillarMaaf
+              ? "Chillar Maaf (mutual waive)"
+              : claim.note
+                ? `Pay link (${claim.note})`
+                : "Confirmed via Pay Link",
             enteredBy: userId,
             status: "confirmed",
             createdAt: now,
@@ -642,11 +698,11 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
             id: newId(),
             loanId: l.loanId,
             actorId: userId,
-            type: "repayment_confirmed",
-            data: { repaymentId: repId, amount: apply, via: "pay_link" },
+            type: isChillarMaaf ? "loan_forgiven" : "repayment_confirmed",
+            data: { repaymentId: repId, amount: apply, via: isChillarMaaf ? "chillar_maaf" : "pay_link" },
             createdAt: now,
           });
-          if (apply >= l.netMinor) {
+          if (apply >= Math.abs(l.netMinor)) {
             await tx.update(loans).set({ status: "settled", updatedAt: now }).where(eq(loans.id, l.loanId));
           }
           createdSettlementIds.push(repId);
@@ -1200,20 +1256,64 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
       }
     }
 
-    // 1. Incoming Pay Claims needing confirmation
+    // 1. Incoming Pay Claims & Chillar Maaf needing confirmation
     for (const claim of ctx.claims) {
       if (claim.status !== "pending") continue;
-      items.push({
-        id: `claim:${claim.id}`,
-        kind: "pay_claim_confirm",
-        priority: 1,
-        title: `${claim.fromName} marked ${formatMoney(claim.amount, claim.currency, ctx.viewer.lang)} paid`,
-        subtitle: claim.reference ? `Ref: ${claim.reference}` : "Confirm if received",
-        currency: claim.currency,
-        amountMinor: claim.amount,
-        friendKey: claim.friendKey,
-        claimId: claim.id,
-      });
+      if (claim.claimType === "chillar_maaf") {
+        items.push({
+          id: `chillar:${claim.id}`,
+          kind: "chillar_maaf_confirm",
+          priority: 1,
+          title: `Chillar Maaf: waive ${formatMoney(claim.amount, claim.currency, ctx.viewer.lang)} with ${claim.fromName}?`,
+          subtitle: claim.note || "Tap Confirm to drop small change mutually",
+          currency: claim.currency,
+          amountMinor: claim.amount,
+          friendKey: claim.friendKey,
+          claimId: claim.id,
+        });
+      } else {
+        items.push({
+          id: `claim:${claim.id}`,
+          kind: "pay_claim_confirm",
+          priority: 1,
+          title: `${claim.fromName} marked ${formatMoney(claim.amount, claim.currency, ctx.viewer.lang)} paid`,
+          subtitle: claim.reference ? `Ref: ${claim.reference}` : "Confirm if received",
+          currency: claim.currency,
+          amountMinor: claim.amount,
+          friendKey: claim.friendKey,
+          claimId: claim.id,
+        });
+      }
+    }
+
+    // 1b. Pending Collection Contributions needing organiser confirmation
+    const myCols = await db.select().from(collections).where(eq(collections.ownerId, userId));
+    if (myCols.length > 0) {
+      const colById = new Map(myCols.map((col) => [col.id, col]));
+      const pendingContribs = await db
+        .select()
+        .from(collectionContributions)
+        .where(
+          and(
+            inArray(collectionContributions.collectionId, myCols.map((col) => col.id)),
+            eq(collectionContributions.status, "pending"),
+          ),
+        );
+      for (const pc of pendingContribs) {
+        const col = colById.get(pc.collectionId);
+        if (!col) continue;
+        items.push({
+          id: `col_claim:${pc.id}`,
+          kind: "collection_claim_confirm",
+          priority: 1,
+          title: `${pc.contributorName} marked ${formatMoney(pc.amount, col.currency, ctx.viewer.lang)} paid for ${col.title}`,
+          subtitle: pc.reference ? `Ref: ${pc.reference}` : "Confirm collection contribution",
+          currency: col.currency,
+          amountMinor: pc.amount,
+          collectionId: col.id,
+          claimId: pc.id,
+        });
+      }
     }
 
     // 2. Incoming Udhaar loans needing mutual confirmation
@@ -1429,6 +1529,18 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
         loanStatus: row.status as LoanStatus,
         expiresAt: link.expiresAt,
       });
+    }
+
+    if (link.kind === "claim") {
+      const detail = await loadPublicClaimDetail(link.targetId, linkStatus, link.expiresAt);
+      if (!detail) throw new ApiError(404, "not_found");
+      return c.json(detail);
+    }
+
+    if (link.kind === "collection") {
+      const detail = await loadPublicCollectionDetail(link.targetId, linkStatus, link.expiresAt);
+      if (!detail) throw new ApiError(404, "not_found");
+      return c.json(detail);
     }
 
     throw new ApiError(404, "not_found");

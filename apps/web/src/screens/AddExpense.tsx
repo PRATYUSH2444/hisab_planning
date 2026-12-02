@@ -2,8 +2,11 @@ import {
   api,
   fetchSignedReceiptUrl,
   uploadReceipt,
+  useAddExpenseComment,
+  useCreateClaimLink,
   useCreateTrip,
   useDeleteExpense,
+  useExpenseComments,
   useFriends,
   useOcrReceipt,
   useSaveExpense,
@@ -43,8 +46,10 @@ import {
   FileTextIcon,
   MapPinIcon,
   MinusIcon,
+  PaperPlaneRightIcon,
   PlusIcon,
   ReceiptIcon,
+  ShareNetworkIcon,
   SparkleIcon,
   TrashIcon,
   UsersThreeIcon,
@@ -155,7 +160,11 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
   const save = useSaveExpense(trip.id, expense?.id);
   const remove = useDeleteExpense(trip.id);
   const ocr = useOcrReceipt();
+  const createClaimLink = useCreateClaimLink();
   const savePresets = useSavePresets(trip.id);
+  const commentsQuery = useExpenseComments(expense?.id);
+  const addComment = useAddExpenseComment(expense?.id ?? "");
+  const [commentText, setCommentText] = useState("");
   const name = useMemberName(trip);
   const members = trip.members.map((m) => m.id);
   const backTo = `/trips/${trip.id}`;
@@ -856,6 +865,43 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
         </ul>
       </Card>
 
+      {/* Expense Comments (when viewing/editing existing expense) */}
+      {expense && (
+        <Card className="mt-5 space-y-3 p-4">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-muted">{t("finalSpec.flat.commentsTitle")}</h2>
+          {(commentsQuery.data ?? []).length > 0 && (
+            <div className="space-y-2">
+              {(commentsQuery.data ?? []).map((cm) => (
+                <div key={cm.id} className="rounded-md border border-line bg-canvas px-3 py-2">
+                  <p className="text-[11px] font-bold text-ink">{cm.authorName}</p>
+                  <p className="text-xs text-muted">{cm.body}</p>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="flex gap-2">
+            <input
+              value={commentText}
+              onChange={(e) => setCommentText(e.target.value)}
+              placeholder={t("finalSpec.flat.commentPlaceholder")}
+              className={cn(inputClass, "py-2 text-xs")}
+            />
+            <button
+              type="button"
+              disabled={!commentText.trim() || addComment.isPending}
+              onClick={() => {
+                if (!commentText.trim()) return;
+                addComment.mutate(commentText.trim(), { onSuccess: () => setCommentText("") });
+              }}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md bg-ink px-3 py-2 text-xs font-bold text-canvas disabled:opacity-50"
+            >
+              <PaperPlaneRightIcon size={14} weight="bold" />
+              {t("finalSpec.flat.postComment")}
+            </button>
+          </div>
+        </Card>
+      )}
+
       {/* Multi-payer sheet */}
       <Sheet open={payerSheetOpen} onClose={() => setPayerSheetOpen(false)} label={t("expense.multiplePaidTitle")}>
         <div className="mb-4 flex items-center justify-between">
@@ -1211,10 +1257,46 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
                 </div>
               </div>
 
-              <PrimaryButton onClick={applyOcrSplit}>
-                <CheckIcon size={18} weight="bold" />
-                {t("ocr.applySplit")} ({fmt(computedTotal)})
-              </PrimaryButton>
+              <div className="space-y-2">
+                <PrimaryButton onClick={applyOcrSplit}>
+                  <CheckIcon size={18} weight="bold" />
+                  {t("ocr.applySplit")} ({fmt(computedTotal)})
+                </PrimaryButton>
+                <button
+                  type="button"
+                  disabled={ocrResult.items.length === 0 || createClaimLink.isPending}
+                  onClick={() => {
+                    createClaimLink.mutate(
+                      {
+                        tripId: trip.id,
+                        merchant: ocrResult.merchant || "Bill",
+                        date: ocrResult.date || todayIso(),
+                        currency,
+                        receiptKey,
+                        items: ocrResult.items.map((it, idx) => ({
+                          id: it.id ?? `item_${idx}`,
+                          name: it.name,
+                          qty: it.qty ?? it.quantity ?? 1,
+                          priceMinor: Math.max(1, it.priceMinor),
+                        })),
+                        taxMinor: ocrResult.taxMinor,
+                        tipMinor: ocrResult.tipMinor ?? 0,
+                        discountMinor: ocrResult.discountMinor ?? 0,
+                      },
+                      {
+                        onSuccess: (res) => {
+                          setOcrResult(null);
+                          navigate(`/claim-sessions/${res.session.id}?url=${encodeURIComponent(res.url)}`);
+                        },
+                      },
+                    );
+                  }}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-md border border-line bg-surface py-2.5 text-xs font-bold text-ink hover:border-ink/40"
+                >
+                  <ShareNetworkIcon size={15} weight="bold" />
+                  {t("finalSpec.claim.shareToClaim")}
+                </button>
+              </div>
             </div>
           );
         })()}

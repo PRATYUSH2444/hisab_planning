@@ -1,6 +1,9 @@
+import { useTodayFeed } from "@hisab/api-client";
 import {
   ArrowLeftIcon,
+  BellIcon,
   HouseIcon,
+  MagnifyingGlassIcon,
   PlusIcon,
   PulseIcon,
   UserCircleIcon,
@@ -12,6 +15,7 @@ import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { NavLink, useNavigate } from "react-router";
 import { cn } from "../lib/format";
+import { GlobalSearchSheet, NotificationsSheet } from "./FinalSpecModals";
 import { LanguageToggle } from "./LanguageToggle";
 import { LogoMark } from "./Logo";
 import { QuickAddSheet } from "./QuickAddSheet";
@@ -40,12 +44,24 @@ export function Screen({
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const today = useTodayFeed();
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const notifCount = (today.data ?? []).filter(
+    (item) =>
+      item.kind === "pay_claim_confirm" ||
+      item.kind === "chillar_maaf_confirm" ||
+      item.kind === "collection_claim_confirm" ||
+      item.kind === "loan_confirm_needed" ||
+      item.kind === "repayment_confirm_needed" ||
+      item.kind === "recurring_due",
+  ).length;
 
   return (
     <div className="min-h-dvh">
       <header className="sticky top-0 z-20 border-b border-line/80 bg-canvas/85 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-lg items-center gap-2.5 px-4">
+        <div className="mx-auto flex h-14 max-w-lg items-center gap-2 px-4">
           {back ? (
             <button
               type="button"
@@ -58,7 +74,31 @@ export function Screen({
           ) : (
             <LogoMark size={30} />
           )}
-          <p className="flex-1 text-base font-extrabold tracking-tight text-ink">{t("app.name")}</p>
+          <p className="flex-1 text-base font-extrabold tracking-tight text-ink">
+            {t("app.name").toLowerCase()}
+            <span className="text-saffron-400">.</span>
+          </p>
+          <button
+            type="button"
+            onClick={() => setSearchOpen(true)}
+            aria-label={t("finalSpec.chrome.searchTitle")}
+            className="inline-flex size-9 items-center justify-center rounded-md border border-line bg-surface text-ink transition hover:border-ink/40"
+          >
+            <MagnifyingGlassIcon size={17} weight="bold" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setNotifOpen(true)}
+            aria-label={t("finalSpec.chrome.notificationsTitle")}
+            className="relative inline-flex size-9 items-center justify-center rounded-md border border-line bg-surface text-ink transition hover:border-ink/40"
+          >
+            <BellIcon size={17} weight="bold" />
+            {notifCount > 0 && (
+              <span className="absolute -right-1 -top-1 inline-flex min-w-4 items-center justify-center rounded-full bg-saffron-400 px-1 text-[10px] font-extrabold text-zinc-950">
+                {notifCount}
+              </span>
+            )}
+          </button>
           <ThemeToggle />
           <LanguageToggle />
         </div>
@@ -126,6 +166,8 @@ export function Screen({
         onClose={() => setQuickAddOpen(false)}
         tripId={typeof addExpenseFor === "string" ? addExpenseFor : undefined}
       />
+      <GlobalSearchSheet open={searchOpen} onClose={() => setSearchOpen(false)} />
+      <NotificationsSheet open={notifOpen} onClose={() => setNotifOpen(false)} />
     </div>
   );
 }

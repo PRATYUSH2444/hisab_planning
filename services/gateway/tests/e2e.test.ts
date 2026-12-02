@@ -576,4 +576,183 @@ describe("Hisab Microservices E2E", () => {
     expect(wrapupRes.status).toBe(200);
     expect(wrapupRes.body.shareText).toContain("Hisab Wrap-up");
   }, 25_000);
+
+  it("runs Final Spec flows: Contacts, Comments, Chillar Maaf, Net-All Settle, Claim Dish, Collections, Flat Move-Out, My Spend, Splitwise Import, Export & Delete Me", async () => {
+    const tag = Date.now();
+    const U1 = makeClient();
+    const U2 = makeClient();
+    const PUB = makeClient();
+
+    const u1 = await login(U1, `f1-${tag}@test.hisab`);
+    const u2 = await login(U2, `f2-${tag}@test.hisab`);
+
+    // 1. Monthly allowance & Contacts
+    const patchMe = await U1("PATCH", "/me", { name: "Kabir", monthlyAllowanceMinor: 500000, upiId: "kabir@okicici" });
+    expect(patchMe.status).toBe(200);
+    expect(patchMe.body.monthlyAllowanceMinor).toBe(500000);
+    await U2("PATCH", "/me", { name: "Neha" });
+
+    const cRes = await U1("POST", "/ledger/contacts", { name: "Rohan Hosteller", phone: "+919876543210" });
+    expect(cRes.status).toBe(201);
+    const friendsList = await U1("GET", "/ledger/friends");
+    expect(friendsList.body.some((f: any) => f.name === "Rohan Hosteller")).toBe(true);
+
+    // 2. Flat group + member rent weights + deposits + comments
+    const flatRes = await U1("POST", "/trips", { name: "Flat 402", type: "home", currency: "INR" });
+    expect(flatRes.status).toBe(201);
+    const fid = flatRes.body.id;
+
+    const addMem = await U1("POST", `/trips/${fid}/members`, { name: "Neha", email: u2.email });
+    expect(addMem.status).toBe(201);
+    const flatDetail = await U1("GET", `/trips/${fid}`);
+    const m1 = flatDetail.body.members.find((m: any) => m.userId === u1.id).id;
+    const m2 = flatDetail.body.members.find((m: any) => m.userId === u2.id).id;
+
+    const patchMem = await U1("PATCH", `/trips/${fid}/members/${m2}`, {
+      rentWeight: 150,
+      depositMinor: 100000,
+      stayDays: 15,
+    });
+    expect(patchMem.status).toBe(200);
+    expect(patchMem.body.rentWeight).toBe(150);
+    expect(patchMem.body.depositMinor).toBe(100000);
+
+    const expRes = await U1("POST", `/trips/${fid}/expenses`, {
+      description: "Wifi & Utilities",
+      category: "utilities",
+      currency: "INR",
+      amount: 100000,
+      date: new Date().toISOString().slice(0, 10),
+      splitMode: "equal",
+      shares: [
+        { memberId: m1, paid: 100000, owed: 50000 },
+        { memberId: m2, paid: 0, owed: 50000 },
+      ],
+    });
+    expect(expRes.status).toBe(201);
+
+    const comPost = await U2("POST", `/expenses/${expRes.body.id}/comments`, { body: "Sending tonight via UPI" });
+    expect(comPost.status).toBe(201);
+    const comList = await U1("GET", `/expenses/${expRes.body.id}/comments`);
+    expect(comList.body.length).toBe(1);
+    expect(comList.body[0].body).toBe("Sending tonight via UPI");
+
+    // 3. Claim Your Dish (Public /claim/:token -> Lock & Apply)
+    const claimCreate = await U1("POST", "/ledger/claim-links", {
+      tripId: fid,
+      merchant: "Biryani House",
+      date: new Date().toISOString().slice(0, 10),
+      currency: "INR",
+      items: [
+        { id: "d1", name: "Chicken Biryani", priceMinor: 40000 },
+        { id: "d2", name: "Paneer Tikka", priceMinor: 30000 },
+      ],
+      taxMinor: 3500,
+      tipMinor: 0,
+      discountMinor: 0,
+    });
+    expect(claimCreate.status).toBe(201);
+    const claimPub = await PUB("GET", `/public/${claimCreate.body.token}`);
+    expect(claimPub.status).toBe(200);
+    expect(claimPub.body.kind).toBe("claim");
+
+    const claimPick = await PUB("POST", `/public/${claimCreate.body.token}/claim-select`, {
+      claimantKey: m2,
+      claimantName: "Neha",
+      itemIds: ["d1"],
+    });
+    expect(claimPick.status).toBe(200);
+
+    const claimLock = await U1("POST", `/ledger/claim-sessions/${claimCreate.body.session.id}/lock`, {});
+    expect(claimLock.status).toBe(201);
+    expect(claimLock.body.expenseId).toBeTruthy();
+
+    // 4. Collections (/c/:token -> public payment -> Today confirm -> close)
+    const colCreate = await U1("POST", "/ledger/collections", {
+      title: "Birthday Gift Pot",
+      mode: "per_head",
+      currency: "INR",
+      perHeadAmount: 50000,
+    });
+    expect(colCreate.status).toBe(201);
+    const colId = colCreate.body.collection.id;
+
+    const colPub = await PUB("GET", `/public/${colCreate.body.token}`);
+    expect(colPub.status).toBe(200);
+    expect(colPub.body.kind).toBe("collection");
+
+    const colPay = await PUB("POST", `/public/${colCreate.body.token}/collection-pay`, {
+      contributorName: "Priya",
+      amount: 50000,
+      method: "upi",
+      reference: "UTR1234",
+    });
+    expect(colPay.status).toBe(201);
+
+    const todayU1 = await U1("GET", "/ledger/today");
+    expect(todayU1.body.some((it: any) => it.kind === "collection_claim_confirm")).toBe(true);
+
+    const colConfirm = await U1("POST", `/ledger/collections/${colId}/contributions/${colPay.body.id}/confirm`);
+    expect(colConfirm.status).toBe(200);
+    const colCheck = await U1("GET", `/ledger/collections/${colId}`);
+    expect(colCheck.body.collectedMinor).toBe(50000);
+    expect((await U1("POST", `/ledger/collections/${colId}/close`)).status).toBe(200);
+
+    // 5. Net-All Settle & Chillar Maaf
+    const settleAll = await U1("POST", `/ledger/friends/${encodeURIComponent(`u:${u2.id}`)}/settle-all`, {
+      currency: "INR",
+      method: "upi",
+    });
+    expect(settleAll.status).toBe(201);
+
+    await U1("POST", "/ledger/quick-tab", {
+      direction: "they_owe",
+      counterpartyUserId: u2.id,
+      counterpartyName: "Neha",
+      currency: "INR",
+      amount: 2500,
+      tag: "chai",
+    });
+    const cmReq = await U1("POST", `/ledger/friends/${encodeURIComponent(`u:${u2.id}`)}/chillar-maaf`, {
+      currency: "INR",
+    });
+    expect(cmReq.status).toBe(201);
+    expect(cmReq.body.requiresOtherConfirmation).toBe(true);
+
+    const todayU2 = await U2("GET", "/ledger/today");
+    const cmToday = todayU2.body.find((it: any) => it.kind === "chillar_maaf_confirm");
+    expect(cmToday).toBeTruthy();
+    const cmConfirm = await U2("POST", `/ledger/pay-claims/${cmToday.claimId}/confirm`);
+    expect(cmConfirm.status).toBe(200);
+
+    // 6. Flat Move-Out Wizard
+    const moRes = await U1("POST", `/trips/${fid}/move-out`, {
+      memberId: m2,
+      monthlyRentMinor: 250000,
+      stayDays: 15,
+      daysInMonth: 30,
+      settleNow: true,
+    });
+    expect(moRes.status).toBe(200);
+    expect(moRes.body.depositRefundMinor).toBe(100000);
+    expect(moRes.body.proratedRentMinor).toBeGreaterThan(0);
+
+    // 7. My Spend, Splitwise CSV Import, Export & Delete Me
+    const mySpend = await U1("GET", "/ledger/my-spend");
+    expect(mySpend.status).toBe(200);
+    expect(mySpend.body.monthlyAllowanceMinor).toBe(500000);
+
+    const csv = "Date,Description,Category,Cost,Currency,Kabir,Rohan\n2026-05-01,Brunch,Dining,1200,INR,600,-600\n2026-05-02,Uber,Taxi,400,INR,-200,200";
+    const swRes = await U1("POST", "/trips/import-splitwise", { name: "Imported Squad", csv });
+    expect(swRes.status).toBe(201);
+    expect(swRes.body.importedCount).toBe(2);
+
+    const expJson = await U1("GET", "/ledger/export");
+    expect(expJson.status).toBe(200);
+    expect(expJson.body.user.name).toBe("Kabir");
+
+    const delRes = await U2("DELETE", "/me");
+    expect(delRes.status).toBe(200);
+    expect((await U2("GET", "/me")).status).toBe(401);
+  }, 30_000);
 });

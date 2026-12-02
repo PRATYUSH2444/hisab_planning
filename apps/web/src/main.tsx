@@ -9,10 +9,12 @@ import "./index.css";
 import { Account } from "./screens/Account";
 import { Activity } from "./screens/Activity";
 import { ExpenseScreen, NewExpenseRedirect } from "./screens/AddExpense";
+import { CollectionDetail, Collections } from "./screens/Collections";
 import { Explore } from "./screens/Explore";
 import { FriendDetail } from "./screens/FriendDetail";
 import { Friends } from "./screens/Friends";
 import { Home } from "./screens/Home";
+import { HostClaimSession } from "./screens/HostClaimSession";
 import { Join } from "./screens/Join";
 import { Login } from "./screens/Login";
 import { NewTrip } from "./screens/NewTrip";
@@ -23,6 +25,8 @@ import { LoanDetail, NewLoan } from "./screens/Udhaar";
 
 const PublicPay = lazy(() => import("./screens/PublicPay"));
 const PublicLoan = lazy(() => import("./screens/PublicLoan"));
+const PublicCollection = lazy(() => import("./screens/PublicCollection"));
+const PublicClaim = lazy(() => import("./screens/PublicClaim"));
 
 initI18n();
 
@@ -71,10 +75,29 @@ createRoot(document.getElementById("root")!).render(
               </Suspense>
             }
           />
+          <Route
+            path="/c/:token"
+            element={
+              <Suspense fallback={<Loading className="min-h-dvh items-center" />}>
+                <PublicCollection />
+              </Suspense>
+            }
+          />
+          <Route
+            path="/claim/:token"
+            element={
+              <Suspense fallback={<Loading className="min-h-dvh items-center" />}>
+                <PublicClaim />
+              </Suspense>
+            }
+          />
           <Route element={<RequireAuth />}>
             <Route path="/" element={<Home />} />
             <Route path="/friends" element={<Friends />} />
             <Route path="/friends/:key" element={<FriendDetail />} />
+            <Route path="/collections" element={<Collections />} />
+            <Route path="/collections/:id" element={<CollectionDetail />} />
+            <Route path="/claim-sessions/:id" element={<HostClaimSession />} />
             <Route path="/loans/new" element={<NewLoan />} />
             <Route path="/loans/:id" element={<LoanDetail />} />
             <Route path="/trips" element={<Trips />} />

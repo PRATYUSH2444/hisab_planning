@@ -1,4 +1,5 @@
 export * from "./currencies";
+export * from "./finalFeatures";
 export * from "./friends";
 export * from "./money";
 export * from "./nudges";

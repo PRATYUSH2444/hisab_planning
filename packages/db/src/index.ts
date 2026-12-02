@@ -315,6 +315,79 @@ CREATE TABLE IF NOT EXISTS kitty_contributions (
   deleted_at BIGINT
 );
 CREATE INDEX IF NOT EXISTS kitty_trip_idx ON kitty_contributions(trip_id, created_at);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS monthly_allowance_minor BIGINT;
+ALTER TABLE trip_members ADD COLUMN IF NOT EXISTS rent_weight INTEGER NOT NULL DEFAULT 100;
+ALTER TABLE trip_members ADD COLUMN IF NOT EXISTS deposit_minor BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE trip_members ADD COLUMN IF NOT EXISTS stay_days INTEGER;
+ALTER TABLE pay_claims ADD COLUMN IF NOT EXISTS claim_type TEXT NOT NULL DEFAULT 'pay';
+CREATE TABLE IF NOT EXISTS user_contacts (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  name TEXT NOT NULL,
+  email TEXT,
+  phone TEXT,
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS user_contacts_user_idx ON user_contacts(user_id);
+CREATE TABLE IF NOT EXISTS expense_comments (
+  id TEXT PRIMARY KEY,
+  expense_id TEXT NOT NULL REFERENCES expenses(id),
+  author_user_id TEXT NOT NULL REFERENCES users(id),
+  author_name TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS expense_comments_exp_idx ON expense_comments(expense_id, created_at);
+CREATE TABLE IF NOT EXISTS collections (
+  id TEXT PRIMARY KEY,
+  trip_id TEXT REFERENCES trips(id),
+  owner_id TEXT NOT NULL REFERENCES users(id),
+  title TEXT NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'per_head',
+  currency TEXT NOT NULL,
+  target_amount BIGINT,
+  per_head_amount BIGINT,
+  deadline TEXT,
+  status TEXT NOT NULL DEFAULT 'open',
+  token_hash TEXT,
+  created_at BIGINT NOT NULL,
+  closed_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS collections_owner_idx ON collections(owner_id, created_at);
+CREATE TABLE IF NOT EXISTS collection_contributions (
+  id TEXT PRIMARY KEY,
+  collection_id TEXT NOT NULL REFERENCES collections(id),
+  contributor_user_id TEXT,
+  contributor_name TEXT NOT NULL,
+  amount BIGINT NOT NULL,
+  method TEXT NOT NULL DEFAULT 'upi',
+  reference TEXT,
+  note TEXT,
+  is_spend BOOLEAN NOT NULL DEFAULT false,
+  status TEXT NOT NULL DEFAULT 'confirmed',
+  created_at BIGINT NOT NULL,
+  resolved_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS collection_contribs_col_idx ON collection_contributions(collection_id, created_at);
+CREATE TABLE IF NOT EXISTS dish_claim_sessions (
+  id TEXT PRIMARY KEY,
+  trip_id TEXT NOT NULL REFERENCES trips(id),
+  owner_id TEXT NOT NULL REFERENCES users(id),
+  merchant TEXT NOT NULL,
+  date TEXT NOT NULL,
+  currency TEXT NOT NULL,
+  receipt_key TEXT,
+  items JSONB NOT NULL,
+  tax_minor BIGINT NOT NULL DEFAULT 0,
+  tip_minor BIGINT NOT NULL DEFAULT 0,
+  discount_minor BIGINT NOT NULL DEFAULT 0,
+  selections JSONB NOT NULL DEFAULT '[]'::jsonb,
+  locked BOOLEAN NOT NULL DEFAULT false,
+  applied_expense_id TEXT,
+  token_hash TEXT,
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS dish_claim_trip_idx ON dish_claim_sessions(trip_id, created_at);
 `;
 
 let cachedDb: HisabDb | null = null;

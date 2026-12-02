@@ -28,6 +28,7 @@ export function toUser(row: typeof users.$inferSelect): User {
     currency: row.currency,
     avatar: row.avatar ?? null,
     upiId: row.upiId ?? null,
+    monthlyAllowanceMinor: row.monthlyAllowanceMinor ?? null,
     notifyGroup: row.notifyGroup,
     notifyExpense: row.notifyExpense,
     notifyPayment: row.notifyPayment,
@@ -390,6 +391,16 @@ export function createAuthApp() {
     const avatar = body.avatar === undefined ? u.avatar : body.avatar ? String(body.avatar).slice(0, 64) : null;
     const upiId = body.upiId === undefined ? u.upiId : body.upiId ? String(body.upiId).trim().slice(0, 80) : null;
     const pushToken = body.pushToken === undefined ? u.pushToken : body.pushToken ? String(body.pushToken).slice(0, 200) : null;
+    const monthlyAllowanceMinor =
+      body.monthlyAllowanceMinor === undefined
+        ? u.monthlyAllowanceMinor
+        : body.monthlyAllowanceMinor === null
+          ? null
+          : typeof body.monthlyAllowanceMinor === "number" &&
+              Number.isFinite(body.monthlyAllowanceMinor) &&
+              body.monthlyAllowanceMinor >= 0
+            ? Math.round(body.monthlyAllowanceMinor)
+            : u.monthlyAllowanceMinor;
 
     const patch = {
       name,
@@ -398,12 +409,44 @@ export function createAuthApp() {
       avatar,
       upiId,
       pushToken,
+      monthlyAllowanceMinor,
       notifyGroup: typeof body.notifyGroup === "boolean" ? body.notifyGroup : u.notifyGroup,
       notifyExpense: typeof body.notifyExpense === "boolean" ? body.notifyExpense : u.notifyExpense,
       notifyPayment: typeof body.notifyPayment === "boolean" ? body.notifyPayment : u.notifyPayment,
     };
     await db.update(users).set(patch).where(eq(users.id, u.id));
     return c.json(toUser({ ...u, ...patch }));
+  });
+
+  app.delete("/me", async (c) => {
+    const userId = requireUserId(c);
+    const db = await getDb();
+    await db.delete(sessions).where(eq(sessions.userId, userId));
+    await db
+      .update(users)
+      .set({
+        email: `deleted.${userId}@deleted.hisab`,
+        name: "Deleted user",
+        passwordHash: null,
+        googleSub: null,
+        appleSub: null,
+        avatar: null,
+        upiId: null,
+        pushToken: null,
+        monthlyAllowanceMinor: null,
+        notifyGroup: false,
+        notifyExpense: false,
+        notifyPayment: false,
+      })
+      .where(eq(users.id, userId));
+    setCookie(c, COOKIE, "", {
+      httpOnly: true,
+      secure: new URL(c.req.url).protocol === "https:",
+      sameSite: "Lax",
+      path: "/",
+      maxAge: 0,
+    });
+    return c.json({ ok: true });
   });
 
   return attachErrorHandler(app);

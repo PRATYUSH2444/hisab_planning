@@ -1,13 +1,16 @@
 import {
   ApiError,
+  useChillarMaaf,
   useConfirmPayClaim,
   useCreatePayLink,
   useFriendDetail,
   useRejectPayClaim,
+  useSettleAllFriend,
   useUser,
 } from "@hisab/api-client";
-import { formatMoney } from "@hisab/core";
+import { formatMoney, minorDigits, suggestBaariPayer } from "@hisab/core";
 import {
+  ArrowsLeftRightIcon,
   BellRingingIcon,
   CaretRightIcon,
   CheckIcon,
@@ -16,6 +19,7 @@ import {
   HandCoinsIcon,
   LinkSimpleIcon,
   ShareNetworkIcon,
+  SparkleIcon,
   UsersThreeIcon,
   XIcon,
 } from "@phosphor-icons/react";
@@ -26,9 +30,9 @@ import { Link, useParams } from "react-router";
 import { Avatar } from "../components/Avatar";
 import { ChaiTabSheet } from "../components/ChaiTabSheet";
 import { NudgeSheet } from "../components/NudgeSheet";
-import { LoadError, Loading } from "../components/feedback";
+import { ConfirmSheet, LoadError, Loading } from "../components/feedback";
 import { Card, Screen, SectionTitle } from "../components/Screen";
-import { cn, relativeTime } from "../lib/format";
+import { cn, firstName, relativeTime } from "../lib/format";
 
 export function FriendDetail() {
   const { key } = useParams();
@@ -39,11 +43,15 @@ export function FriendDetail() {
   const createPayLink = useCreatePayLink();
   const confirmClaim = useConfirmPayClaim();
   const rejectClaim = useRejectPayClaim();
+  const chillarMaaf = useChillarMaaf();
+  const settleAll = useSettleAllFriend();
 
   const [generatedLink, setGeneratedLink] = useState<{ url: string; currency: string; amount: number } | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const [nudgeOpen, setNudgeOpen] = useState(false);
   const [chaiOpen, setChaiOpen] = useState(false);
+  const [settleAllConfirm, setSettleAllConfirm] = useState(false);
+  const [chillarMsg, setChillarMsg] = useState<string | null>(null);
 
   if (friendQuery.isPending) return <Screen back="/friends"><Loading /></Screen>;
   if (friendQuery.isError) {
@@ -123,6 +131,21 @@ export function FriendDetail() {
               ))}
             </div>
           )}
+          {(() => {
+            const netMain = friend.nets[me.currency] ?? netEntries[0]?.[1] ?? 0;
+            const baari = suggestBaariPayer({
+              memberIds: [me.id, friend.friendKey],
+              netByMember: { [me.id]: netMain, [friend.friendKey]: -netMain },
+            });
+            if (!baari) return null;
+            const baariName = baari.memberId === me.id ? t("common.you") : firstName(friend.name);
+            return (
+              <p className="mt-2 flex items-center gap-1 text-[11px] font-semibold text-muted">
+                <SparkleIcon size={12} weight="fill" className="text-saffron-400" />
+                {t("finalSpec.friendsExtra.baariHint", { name: baariName })}
+              </p>
+            );
+          })()}
         </div>
 
         <div className="mt-3 flex flex-wrap gap-2">
@@ -147,6 +170,43 @@ export function FriendDetail() {
               </button>
             </>
           )}
+          {netEntries.some(([, v]) => v !== 0) && (
+            <button
+              type="button"
+              disabled={settleAll.isPending}
+              onClick={() => setSettleAllConfirm(true)}
+              className="inline-flex items-center justify-center gap-1.5 rounded-md border border-ink bg-ink px-3 py-2.5 text-xs font-bold text-canvas hover:opacity-90"
+            >
+              <ArrowsLeftRightIcon size={15} weight="bold" />
+              {t("finalSpec.friendsExtra.settleAll")}
+            </button>
+          )}
+          {(() => {
+            const small = netEntries.find(([c, v]) => v !== 0 && Math.abs(v) <= 100 * 10 ** minorDigits(c));
+            if (!small) return null;
+            return (
+              <button
+                type="button"
+                disabled={chillarMaaf.isPending}
+                onClick={() =>
+                  chillarMaaf.mutate(
+                    { friendKey: friend.friendKey, currency: small[0] },
+                    {
+                      onSuccess: (res) =>
+                        setChillarMsg(
+                          res.requiresOtherConfirmation
+                            ? t("finalSpec.friendsExtra.chillarMaafSent")
+                            : t("finalSpec.friendsExtra.chillarMaafApplied"),
+                        ),
+                    },
+                  )
+                }
+                className="inline-flex items-center justify-center gap-1.5 rounded-md border border-saffron-400/60 bg-saffron-100/70 px-3 py-2.5 text-xs font-bold text-saffron-700"
+              >
+                {t("finalSpec.friendsExtra.chillarMaaf")}
+              </button>
+            );
+          })()}
           {firstNegativeGroup && (
             <Link
               to={`/trips/${firstNegativeGroup.tripId}/settle?from=${firstNegativeGroup.myMemberId}&to=${firstNegativeGroup.friendMemberId}&amount=${Math.abs(firstNegativeGroup.netMinor)}&currency=${firstNegativeGroup.currency}`}
@@ -179,7 +239,31 @@ export function FriendDetail() {
             {t("chai.title")}
           </button>
         </div>
+        {chillarMsg && (
+          <p className="mt-2 text-xs font-bold text-owed-700">{chillarMsg}</p>
+        )}
       </Card>
+
+      {(() => {
+        const settleEntry = netEntries.find(([c]) => c === me.currency) ?? netEntries[0];
+        if (!settleEntry) return null;
+        return (
+          <ConfirmSheet
+            open={settleAllConfirm}
+            onClose={() => setSettleAllConfirm(false)}
+            title={t("finalSpec.friendsExtra.settleAllConfirm", {
+              name: friend.name,
+              amount: formatMoney(Math.abs(settleEntry[1]), settleEntry[0], i18n.language),
+            })}
+            onConfirm={() => {
+              settleAll.mutate(
+                { friendKey: friend.friendKey, currency: settleEntry[0] },
+                { onSuccess: () => setSettleAllConfirm(false) },
+              );
+            }}
+          />
+        );
+      })()}
 
       {/* Generated Pay Link Card */}
       {generatedLink && (

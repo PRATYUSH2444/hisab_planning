@@ -12,6 +12,7 @@ import { ApiError, attachErrorHandler, newId, readBody, requireUserId, type Serv
 import { loadTripForUser, loadTripMembers } from "@hisab/trip-svc";
 import { and, desc, eq, inArray, isNotNull, isNull, lt } from "drizzle-orm";
 import { Hono } from "hono";
+import { mountFinalFeaturesRoutes } from "./finalFeatures";
 import { mountFriendMoneyRoutes, runWithIdempotency } from "./friendMoney";
 import { mountPhase5Routes } from "./phase5";
 import {
@@ -536,6 +537,7 @@ export function createLedgerApp() {
 
   mountFriendMoneyRoutes(app);
   mountPhase5Routes(app);
+  mountFinalFeaturesRoutes(app);
 
   return attachErrorHandler(app);
 }

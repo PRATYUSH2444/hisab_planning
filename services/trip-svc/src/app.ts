@@ -28,6 +28,7 @@ import { processNotificationEvent } from "@hisab/notify-svc";
 import { ApiError, attachErrorHandler, newId, readBody, readRawJson, requireUserId, type ServiceEnv } from "@hisab/service-kit";
 import { and, asc, desc, eq, inArray, isNull, ne } from "drizzle-orm";
 import { Hono } from "hono";
+import { mountFlatAndImportRoutes } from "./flatAndImport";
 
 const MAX_MEMBERS = 50;
 
@@ -54,6 +55,9 @@ export async function loadTripMembers(tripId: string): Promise<Member[]> {
       userId: tripMembers.userId,
       avatar: users.avatar,
       upiId: users.upiId,
+      rentWeight: tripMembers.rentWeight,
+      depositMinor: tripMembers.depositMinor,
+      stayDays: tripMembers.stayDays,
     })
     .from(tripMembers)
     .leftJoin(users, eq(users.id, tripMembers.userId))
@@ -67,6 +71,9 @@ export async function loadTripMembers(tripId: string): Promise<Member[]> {
     userId: r.userId,
     avatar: r.avatar ?? null,
     upiId: r.upiId ?? null,
+    rentWeight: r.rentWeight,
+    depositMinor: r.depositMinor,
+    stayDays: r.stayDays ?? null,
   }));
 }
 
@@ -535,8 +542,36 @@ export function createTripApp() {
         if (!body.name) name = existing.name;
       }
     }
-    await db.update(tripMembers).set({ name, email: address, userId: claimedUserId }).where(eq(tripMembers.id, memberId));
-    return c.json({ id: memberId, name, email: claimedUserId ? null : address, userId: claimedUserId });
+    const rentWeight =
+      typeof body.rentWeight === "number" && Number.isFinite(body.rentWeight) && body.rentWeight >= 1 && body.rentWeight <= 10000
+        ? Math.round(body.rentWeight)
+        : seat.rentWeight;
+    const depositMinor =
+      typeof body.depositMinor === "number" && Number.isFinite(body.depositMinor) && body.depositMinor >= 0
+        ? Math.round(body.depositMinor)
+        : seat.depositMinor;
+    const stayDays =
+      body.stayDays === undefined
+        ? seat.stayDays
+        : body.stayDays === null
+          ? null
+          : typeof body.stayDays === "number" && Number.isFinite(body.stayDays) && body.stayDays >= 0 && body.stayDays <= 31
+            ? Math.round(body.stayDays)
+            : seat.stayDays;
+
+    await db
+      .update(tripMembers)
+      .set({ name, email: address, userId: claimedUserId, rentWeight, depositMinor, stayDays })
+      .where(eq(tripMembers.id, memberId));
+    return c.json({
+      id: memberId,
+      name,
+      email: claimedUserId ? null : address,
+      userId: claimedUserId,
+      rentWeight,
+      depositMinor,
+      stayDays,
+    });
   });
 
   app.delete("/trips/:id/members/:memberId", async (c) => {
@@ -673,6 +708,8 @@ export function createTripApp() {
     await db.delete(itineraryItems).where(eq(itineraryItems.id, itemId));
     return c.json({});
   });
+
+  mountFlatAndImportRoutes(app);
 
   return attachErrorHandler(app);
 }

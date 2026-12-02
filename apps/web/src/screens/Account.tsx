@@ -1,14 +1,36 @@
-import { usePublicLinks, useRevokePublicLink, useSignOut, useUpdateMe, useUser } from "@hisab/api-client";
-import { CaretRightIcon, CheckIcon, LinkSimpleIcon, PencilSimpleIcon, PulseIcon, SignOutIcon, XIcon } from "@phosphor-icons/react";
-import { useState } from "react";
+import {
+  useDeleteMe,
+  useImportSplitwise,
+  useMySpend,
+  usePublicLinks,
+  useRevokePublicLink,
+  useSignOut,
+  useUpdateMe,
+  useUser,
+} from "@hisab/api-client";
+import { amountToText, formatMoney, minorDigits, parseAmount } from "@hisab/core";
+import {
+  CaretRightIcon,
+  CheckIcon,
+  DownloadSimpleIcon,
+  LinkSimpleIcon,
+  PencilSimpleIcon,
+  PulseIcon,
+  SignOutIcon,
+  TrashIcon,
+  UploadSimpleIcon,
+  XIcon,
+} from "@phosphor-icons/react";
+import { useState, type ChangeEvent, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { Link } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { Avatar } from "../components/Avatar";
 import { AvatarPicker } from "../components/AvatarPicker";
 import { Field, Segmented, Switch, inputClass } from "../components/controls";
 import { CurrencyPicker } from "../components/CurrencyPicker";
-import { ErrorNote } from "../components/feedback";
-import { Card, Screen, SectionTitle } from "../components/Screen";
+import { ConfirmSheet, ErrorNote, Sheet } from "../components/feedback";
+import { Card, PrimaryButton, Screen, SectionTitle } from "../components/Screen";
+import { cn } from "../lib/format";
 import { useTheme } from "../lib/theme";
 
 const NOTIFICATIONS = [
@@ -18,18 +40,29 @@ const NOTIFICATIONS = [
 ] as const;
 
 export function Account() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const navigate = useNavigate();
   const me = useUser();
   const { preference, setTheme } = useTheme();
   const update = useUpdateMe();
+  const deleteMe = useDeleteMe();
   const signOut = useSignOut();
   const publicLinks = usePublicLinks();
   const revokeLink = useRevokePublicLink();
+  const mySpend = useMySpend();
+  const importSplitwise = useImportSplitwise();
   const [isEditingName, setIsEditingName] = useState(false);
   const [name, setName] = useState(me.name);
   const [upiId, setUpiId] = useState(me.upiId ?? "");
   const [savedUpi, setSavedUpi] = useState(false);
+  const [allowanceDraft, setAllowanceDraft] = useState(
+    me.monthlyAllowanceMinor ? amountToText(me.monthlyAllowanceMinor, me.currency) : "",
+  );
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [csvName, setCsvName] = useState("");
+  const [csvText, setCsvText] = useState("");
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
 
   const saveName = () => {
     const next = name.trim();
@@ -191,6 +224,115 @@ export function Account() {
         )}
       </Card>
 
+      <SectionTitle>{t("finalSpec.accountExtra.mySpendTitle")}</SectionTitle>
+      <Card className="space-y-3 p-4">
+        <div className="grid grid-cols-2 gap-3">
+          <div className="rounded-md border border-line bg-canvas p-3">
+            <p className="text-[11px] font-bold uppercase text-muted">
+              {t("finalSpec.accountExtra.thisMonth", { month: mySpend.data?.month ?? new Date().toISOString().slice(0, 7) })}
+            </p>
+            <p className="num mt-0.5 text-xl font-extrabold text-ink">
+              {formatMoney(mySpend.data?.spentThisMonthByCurrency[me.currency] ?? 0, me.currency, i18n.language)}
+            </p>
+          </div>
+          <div className="rounded-md border border-line bg-canvas p-3">
+            <p className="text-[11px] font-bold uppercase text-muted">{t("finalSpec.accountExtra.allTime")}</p>
+            <p className="num mt-0.5 text-xl font-extrabold text-ink">
+              {formatMoney(mySpend.data?.totalSpentAllTimeByCurrency[me.currency] ?? 0, me.currency, i18n.language)}
+            </p>
+          </div>
+        </div>
+        {me.monthlyAllowanceMinor && me.monthlyAllowanceMinor > 0 && (() => {
+          const spent = mySpend.data?.spentThisMonthByCurrency[me.currency] ?? 0;
+          const pct = Math.min(100, Math.round((spent / me.monthlyAllowanceMinor) * 100));
+          return (
+            <div className="space-y-1">
+              <div className="flex justify-between text-xs font-semibold text-muted">
+                <span>{t("finalSpec.accountExtra.monthlyAllowance")}</span>
+                <span className="num">{pct}% of {formatMoney(me.monthlyAllowanceMinor, me.currency, i18n.language)}</span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-canvas">
+                <div className="h-full rounded-full bg-saffron-400" style={{ width: `${pct}%` }} />
+              </div>
+            </div>
+          );
+        })()}
+        <Field label={t("finalSpec.accountExtra.monthlyAllowance")} htmlFor="allowance">
+          <div className="flex gap-2">
+            <input
+              id="allowance"
+              inputMode={minorDigits(me.currency) > 0 ? "decimal" : "numeric"}
+              value={allowanceDraft}
+              onChange={(e) => setAllowanceDraft(e.target.value.replace(/[^\d.,]/g, ""))}
+              placeholder={`${me.currency} monthly budget`}
+              className={inputClass}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const parsed = allowanceDraft.trim() ? parseAmount(allowanceDraft, me.currency) : null;
+                update.mutate({ monthlyAllowanceMinor: parsed });
+              }}
+              className="shrink-0 rounded-md bg-ink px-3.5 text-xs font-bold text-canvas"
+            >
+              {t("finalSpec.accountExtra.saveAllowance")}
+            </button>
+          </div>
+          <p className="mt-1 text-[11px] text-muted">{t("finalSpec.accountExtra.allowanceHint")}</p>
+        </Field>
+      </Card>
+
+      <SectionTitle>{t("finalSpec.accountExtra.importTitle")}</SectionTitle>
+      <Card className="divide-y divide-line overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setImportOpen(true)}
+          className="flex w-full items-center justify-between px-4 py-3.5 text-left transition hover:bg-canvas/60"
+        >
+          <span className="flex items-center gap-3">
+            <span className="inline-flex size-9 items-center justify-center rounded-md border border-line bg-canvas text-ink">
+              <UploadSimpleIcon size={18} weight="duotone" />
+            </span>
+            <span>
+              <span className="block font-bold text-ink">{t("finalSpec.accountExtra.importTitle")}</span>
+              <span className="block text-xs text-muted">{t("finalSpec.accountExtra.importDesc")}</span>
+            </span>
+          </span>
+          <CaretRightIcon size={16} className="text-muted" />
+        </button>
+
+        <button
+          type="button"
+          onClick={async () => {
+            const base = (import.meta.env.VITE_API_URL ?? "/api").replace(/\/$/, "");
+            const tok = localStorage.getItem("hisab_auth_token");
+            const res = await fetch(`${base}/ledger/export`, {
+              credentials: "include",
+              headers: tok ? { Authorization: `Bearer ${tok}` } : {},
+            });
+            if (!res.ok) return;
+            const blob = await res.blob();
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(blob);
+            a.download = "hisab-export.json";
+            a.click();
+            URL.revokeObjectURL(a.href);
+          }}
+          className="flex w-full items-center justify-between px-4 py-3.5 text-left transition hover:bg-canvas/60"
+        >
+          <span className="flex items-center gap-3">
+            <span className="inline-flex size-9 items-center justify-center rounded-md border border-line bg-canvas text-ink">
+              <DownloadSimpleIcon size={18} weight="duotone" />
+            </span>
+            <span>
+              <span className="block font-bold text-ink">{t("finalSpec.accountExtra.exportDataTitle")}</span>
+              <span className="block text-xs text-muted">{t("finalSpec.accountExtra.exportDataDesc")}</span>
+            </span>
+          </span>
+          <CaretRightIcon size={16} className="text-muted" />
+        </button>
+      </Card>
+
       <button
         type="button"
         disabled={signOut.isPending}
@@ -200,6 +342,75 @@ export function Account() {
         <SignOutIcon size={20} weight="bold" />
         {t("account.signOut")}
       </button>
+
+      <button
+        type="button"
+        disabled={deleteMe.isPending}
+        onClick={() => setDeleteConfirmOpen(true)}
+        className="mt-3 flex w-full items-center justify-center gap-2 rounded-md border border-owe-300/40 bg-canvas py-3 text-xs font-bold text-owe-600 hover:bg-owe-50"
+      >
+        <TrashIcon size={16} weight="bold" />
+        {t("finalSpec.accountExtra.deleteAccountBtn")}
+      </button>
+
+      <ConfirmSheet
+        open={deleteConfirmOpen}
+        onClose={() => setDeleteConfirmOpen(false)}
+        title={t("finalSpec.accountExtra.deleteAccountConfirm")}
+        onConfirm={() => deleteMe.mutate()}
+      />
+
+      <Sheet open={importOpen} onClose={() => setImportOpen(false)} label={t("finalSpec.accountExtra.importTitle")}>
+        <form
+          onSubmit={(e: FormEvent) => {
+            e.preventDefault();
+            if (!csvText.trim()) return;
+            importSplitwise.mutate(
+              { name: csvName.trim() || undefined, currency: me.currency, csv: csvText },
+              {
+                onSuccess: (res) => {
+                  setImportOpen(false);
+                  navigate(`/trips/${res.tripId}`);
+                },
+              },
+            );
+          }}
+          className="space-y-4"
+        >
+          <div className="flex items-center justify-between">
+            <h2 className="text-lg font-extrabold">{t("finalSpec.accountExtra.importTitle")}</h2>
+            <button type="button" onClick={() => setImportOpen(false)} className="text-muted hover:text-ink">
+              <XIcon size={18} weight="bold" />
+            </button>
+          </div>
+          <input
+            value={csvName}
+            onChange={(e) => setCsvName(e.target.value)}
+            placeholder="Group name (optional)"
+            className={inputClass}
+          />
+          <input
+            type="file"
+            accept=".csv,text/csv"
+            onChange={async (e: ChangeEvent<HTMLInputElement>) => {
+              const f = e.target.files?.[0];
+              if (f) setCsvText(await f.text());
+            }}
+            className="block w-full text-xs text-muted"
+          />
+          <textarea
+            rows={6}
+            value={csvText}
+            onChange={(e) => setCsvText(e.target.value)}
+            placeholder={"Date,Description,Category,Cost,Currency,You,Friend\n2026-05-01,Dinner,Dining,1200,INR,600,-600"}
+            className={cn(inputClass, "font-mono text-xs")}
+          />
+          <ErrorNote error={importSplitwise.error} />
+          <PrimaryButton type="submit" disabled={!csvText.trim() || importSplitwise.isPending}>
+            {t("finalSpec.accountExtra.importBtn")}
+          </PrimaryButton>
+        </form>
+      </Sheet>
 
       <AvatarPicker
         open={avatarPickerOpen}
