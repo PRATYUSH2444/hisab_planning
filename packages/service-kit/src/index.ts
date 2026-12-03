@@ -191,6 +191,16 @@ export interface SyncMessage {
 
 type SyncListener = (event: SyncMessage) => void;
 const syncListeners = new Map<string, Set<SyncListener>>();
+const syncHistory = new Map<string, SyncMessage[]>();
+const SYNC_HISTORY_TTL_MS = 90_000;
+const SYNC_HISTORY_MAX = 30;
+
+export function recentSyncEvents(userId: string, sinceTs: number): SyncMessage[] {
+  const cutoff = Math.max(sinceTs, Date.now() - SYNC_HISTORY_TTL_MS);
+  const items = syncHistory.get(userId);
+  if (!items || items.length === 0) return [];
+  return items.filter((ev) => ev.ts > cutoff);
+}
 
 export function subscribeSyncEvents(userId: string, listener: SyncListener): () => void {
   let set = syncListeners.get(userId);
@@ -211,9 +221,16 @@ export function publishSyncEvent(
   userIds: string[],
   event: Omit<SyncMessage, "ts"> & { ts?: number },
 ): void {
-  const payload: SyncMessage = { ...event, ts: event.ts ?? Date.now() };
+  const now = event.ts ?? Date.now();
+  const payload: SyncMessage = { ...event, ts: now };
   const uniq = new Set(userIds.filter(Boolean));
+  const minKeep = now - SYNC_HISTORY_TTL_MS;
   for (const uid of uniq) {
+    const hist = (syncHistory.get(uid) ?? []).filter((e) => e.ts >= minKeep);
+    hist.push(payload);
+    if (hist.length > SYNC_HISTORY_MAX) hist.splice(0, hist.length - SYNC_HISTORY_MAX);
+    syncHistory.set(uid, hist);
+
     const set = syncListeners.get(uid);
     if (!set) continue;
     for (const fn of set) {

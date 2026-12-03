@@ -1148,6 +1148,13 @@ describe("Hisab Microservices E2E", () => {
     expect(new TextDecoder().decode(firstChunk.value)).toContain("event: ready");
     sseAbort.abort();
 
+    // Long-poll /events/poll immediately replays recent queued sync events without streaming reset
+    const pollRes = await O("GET", "/events/poll?since=0");
+    expect(pollRes.status).toBe(200);
+    expect(Array.isArray(pollRes.body.events)).toBe(true);
+    expect(pollRes.body.events.length).toBeGreaterThanOrEqual(1);
+    expect((await PUB("GET", "/events/poll")).status).toBe(401);
+
     // 9. Setting endDate to the past expires link and closes collection
     const expirePatch = await O("PATCH", `/ledger/collections/${colId}`, {
       startDate: "2019-12-01",

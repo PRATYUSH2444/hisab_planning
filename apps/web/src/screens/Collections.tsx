@@ -236,9 +236,12 @@ function ShareQrCardSheet({
   const qrWrapRef = useRef<HTMLDivElement | null>(null);
   const closeMeta = formatRelativeClose(col.deadline, i18n.language);
 
+  const genRef = useRef(onGenerateShareUrl);
+  genRef.current = onGenerateShareUrl;
+
   useEffect(() => {
-    if (open && !shareUrl) onGenerateShareUrl();
-  }, [open, shareUrl, onGenerateShareUrl]);
+    if (open && !shareUrl) genRef.current();
+  }, [open, shareUrl]);
 
   const handleDownloadCard = () => {
     if (!shareUrl || !qrWrapRef.current) return;

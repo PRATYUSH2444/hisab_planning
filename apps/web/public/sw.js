@@ -1,9 +1,9 @@
-const CACHE = "hisab-shell-v2";
+const CACHE = "hisab-shell-v3";
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE).then((c) => c.addAll(["/", "/manifest.webmanifest", "/favicon.svg"]).catch(() => {})),
+    caches.open(CACHE).then((c) => c.addAll(["/favicon.svg"]).catch(() => {})),
   );
 });
 

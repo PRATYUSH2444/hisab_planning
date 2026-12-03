@@ -1255,7 +1255,8 @@ export function subscribeRealtimeSync(onEvent?: (ev: SyncEventPayload) => void):
   let closed = false;
   let controller: AbortController | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
-  let backoffMs = 2000;
+  let backoffMs = 3000;
+  let sinceTs = Date.now();
 
   const invalidateForEvent = (ev: SyncEventPayload) => {
     void queryClient.invalidateQueries({ queryKey: ["today"] });
@@ -1279,63 +1280,57 @@ export function subscribeRealtimeSync(onEvent?: (ev: SyncEventPayload) => void):
     onEvent?.(ev);
   };
 
-  const connect = async () => {
+  const poll = async () => {
     if (closed) return;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      retryTimer = setTimeout(() => void poll(), 4000);
+      return;
+    }
     controller = new AbortController();
+    let delay = 250;
     try {
-      const headers: Record<string, string> = { Accept: "text/event-stream" };
+      const headers: Record<string, string> = {};
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
-      const res = await fetch(`${apiBase}/events/stream`, {
+      const res = await fetch(`${apiBase}/events/poll?since=${sinceTs}`, {
         headers,
         credentials: "include",
         signal: controller.signal,
       });
-      if (!res.ok || !res.body) {
-        throw new Error(`SSE status ${res.status}`);
+      if (res.status === 401) {
+        closed = true;
+        return;
       }
-      backoffMs = 2000;
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = "";
-      let eventName = "message";
-      while (!closed) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        let nl = buf.indexOf("\n");
-        while (nl !== -1) {
-          const line = buf.slice(0, nl).replace(/\r$/, "");
-          buf = buf.slice(nl + 1);
-          if (line.startsWith("event:")) {
-            eventName = line.slice(6).trim();
-          } else if (line.startsWith("data:") && eventName === "sync") {
-            try {
-              const payload = JSON.parse(line.slice(5).trim()) as SyncEventPayload;
-              invalidateForEvent(payload);
-            } catch {
-              // ignore malformed chunk
-            }
-          } else if (line === "") {
-            eventName = "message";
-          }
-          nl = buf.indexOf("\n");
-        }
+      if (!res.ok) throw new Error(`Poll status ${res.status}`);
+      backoffMs = 3000;
+      const data = (await res.json()) as { ts?: number; events?: SyncEventPayload[] };
+      if (typeof data.ts === "number" && data.ts > sinceTs) sinceTs = data.ts;
+      for (const ev of data.events ?? []) {
+        invalidateForEvent(ev);
       }
     } catch {
-      // reconnect with exponential backoff
+      delay = backoffMs;
+      backoffMs = Math.min(backoffMs * 2, 20_000);
     }
     if (!closed) {
-      const delay = backoffMs;
-      backoffMs = Math.min(backoffMs * 2, 20_000);
       retryTimer = setTimeout(() => {
-        void connect();
+        void poll();
       }, delay);
     }
   };
 
-  void connect();
+  const onVisChange = () => {
+    if (document.visibilityState === "visible" && !closed) {
+      if (retryTimer) clearTimeout(retryTimer);
+      controller?.abort();
+      void poll();
+    }
+  };
+  document.addEventListener("visibilitychange", onVisChange);
+
+  void poll();
   return () => {
     closed = true;
+    document.removeEventListener("visibilitychange", onVisChange);
     if (retryTimer) clearTimeout(retryTimer);
     controller?.abort();
   };

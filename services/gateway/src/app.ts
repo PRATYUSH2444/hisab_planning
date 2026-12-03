@@ -4,7 +4,14 @@ import { createDiscoveryApp } from "@hisab/discovery-svc";
 import { createLedgerApp } from "@hisab/ledger-svc";
 import { createNotifyApp } from "@hisab/notify-svc";
 import { createTripApp } from "@hisab/trip-svc";
-import { ApiError, attachErrorHandler, subscribeSyncEvents, type ServiceEnv } from "@hisab/service-kit";
+import {
+  ApiError,
+  attachErrorHandler,
+  recentSyncEvents,
+  subscribeSyncEvents,
+  type ServiceEnv,
+  type SyncMessage,
+} from "@hisab/service-kit";
 import { Hono } from "hono";
 import { getCookie } from "hono/cookie";
 import { cors } from "hono/cors";
@@ -147,6 +154,35 @@ export function createGatewayApp() {
       clearInterval(heartbeat);
       unsubscribe();
     });
+  });
+
+  app.get("/api/events/poll", async (c) => {
+    const userId = c.get("userId");
+    if (!userId) return c.json({ error: "not_signed_in" }, 401);
+    c.header("Cache-Control", "no-store");
+    const since = Number(c.req.query("since") ?? "0") || 0;
+    const queued = recentSyncEvents(userId, since);
+    if (queued.length > 0) {
+      return c.json({ ts: queued[queued.length - 1]!.ts, events: queued });
+    }
+
+    const events = await new Promise<SyncMessage[]>((resolve) => {
+      let done = false;
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const finish = (items: SyncMessage[]) => {
+        if (done) return;
+        done = true;
+        if (timer) clearTimeout(timer);
+        unsub();
+        resolve(items);
+      };
+      const unsub = subscribeSyncEvents(userId, (ev) => finish([ev]));
+      timer = setTimeout(() => finish([]), 15_000);
+      c.req.raw.signal?.addEventListener("abort", () => finish([]), { once: true });
+    });
+
+    const ts = events.length > 0 ? events[events.length - 1]!.ts : Date.now();
+    return c.json({ ts, events });
   });
 
   const authApp = createAuthApp();

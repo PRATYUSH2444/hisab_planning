@@ -104,18 +104,22 @@ let prevBodyOverflow = "";
 let prevBodyOverscroll = "";
 
 export function Sheet({ open, onClose, label, children }: { open: boolean; onClose: () => void; label: string; children: ReactNode }) {
+  if (!open || typeof document === "undefined") return null;
+  return (
+    <OpenSheet onClose={onClose} label={label}>
+      {children}
+    </OpenSheet>
+  );
+}
+
+function OpenSheet({ onClose, label, children }: { onClose: () => void; label: string; children: ReactNode }) {
   const [dragY, setDragY] = useState(0);
   const [dragging, setDragging] = useState(false);
   const dragStartY = useRef<number | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
-    if (!open) {
-      setDragY(0);
-      setDragging(false);
-      dragStartY.current = null;
-      return;
-    }
-
     if (openSheetCount === 0) {
       prevHtmlOverflow = document.documentElement.style.overflow;
       prevBodyOverflow = document.body.style.overflow;
@@ -127,7 +131,7 @@ export function Sheet({ open, onClose, label, children }: { open: boolean; onClo
     openSheetCount += 1;
 
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") onCloseRef.current();
     };
     window.addEventListener("keydown", onKey);
 
@@ -140,9 +144,7 @@ export function Sheet({ open, onClose, label, children }: { open: boolean; onClo
         document.body.style.overscrollBehavior = prevBodyOverscroll;
       }
     };
-  }, [open, onClose]);
-
-  if (!open || typeof document === "undefined") return null;
+  }, []);
 
   const beginDrag = (clientY: number) => {
     dragStartY.current = clientY;
@@ -158,12 +160,8 @@ export function Sheet({ open, onClose, label, children }: { open: boolean; onClo
     const shouldClose = dragY > 85;
     dragStartY.current = null;
     setDragging(false);
-    if (shouldClose) {
-      setDragY(0);
-      onClose();
-    } else {
-      setDragY(0);
-    }
+    setDragY(0);
+    if (shouldClose) onCloseRef.current();
   };
 
   return createPortal(
@@ -176,7 +174,7 @@ export function Sheet({ open, onClose, label, children }: { open: boolean; onClo
       {/* Fullscreen blurred backdrop covering header, content & bottom nav */}
       <div
         aria-hidden="true"
-        onClick={onClose}
+        onClick={() => onCloseRef.current()}
         className="fixed inset-0 bg-black/75 backdrop-blur-md transition-opacity duration-200"
       />
 
