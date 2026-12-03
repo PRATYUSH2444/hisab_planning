@@ -146,6 +146,10 @@ export async function userCanAccessReceipt(key: string, userId: string): Promise
 export async function createSignedReceiptUrl(key: string, userId: string): Promise<{ url: string; expiresAt: number }> {
   const ok = await userCanAccessReceipt(key, userId);
   if (!ok) throw new ApiError(404, "not_found");
+  return createSignedKeyUrl(key);
+}
+
+export async function createSignedKeyUrl(key: string): Promise<{ url: string; expiresAt: number }> {
   const expiresAt = Date.now() + SIGNED_URL_TTL_MS;
   const sig = await hmacHex(`${key}:${expiresAt}`);
   return {

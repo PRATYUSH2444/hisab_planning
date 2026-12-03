@@ -1,5 +1,5 @@
-import { ApiError, usePublicLink, useSubmitPublicPayClaim } from "@hisab/api-client";
-import { PAYMENT_METHODS, type PaymentMethod } from "@hisab/contracts";
+import { ApiError, resolveApiUrl, usePublicLink, useSubmitPublicPayClaim } from "@hisab/api-client";
+import type { PaymentMethod } from "@hisab/contracts";
 import { amountToText, formatMoney, minorDigits, parseAmount } from "@hisab/core";
 import {
   CameraIcon,
@@ -20,7 +20,7 @@ import { ThemeToggle } from "../components/ThemeToggle";
 import { inputClass } from "../components/controls";
 import { ErrorNote } from "../components/feedback";
 import { Card, PrimaryButton } from "../components/Screen";
-import { cn } from "../lib/format";
+import { RAIL_LABEL, cn, methodsForCurrency } from "../lib/format";
 import { extractPaymentScreenshotHint } from "../lib/ocrClient";
 
 export default function PublicPay() {
@@ -65,6 +65,9 @@ export default function PublicPay() {
     if (payData && !amountText && payData.amountDueMinor > 0) {
       setAmountText(amountToText(payData.amountDueMinor, payData.currency));
     }
+    if (payData) {
+      setMethod(methodsForCurrency(payData.currency)[0]!);
+    }
   }, [payData?.amountDueMinor, payData?.currency]);
 
   const handleScreenshot = async (file: File) => {
@@ -79,9 +82,14 @@ export default function PublicPay() {
   };
 
   const currency = payData?.currency ?? "INR";
+  const methodList = methodsForCurrency(currency);
   const parsedAmount = parseAmount(amountText, currency);
+  const payeeRail = payData?.payeePaymentRail ?? (payData?.payeeUpiId ? "upi" : null);
   const upiUri =
-    payData?.payeeUpiId && payData.currency === "INR" && (parsedAmount ?? payData.amountDueMinor) > 0
+    payData?.payeeUpiId &&
+    payeeRail === "upi" &&
+    payData.currency === "INR" &&
+    (parsedAmount ?? payData.amountDueMinor) > 0
       ? `upi://pay?pa=${encodeURIComponent(payData.payeeUpiId)}&pn=${encodeURIComponent(payData.payeeName)}&am=${amountToText(parsedAmount ?? payData.amountDueMinor, "INR")}&cu=INR`
       : null;
 
@@ -161,24 +169,41 @@ export default function PublicPay() {
                 </div>
               )}
 
-              {upiUri && (
+              {(upiUri || payData.payeeUpiId || payData.payeeQrUrl) && (
                 <div className="space-y-3 border-t border-line pt-4 text-center">
-                  <a
-                    href={upiUri}
-                    className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-md bg-ink px-4 text-sm font-bold text-canvas transition hover:opacity-90"
-                  >
-                    <DeviceMobileIcon size={18} weight="bold" />
-                    {t("publicPay.payUpi", {
-                      amount: formatMoney(parsedAmount ?? payData.amountDueMinor, "INR", i18n.language),
-                    })}
-                  </a>
-                  <div className="inline-flex flex-col items-center gap-1.5 rounded-md border border-line bg-white p-3">
-                    <QRCodeSVG value={upiUri} size={148} />
-                    <span className="text-[11px] font-semibold text-zinc-600">{t("publicPay.orScanQr")}</span>
-                  </div>
+                  {upiUri && (
+                    <>
+                      <a
+                        href={upiUri}
+                        className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-md bg-ink px-4 text-sm font-bold text-canvas transition hover:opacity-90"
+                      >
+                        <DeviceMobileIcon size={18} weight="bold" />
+                        {t("publicPay.payUpi", {
+                          amount: formatMoney(parsedAmount ?? payData.amountDueMinor, "INR", i18n.language),
+                        })}
+                      </a>
+                      <div className="inline-flex flex-col items-center gap-1.5 rounded-md border border-line bg-white p-3">
+                        <QRCodeSVG value={upiUri} size={148} />
+                        <span className="text-[11px] font-semibold text-zinc-600">{t("publicPay.orScanQr")}</span>
+                      </div>
+                    </>
+                  )}
+                  {!upiUri && payData.payeeQrUrl && (
+                    <div className="inline-flex flex-col items-center gap-1.5 rounded-md border border-line bg-white p-3">
+                      <img src={resolveApiUrl(payData.payeeQrUrl)} alt="Payment QR" className="max-h-52 w-auto object-contain" />
+                      <span className="text-[11px] font-semibold text-zinc-600">{t("publicPay.scanStaticQr")}</span>
+                    </div>
+                  )}
                   {payData.payeeUpiId && (
                     <div className="flex items-center justify-between gap-2 rounded-md border border-line bg-canvas px-3 py-2 text-xs">
-                      <span className="truncate font-mono font-semibold text-ink">{payData.payeeUpiId}</span>
+                      <span className="truncate font-mono font-semibold text-ink">
+                        {payeeRail && (
+                          <span className="mr-1.5 rounded bg-surface px-1.5 py-0.5 font-sans text-[10px] font-bold uppercase text-muted">
+                            {RAIL_LABEL[payeeRail]}
+                          </span>
+                        )}
+                        {payData.payeeUpiId}
+                      </span>
                       <button
                         type="button"
                         onClick={() => {
@@ -189,7 +214,7 @@ export default function PublicPay() {
                         className="inline-flex shrink-0 items-center gap-1 rounded border border-line bg-surface px-2.5 py-1 font-bold text-ink hover:border-ink"
                       >
                         {copiedUpi ? <CheckIcon size={12} weight="bold" /> : <CopyIcon size={12} weight="bold" />}
-                        {copiedUpi ? t("publicPay.copiedUpi") : t("publicPay.copyUpi")}
+                        {copiedUpi ? t("publicPay.copiedHandle") : t("publicPay.copyHandle")}
                       </button>
                     </div>
                   )}
@@ -238,8 +263,8 @@ export default function PublicPay() {
                   className={inputClass}
                 />
 
-                <div className="grid grid-cols-4 gap-1.5">
-                  {PAYMENT_METHODS.map((m) => (
+                <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+                  {methodList.map((m) => (
                     <button
                       key={m}
                       type="button"

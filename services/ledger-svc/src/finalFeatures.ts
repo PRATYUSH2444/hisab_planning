@@ -16,6 +16,7 @@ import {
   type ExpenseComment,
   type MySpendSummary,
   type PaymentMethod,
+  type PaymentRail,
   type PublicClaimDetail,
   type PublicCollectionDetail,
   type UserContact,
@@ -82,6 +83,7 @@ function summarizeCollection(
   row: typeof collections.$inferSelect,
   ownerName: string,
   ownerUpiId: string | null,
+  ownerPaymentRail: PaymentRail | null,
   contribs: CollectionContribution[],
 ): Collection {
   let collectedMinor = 0;
@@ -102,6 +104,7 @@ function summarizeCollection(
     ownerId: row.ownerId,
     ownerName,
     ownerUpiId,
+    ownerPaymentRail,
     title: row.title,
     mode: row.mode as CollectionMode,
     currency: row.currency,
@@ -153,6 +156,7 @@ export async function loadPublicCollectionDetail(
   targetId: string,
   linkStatus: "active" | "expired" | "revoked",
   expiresAt: number,
+  token?: string,
 ): Promise<PublicCollectionDetail | null> {
   const db = await getDb();
   const col = (await db.select().from(collections).where(eq(collections.id, targetId)))[0];
@@ -171,6 +175,8 @@ export async function loadPublicCollectionDetail(
     title: col.title,
     organiserName: owner?.name ?? "Organiser",
     organiserUpiId: owner?.upiId ?? null,
+    organiserPaymentRail: owner?.paymentRail ?? (owner?.upiId ? "upi" : null),
+    organiserQrUrl: owner?.paymentQrKey && token ? `/api/public/${encodeURIComponent(token)}/qr` : null,
     mode: col.mode as CollectionMode,
     currency: col.currency,
     targetAmount: col.targetAmount,
@@ -955,7 +961,15 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     }
 
     return c.json<Collection[]>(
-      rows.map((r) => summarizeCollection(r, ownerRow?.name ?? "Organiser", ownerRow?.upiId ?? null, byCol.get(r.id) ?? [])),
+      rows.map((r) =>
+        summarizeCollection(
+          r,
+          ownerRow?.name ?? "Organiser",
+          ownerRow?.upiId ?? null,
+          ownerRow?.paymentRail ?? (ownerRow?.upiId ? "upi" : null),
+          byCol.get(r.id) ?? [],
+        ),
+      ),
     );
   });
 
@@ -1005,7 +1019,13 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       });
 
       const createdRow = (await db.select().from(collections).where(eq(collections.id, id)))[0]!;
-      const col = summarizeCollection(createdRow, owner?.name ?? "Organiser", owner?.upiId ?? null, []);
+      const col = summarizeCollection(
+        createdRow,
+        owner?.name ?? "Organiser",
+        owner?.upiId ?? null,
+        owner?.paymentRail ?? (owner?.upiId ? "upi" : null),
+        [],
+      );
       col.publicTokenUrl = `/c/${rawToken}`;
       return { status: 201, body: { collection: col, token: rawToken, url: `/c/${rawToken}`, expiresAt } };
     });
@@ -1027,7 +1047,13 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       .orderBy(desc(collectionContributions.createdAt));
 
     return c.json<Collection>(
-      summarizeCollection(row, owner?.name ?? "Organiser", owner?.upiId ?? null, contribs.map(mapContribution)),
+      summarizeCollection(
+        row,
+        owner?.name ?? "Organiser",
+        owner?.upiId ?? null,
+        owner?.paymentRail ?? (owner?.upiId ? "upi" : null),
+        contribs.map(mapContribution),
+      ),
     );
   });
 

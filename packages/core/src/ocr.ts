@@ -230,43 +230,61 @@ function parseUpiOrDeliverySms(rawText: string, defaultCurrency: string): OcrRec
   const cleaned = rawText.replace(/\s+/g, " ").trim();
   if (!cleaned || cleaned.length > 500 || TABLE_HEADER_REGEX.test(cleaned)) return null;
 
+  const isNepalWallet =
+    /\b(esewa|khalti|fonepay|ime\s*pay|connectips|nabil|nic\s*asia|global\s*ime|sanima|prabhu|pathao|foodmandu|daraz)\b|\b(?:npr|nrs)\b|नेरु|रू\.?/i.test(
+      cleaned,
+    );
   const isUpiOrSms =
+    isNepalWallet ||
     /\b(upi|gpay|google\s*pay|phonepe|paytm|cred|debited|paid|sent|transferred|swiggy|zomato|zepto|blinkit|uber|ola|rapido|instamart|bigbasket|bookmyshow)\b/i.test(
       cleaned,
     );
   if (!isUpiOrSms) return null;
 
   const amtMatch =
-    /(?:rs\.?|inr|₹|paid|debited(?:\s+with)?(?:\s+by)?|sent)\s*(?:rs\.?|inr|₹)?\s*([\d,]+(?:\.\d{1,2})?)/i.exec(cleaned) ||
+    /(?:nrs\.?|npr|rs\.?|inr|₹|रू\.?|paid|debited(?:\s+with)?(?:\s+by)?|sent)\s*(?:nrs\.?|npr|rs\.?|inr|₹|रू\.?)?\s*([\d,]+(?:\.\d{1,2})?)/i.exec(cleaned) ||
     /(?:\$|usd)\s*([\d,]+(?:\.\d{1,2})?)/i.exec(cleaned);
   if (!amtMatch) return null;
 
-  const currency = /\$|usd/i.test(amtMatch[0]) ? "USD" : /₹|rs\.?|inr/i.test(amtMatch[0]) ? "INR" : defaultCurrency;
+  const currency = /\$|usd/i.test(amtMatch[0])
+    ? "USD"
+    : isNepalWallet || /\b(?:npr|nrs)\b|रू\.?/i.test(amtMatch[0])
+      ? "NPR"
+      : /₹|rs\.?|inr/i.test(amtMatch[0])
+        ? "INR"
+        : defaultCurrency;
   const numeric = Number(amtMatch[1]!.replaceAll(",", ""));
   if (!Number.isFinite(numeric) || numeric <= 0) return null;
   const totalMinor = Math.round(numeric * 10 ** minorDigits(currency));
 
   let merchant = "";
-  const knownApps = /\b(Swiggy|Zomato|Zepto|Blinkit|Uber|Ola|Rapido|Instamart|BigBasket|BookMyShow|Amazon|Flipkart|Dominos|McDonald's|Starbucks|IRCTC)\b/i.exec(
+  const knownApps = /\b(Swiggy|Zomato|Zepto|Blinkit|Uber|Ola|Rapido|Instamart|BigBasket|BookMyShow|Amazon|Flipkart|Dominos|McDonald's|Starbucks|IRCTC|eSewa|Khalti|Fonepay|ConnectIPS|IME Pay|Pathao|Foodmandu|Daraz)\b/i.exec(
     cleaned,
   );
   if (knownApps) {
     merchant = knownApps[1]!;
   } else {
-    const toMatch = /\b(?:to|at|towards|paid)\s+([A-Za-z][A-Za-z0-9\s&'.-]{1,32}?)(?=\s+(?:via|on|for|using|from|ref|utr|upi|a\/c|acct|\d)|[.,;]|$)/i.exec(
+    const toMatch = /\b(?:to|at|towards|paid)\s+([A-Za-z][A-Za-z0-9\s&'.-]{1,32}?)(?=\s+(?:via|on|for|using|from|ref|utr|upi|esewa|khalti|fonepay|a\/c|acct|\d)|[.,;]|$)/i.exec(
       cleaned,
     );
     if (toMatch) merchant = toMatch[1]!.trim();
   }
-  if (!merchant) merchant = "UPI Payment";
+  const paymentMode = /esewa/i.test(cleaned)
+    ? "eSewa"
+    : /khalti/i.test(cleaned)
+      ? "Khalti"
+      : /fonepay/i.test(cleaned)
+        ? "Fonepay"
+        : "UPI";
+  if (!merchant) merchant = `${paymentMode} Payment`;
 
-  const utrMatch = /\b(?:utr|ref(?:\s*no)?|upi\s*ref)[:#\s-]*([A-Z0-9]{8,22})\b/i.exec(cleaned);
+  const utrMatch = /\b(?:utr|ref(?:\s*id|\s*no)?|txn(?:\s*id)?|upi\s*ref)[:#\s-]*([A-Z0-9]{6,22})\b/i.exec(cleaned);
   const date = parseDate(cleaned);
 
   return {
     merchant,
     ...(utrMatch ? { invoiceNo: utrMatch[1] } : {}),
-    paymentMode: "UPI",
+    paymentMode,
     date,
     currency,
     subtotalMinor: totalMinor,
@@ -289,7 +307,8 @@ export function parseReceiptText(rawText: string, defaultCurrency = "INR"): OcrR
     .filter((l) => l.length > 0 && !/^[-_=*.~—\s]{3,}$/.test(l) && /[A-Za-z0-9]/.test(l));
 
   let currency = defaultCurrency;
-  if (/₹|rs\.?|inr|cgst|sgst|igst|cest|gstin/i.test(rawText)) currency = "INR";
+  if (/\b(?:npr|nrs)\b|नेरु|रू\.?|esewa|khalti|fonepay/i.test(rawText)) currency = "NPR";
+  else if (/₹|rs\.?|inr|cgst|sgst|igst|cest|gstin/i.test(rawText)) currency = "INR";
   else if (/\$|usd/i.test(rawText)) currency = "USD";
   else if (/€|eur/i.test(rawText)) currency = "EUR";
   else if (/£|gbp/i.test(rawText)) currency = "GBP";

@@ -59,7 +59,7 @@ import { CategoryIcon, GroupIcon } from "../components/icons";
 import { Money, useMoney } from "../components/Money";
 import { PlaceCard } from "../components/PlaceCard";
 import { Card, PrimaryButton, Screen } from "../components/Screen";
-import { cn, firstName, formatDateRange, formatDay, formatMonth } from "../lib/format";
+import { buildWhatsAppShareUrl, cn, firstName, formatDateRange, formatDay, formatMonth } from "../lib/format";
 
 export function useMemberName(trip: Trip) {
   const { t } = useTranslation();
@@ -508,6 +508,14 @@ function TripView({ trip }: { trip: Trip }) {
               <UserPlusIcon size={14} weight="bold" />
               {t("trips.invite")}
             </button>
+            <a
+              href={buildWhatsAppShareUrl(`${t("trips.shareText", { group: trip.name })}: ${inviteLink}`)}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 rounded-md bg-[#25D366] px-2.5 py-1.5 text-xs font-bold text-zinc-950"
+            >
+              WhatsApp
+            </a>
             <button
               type="button"
               onClick={() => ("share" in navigator ? void navigator.share({ text: t("trips.shareText", { group: trip.name }), url: inviteLink }).catch(() => undefined) : handleCopy())}

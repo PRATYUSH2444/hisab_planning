@@ -1,3 +1,4 @@
+import type { PaymentMethod, PaymentRail } from "@hisab/contracts";
 import { numberLocale } from "@hisab/core";
 
 export function cn(...parts: (string | false | null | undefined)[]): string {
@@ -68,4 +69,44 @@ export function relativeTime(ms: number, lang: string): string {
   const diffHr = Math.round(diffMin / 60);
   if (Math.abs(diffHr) < 24) return rtf.format(diffHr, "hour");
   return rtf.format(Math.round(diffHr / 24), "day");
+}
+
+export const RAIL_LABEL: Record<PaymentRail, string> = {
+  upi: "UPI",
+  esewa: "eSewa",
+  khalti: "Khalti",
+  fonepay: "Fonepay",
+  bank: "Bank",
+  other: "Other",
+};
+
+export function defaultRailForCurrency(currency: string): PaymentRail {
+  return currency === "NPR" ? "esewa" : currency === "INR" ? "upi" : "bank";
+}
+
+export function railPlaceholder(rail: PaymentRail): string {
+  switch (rail) {
+    case "upi":
+      return "yourname@okaxis";
+    case "esewa":
+      return "98XXXXXXXX (eSewa ID)";
+    case "khalti":
+      return "98XXXXXXXX (Khalti ID)";
+    case "fonepay":
+      return "Fonepay ID / Phone";
+    case "bank":
+      return "Bank A/C or Handle";
+    default:
+      return "Payment ID / Handle";
+  }
+}
+
+export function methodsForCurrency(currency: string): PaymentMethod[] {
+  if (currency === "NPR") return ["esewa", "khalti", "fonepay", "cash", "bank", "other"];
+  if (currency === "INR") return ["upi", "cash", "bank", "esewa", "khalti", "other"];
+  return ["bank", "cash", "upi", "esewa", "khalti", "other"];
+}
+
+export function buildWhatsAppShareUrl(text: string): string {
+  return `https://wa.me/?text=${encodeURIComponent(text)}`;
 }

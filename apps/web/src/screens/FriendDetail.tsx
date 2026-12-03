@@ -32,7 +32,7 @@ import { ChaiTabSheet } from "../components/ChaiTabSheet";
 import { NudgeSheet } from "../components/NudgeSheet";
 import { ConfirmSheet, ErrorNote, LoadError, Loading } from "../components/feedback";
 import { Card, Screen, SectionTitle } from "../components/Screen";
-import { cn, firstName, relativeTime } from "../lib/format";
+import { buildWhatsAppShareUrl, cn, firstName, relativeTime } from "../lib/format";
 
 export function FriendDetail() {
   const { key } = useParams();
@@ -314,7 +314,7 @@ export function FriendDetail() {
             </div>
             <div className="min-w-0 flex-1 space-y-2">
               <p className="truncate font-mono text-xs text-ink">{generatedLink.url}</p>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
                   onClick={handleCopyPayLink}
@@ -323,6 +323,16 @@ export function FriendDetail() {
                   {copiedLink ? <CheckIcon size={13} weight="bold" /> : <CopyIcon size={13} weight="bold" />}
                   {copiedLink ? t("friends.copiedPayLink") : t("friends.copyPayLink")}
                 </button>
+                <a
+                  href={buildWhatsAppShareUrl(
+                    `${t("friends.payLink")} · ${friend.name}: ${generatedLink.url}`,
+                  )}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded bg-[#25D366] px-2.5 py-1.5 text-xs font-bold text-zinc-950"
+                >
+                  {t("finalSpec.chrome.whatsappShare")}
+                </a>
                 {"share" in navigator && (
                   <button
                     type="button"

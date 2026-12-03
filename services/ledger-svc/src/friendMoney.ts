@@ -54,6 +54,7 @@ import { and, desc, eq, inArray, isNull, lte, or } from "drizzle-orm";
 import type { Hono } from "hono";
 import { loadPublicClaimDetail, loadPublicCollectionDetail } from "./finalFeatures";
 import { materializeFixedRecurringForTrips } from "./phase5";
+import { createSignedKeyUrl, getReceiptBytes } from "./receiptVault";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const UNDO_WINDOW_MS = 7 * DAY_MS;
@@ -538,6 +539,19 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
     const expiresAt = now + days * DAY_MS;
 
     const db = await getDb();
+    // Auto-revoke older unopened active pay links for the same friend so repeated taps don't bloat shared links.
+    await db
+      .update(publicLinks)
+      .set({ revokedAt: now })
+      .where(
+        and(
+          eq(publicLinks.ownerId, userId),
+          eq(publicLinks.kind, "pay"),
+          eq(publicLinks.targetId, friend.friendKey),
+          isNull(publicLinks.revokedAt),
+          isNull(publicLinks.lastAccessedAt),
+        ),
+      );
     await db.insert(publicLinks).values({
       tokenHash,
       kind: "pay",
@@ -557,6 +571,74 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
     });
 
     return c.json({ token: rawToken, url: `/pay/${rawToken}`, expiresAt }, 201);
+  });
+
+  app.post("/ledger/public-links/cleanup", async (c) => {
+    const userId = requireUserId(c);
+    const db = await getDb();
+    const now = Date.now();
+    const rows = await db
+      .select()
+      .from(publicLinks)
+      .where(and(eq(publicLinks.ownerId, userId), isNull(publicLinks.revokedAt)))
+      .orderBy(desc(publicLinks.createdAt));
+
+    const seenTargets = new Set<string>();
+    const toRevoke: string[] = [];
+    for (const r of rows) {
+      if (r.expiresAt < now) {
+        toRevoke.push(r.tokenHash);
+        continue;
+      }
+      if (r.kind === "pay") {
+        const k = `${r.kind}:${r.targetId}`;
+        if (seenTargets.has(k)) {
+          toRevoke.push(r.tokenHash);
+        } else {
+          seenTargets.add(k);
+        }
+      }
+    }
+    if (toRevoke.length > 0) {
+      await db.update(publicLinks).set({ revokedAt: now }).where(inArray(publicLinks.tokenHash, toRevoke));
+    }
+    return c.json({ ok: true, revokedCount: toRevoke.length });
+  });
+
+  app.get("/ledger/users/:targetUserId/qr-url", async (c) => {
+    const viewerId = requireUserId(c);
+    const targetUserId = c.req.param("targetUserId");
+    const db = await getDb();
+    const targetUser = (await db.select().from(users).where(eq(users.id, targetUserId)))[0];
+    if (!targetUser || !targetUser.paymentQrKey) throw new ApiError(404, "not_found");
+
+    if (viewerId !== targetUserId) {
+      const [viewerTrips, targetTrips, sharedLoan] = await Promise.all([
+        db.select({ tripId: tripMembers.tripId }).from(tripMembers).where(eq(tripMembers.userId, viewerId)),
+        db.select({ tripId: tripMembers.tripId }).from(tripMembers).where(eq(tripMembers.userId, targetUserId)),
+        db
+          .select({ id: loans.id })
+          .from(loans)
+          .where(
+            and(
+              isNull(loans.deletedAt),
+              or(
+                and(eq(loans.lenderUserId, viewerId), eq(loans.borrowerUserId, targetUserId)),
+                and(eq(loans.lenderUserId, targetUserId), eq(loans.borrowerUserId, viewerId)),
+              ),
+            ),
+          )
+          .limit(1),
+      ]);
+      const myTripIds = new Set(viewerTrips.map((r) => r.tripId));
+      const sharesTrip = targetTrips.some((r) => myTripIds.has(r.tripId));
+      if (!sharesTrip && sharedLoan.length === 0) {
+        throw new ApiError(404, "not_found");
+      }
+    }
+
+    const signed = await createSignedKeyUrl(targetUser.paymentQrKey);
+    return c.json(signed);
   });
 
   app.get("/ledger/public-links", async (c) => {
@@ -1779,6 +1861,8 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
         status: linkStatus,
         payeeName: ctx.viewer.name,
         payeeUpiId: ctx.viewer.upiId ?? null,
+        payeePaymentRail: ctx.viewer.paymentRail ?? (ctx.viewer.upiId ? "upi" : null),
+        payeeQrUrl: ctx.viewer.paymentQrKey ? `/api/public/${encodeURIComponent(token)}/qr` : null,
         payerName: friend?.name ?? (typeof link.meta?.friendName === "string" ? link.meta.friendName : "Friend"),
         currency,
         amountDueMinor,
@@ -1823,12 +1907,37 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
     }
 
     if (link.kind === "collection") {
-      const detail = await loadPublicCollectionDetail(link.targetId, linkStatus, link.expiresAt);
+      const detail = await loadPublicCollectionDetail(link.targetId, linkStatus, link.expiresAt, token);
       if (!detail) throw new ApiError(404, "not_found");
       return c.json(detail);
     }
 
     throw new ApiError(404, "not_found");
+  });
+
+  app.get("/public/:token/qr", async (c) => {
+    setNoIndexHeaders(c);
+    await checkPublicRateLimit(clientIpFromReq(c), "get", 60);
+
+    const token = c.req.param("token");
+    const tokenHash = await sha256(token);
+    const db = await getDb();
+    const link = (await db.select().from(publicLinks).where(eq(publicLinks.tokenHash, tokenHash)))[0];
+    if (!link || (link.kind !== "pay" && link.kind !== "collection")) throw new ApiError(404, "not_found");
+    if (link.revokedAt || link.expiresAt < Date.now()) throw new ApiError(404, "not_found");
+
+    const owner = (await db.select({ paymentQrKey: users.paymentQrKey }).from(users).where(eq(users.id, link.ownerId)))[0];
+    if (!owner?.paymentQrKey) throw new ApiError(404, "not_found");
+
+    const item = await getReceiptBytes(owner.paymentQrKey);
+    if (!item) throw new ApiError(404, "not_found");
+    return new Response(Buffer.from(item.bytes), {
+      headers: {
+        "Content-Type": item.contentType,
+        "Cache-Control": "private, max-age=300",
+        "X-Robots-Tag": "noindex, nofollow",
+      },
+    });
   });
 
   app.post("/public/:token/pay-claim", async (c) => {

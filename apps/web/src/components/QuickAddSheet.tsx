@@ -40,7 +40,7 @@ export function QuickAddSheet({
   const scanTarget = tripId ? `/trips/${tripId}/expenses/new?scan=1` : "/expense/new?scan=1";
   const pasteTarget = tripId ? `/trips/${tripId}/expenses/new?paste=1` : "/expense/new?paste=1";
 
-  const actions = [
+  const primaryActions = [
     {
       key: "chaiTab",
       icon: CoffeeIcon,
@@ -53,38 +53,11 @@ export function QuickAddSheet({
       accent: true,
     },
     {
-      key: "oneLine",
-      icon: LightningIcon,
-      title: t("finalSpec.quickAdd.oneLineLabel"),
-      sub: t("finalSpec.quickAdd.oneLineHint"),
-      onClick: () => {
-        onClose();
-        setOneLineOpen(true);
-      },
-      accent: false,
-    },
-    {
       key: "expense",
       icon: ReceiptIcon,
       title: t("quickAdd.expense"),
       sub: t("quickAdd.expenseSub"),
       onClick: () => go(expenseTarget),
-      accent: false,
-    },
-    {
-      key: "udhaar",
-      icon: HandCoinsIcon,
-      title: t("quickAdd.udhaar"),
-      sub: t("quickAdd.udhaarSub"),
-      onClick: () => go("/loans/new"),
-      accent: false,
-    },
-    {
-      key: "collection",
-      icon: PiggyBankIcon,
-      title: t("finalSpec.collections.title"),
-      sub: t("finalSpec.collections.subtitle"),
-      onClick: () => go("/collections"),
       accent: false,
     },
     {
@@ -96,31 +69,45 @@ export function QuickAddSheet({
       accent: false,
     },
     {
+      key: "udhaar",
+      icon: HandCoinsIcon,
+      title: t("quickAdd.udhaar"),
+      sub: t("quickAdd.udhaarSub"),
+      onClick: () => go("/loans/new"),
+      accent: false,
+    },
+  ];
+
+  const utilityActions = [
+    {
+      key: "oneLine",
+      icon: LightningIcon,
+      title: t("finalSpec.quickAdd.oneLineLabel"),
+      onClick: () => {
+        onClose();
+        setOneLineOpen(true);
+      },
+    },
+    {
       key: "paste",
       icon: FileTextIcon,
       title: t("quickAdd.paste"),
-      sub: t("quickAdd.pasteSub"),
       onClick: () => go(pasteTarget),
-      accent: false,
+    },
+    {
+      key: "collection",
+      icon: PiggyBankIcon,
+      title: t("finalSpec.collections.title"),
+      onClick: () => go("/collections"),
     },
     {
       key: "roulette",
       icon: DiceFiveIcon,
       title: t("finalSpec.quickAdd.rouletteTitle"),
-      sub: t("finalSpec.quickAdd.rouletteSub"),
       onClick: () => {
         onClose();
         setRouletteOpen(true);
       },
-      accent: false,
-    },
-    {
-      key: "explore",
-      icon: CompassIcon,
-      title: t("quickAdd.explore"),
-      sub: t("quickAdd.exploreSub"),
-      onClick: () => go("/explore"),
-      accent: false,
     },
   ];
 
@@ -128,30 +115,57 @@ export function QuickAddSheet({
     <>
       <Sheet open={open} onClose={onClose} label={t("quickAdd.title")}>
         <h2 className="mb-3 px-1 text-lg font-extrabold tracking-tight text-ink">{t("quickAdd.title")}</h2>
-        <div className="space-y-2">
-          {actions.map(({ key, icon: Glyph, title, sub, onClick, accent }) => (
+
+        <div className="grid grid-cols-2 gap-2.5">
+          {primaryActions.map(({ key, icon: Glyph, title, sub, onClick, accent }) => (
             <button
               key={key}
               type="button"
               onClick={onClick}
-              className="flex w-full items-center gap-3.5 rounded-card border border-line bg-canvas p-3.5 text-left transition hover:border-ink/50 active:scale-[0.99]"
+              className="flex flex-col items-start gap-2 rounded-card border border-line bg-canvas p-3.5 text-left transition hover:border-ink/50 active:scale-[0.98]"
             >
               <span
                 className={
                   accent
-                    ? "inline-flex size-10 shrink-0 items-center justify-center rounded-md bg-saffron-400 text-zinc-950"
-                    : "inline-flex size-10 shrink-0 items-center justify-center rounded-md border border-line bg-surface text-ink"
+                    ? "inline-flex size-9 items-center justify-center rounded-md bg-saffron-400 text-zinc-950"
+                    : "inline-flex size-9 items-center justify-center rounded-md border border-line bg-surface text-ink"
                 }
               >
-                <Glyph size={20} weight="bold" />
+                <Glyph size={18} weight="bold" />
               </span>
-              <span className="min-w-0 flex-1">
-                <span className="block text-sm font-bold text-ink">{title}</span>
-                <span className="block truncate text-xs text-muted">{sub}</span>
+              <span className="min-w-0 w-full">
+                <span className="block truncate text-sm font-bold text-ink">{title}</span>
+                <span className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-muted">{sub}</span>
               </span>
             </button>
           ))}
         </div>
+
+        <div className="mt-3 grid grid-cols-2 gap-2 border-t border-line pt-3">
+          {utilityActions.map(({ key, icon: Glyph, title, onClick }) => (
+            <button
+              key={key}
+              type="button"
+              onClick={onClick}
+              className="flex items-center gap-2 rounded-md border border-line bg-surface px-3 py-2.5 text-left text-xs font-bold text-ink transition hover:border-ink/40"
+            >
+              <Glyph size={15} weight="duotone" className="shrink-0 text-saffron-400" />
+              <span className="truncate">{title}</span>
+            </button>
+          ))}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => go("/explore")}
+          className="mt-2.5 flex w-full items-center justify-between rounded-md border border-line bg-canvas px-3.5 py-2.5 text-left transition hover:border-ink/40"
+        >
+          <span className="flex items-center gap-2 text-xs font-bold text-ink">
+            <CompassIcon size={16} weight="duotone" className="text-saffron-400" />
+            {t("quickAdd.explore")}
+          </span>
+          <span className="truncate pl-2 text-[11px] text-muted">{t("quickAdd.exploreSub")}</span>
+        </button>
       </Sheet>
 
       <ChaiTabSheet open={chaiOpen} onClose={() => setChaiOpen(false)} />

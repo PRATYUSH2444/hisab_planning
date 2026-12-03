@@ -57,7 +57,7 @@ export function NewTrip() {
 
         <div>
           <h2 className="mb-2 px-1 text-sm font-semibold text-muted">{t("trips.typeLabel")}</h2>
-          <div className="grid grid-cols-4 gap-2" role="radiogroup" aria-label={t("trips.typeLabel")}>
+          <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label={t("trips.typeLabel")}>
             {GROUP_TYPES.map((value) => {
               const Glyph = GROUP_ICONS[value];
               return (
@@ -68,12 +68,17 @@ export function NewTrip() {
                   aria-checked={type === value}
                   onClick={() => setType(value)}
                   className={cn(
-                    "flex flex-col items-center gap-1.5 rounded-md border px-1 py-3 text-xs font-semibold transition",
-                    type === value ? "border-ink bg-ink text-canvas" : "border-line bg-surface text-muted hover:text-ink",
+                    "flex items-center gap-3 rounded-card border p-3 text-left transition",
+                    type === value ? "border-ink bg-ink text-canvas" : "border-line bg-surface text-ink hover:border-ink/40",
                   )}
                 >
-                  <Glyph size={22} weight={type === value ? "fill" : "duotone"} />
-                  {t(`trips.types.${value}`)}
+                  <Glyph size={22} weight={type === value ? "fill" : "duotone"} className="shrink-0" />
+                  <span className="min-w-0">
+                    <span className="block text-sm font-bold leading-tight">{t(`trips.types.${value}`)}</span>
+                    <span className={cn("mt-0.5 block text-[11px] leading-snug", type === value ? "text-canvas/80" : "text-muted")}>
+                      {t(`trips.archetypeHints.${value}`)}
+                    </span>
+                  </span>
                 </button>
               );
             })}

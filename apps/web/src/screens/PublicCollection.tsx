@@ -1,4 +1,4 @@
-import { ApiError, usePublicLink, useSubmitPublicCollectionPay } from "@hisab/api-client";
+import { ApiError, resolveApiUrl, usePublicLink, useSubmitPublicCollectionPay } from "@hisab/api-client";
 import type { PaymentMethod, PublicCollectionDetail } from "@hisab/contracts";
 import { amountToText, formatMoney, minorDigits, parseAmount } from "@hisab/core";
 import { ArrowUpRightIcon, CheckCircleIcon, CheckIcon, CopyIcon, WarningCircleIcon } from "@phosphor-icons/react";
@@ -12,7 +12,7 @@ import { ThemeToggle } from "../components/ThemeToggle";
 import { Card, PrimaryButton } from "../components/Screen";
 import { inputClass } from "../components/controls";
 import { ErrorNote } from "../components/feedback";
-import { cn } from "../lib/format";
+import { RAIL_LABEL, cn, methodsForCurrency } from "../lib/format";
 
 export default function PublicCollection() {
   const { token } = useParams();
@@ -38,9 +38,12 @@ export default function PublicCollection() {
   }, []);
 
   useEffect(() => {
-    if (linkQuery.data?.kind === "collection" && !amountText) {
-      const def = linkQuery.data.perHeadAmount ?? linkQuery.data.targetAmount ?? 0;
-      if (def > 0) setAmountText(amountToText(def, linkQuery.data.currency));
+    if (linkQuery.data?.kind === "collection") {
+      if (!amountText) {
+        const def = linkQuery.data.perHeadAmount ?? linkQuery.data.targetAmount ?? 0;
+        if (def > 0) setAmountText(amountToText(def, linkQuery.data.currency));
+      }
+      setMethod(methodsForCurrency(linkQuery.data.currency)[0]!);
     }
   }, [linkQuery.data]);
 
@@ -124,37 +127,62 @@ export default function PublicCollection() {
                   <p className="py-4 text-center text-sm font-bold text-muted">{t("finalSpec.collections.closedBadge")}</p>
                 ) : (
                   <div className="space-y-3">
-                    {data.organiserUpiId && (() => {
+                    {(data.organiserUpiId || data.organiserQrUrl) && (() => {
                       const amtMinor = parseAmount(amountText, data.currency) ?? data.perHeadAmount ?? 0;
                       const amtNum = amtMinor > 0 ? (amtMinor / 10 ** minorDigits(data.currency)).toFixed(2) : "";
-                      const upiUri = `upi://pay?pa=${encodeURIComponent(data.organiserUpiId)}&pn=${encodeURIComponent(data.organiserName)}&cu=${data.currency}${amtNum ? `&am=${amtNum}` : ""}`;
+                      const rail = data.organiserPaymentRail ?? (data.organiserUpiId ? "upi" : null);
+                      const upiUri =
+                        data.organiserUpiId && rail === "upi" && data.currency === "INR"
+                          ? `upi://pay?pa=${encodeURIComponent(data.organiserUpiId)}&pn=${encodeURIComponent(data.organiserName)}&cu=INR${amtNum ? `&am=${amtNum}` : ""}`
+                          : null;
                       return (
                         <div className="flex flex-col items-center gap-2.5 rounded-card border border-line bg-canvas p-3">
-                          <div className="rounded bg-white p-2">
-                            <QRCodeSVG value={upiUri} size={130} />
-                          </div>
-                          <a
-                            href={upiUri}
-                            className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-ink py-2.5 text-sm font-bold text-canvas"
-                          >
-                            {t("publicPay.payUpi", { amount: amtMinor ? formatMoney(amtMinor, data.currency, i18n.language) : "" })}
-                            <ArrowUpRightIcon size={15} weight="bold" />
-                          </a>
-                          <div className="flex w-full items-center justify-between gap-2 rounded-md border border-line bg-surface px-3 py-2 text-xs">
-                            <span className="truncate font-mono font-semibold text-ink">{data.organiserUpiId}</span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                void navigator.clipboard?.writeText(data.organiserUpiId!).catch(() => {});
-                                setCopiedUpi(true);
-                                setTimeout(() => setCopiedUpi(false), 1800);
-                              }}
-                              className="inline-flex shrink-0 items-center gap-1 rounded border border-line bg-canvas px-2 py-1 font-bold text-ink hover:border-ink"
-                            >
-                              {copiedUpi ? <CheckIcon size={12} weight="bold" /> : <CopyIcon size={12} weight="bold" />}
-                              {copiedUpi ? t("publicPay.copiedUpi") : t("publicPay.copyUpi")}
-                            </button>
-                          </div>
+                          {upiUri && (
+                            <>
+                              <div className="rounded bg-white p-2">
+                                <QRCodeSVG value={upiUri} size={130} />
+                              </div>
+                              <a
+                                href={upiUri}
+                                className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-ink py-2.5 text-sm font-bold text-canvas"
+                              >
+                                {t("publicPay.payUpi", { amount: amtMinor ? formatMoney(amtMinor, data.currency, i18n.language) : "" })}
+                                <ArrowUpRightIcon size={15} weight="bold" />
+                              </a>
+                            </>
+                          )}
+                          {!upiUri && data.organiserQrUrl && (
+                            <div className="flex flex-col items-center gap-1.5">
+                              <div className="rounded bg-white p-2">
+                                <img src={resolveApiUrl(data.organiserQrUrl)} alt="Payment QR" className="max-h-48 w-auto object-contain" />
+                              </div>
+                              <span className="text-[11px] font-semibold text-muted">{t("publicPay.scanStaticQr")}</span>
+                            </div>
+                          )}
+                          {data.organiserUpiId && (
+                            <div className="flex w-full items-center justify-between gap-2 rounded-md border border-line bg-surface px-3 py-2 text-xs">
+                              <span className="truncate font-mono font-semibold text-ink">
+                                {rail && (
+                                  <span className="mr-1.5 rounded bg-canvas px-1.5 py-0.5 font-sans text-[10px] font-bold uppercase text-muted">
+                                    {RAIL_LABEL[rail]}
+                                  </span>
+                                )}
+                                {data.organiserUpiId}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void navigator.clipboard?.writeText(data.organiserUpiId!).catch(() => {});
+                                  setCopiedUpi(true);
+                                  setTimeout(() => setCopiedUpi(false), 1800);
+                                }}
+                                className="inline-flex shrink-0 items-center gap-1 rounded border border-line bg-canvas px-2 py-1 font-bold text-ink hover:border-ink"
+                              >
+                                {copiedUpi ? <CheckIcon size={12} weight="bold" /> : <CopyIcon size={12} weight="bold" />}
+                                {copiedUpi ? t("publicPay.copiedHandle") : t("publicPay.copyHandle")}
+                              </button>
+                            </div>
+                          )}
                         </div>
                       );
                     })()}
@@ -172,18 +200,18 @@ export default function PublicCollection() {
                       placeholder={`${data.currency} amount`}
                       className={inputClass}
                     />
-                    <div className="flex gap-1.5">
-                      {(["upi", "cash", "bank"] as PaymentMethod[]).map((m) => (
+                    <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+                      {methodsForCurrency(data.currency).map((m) => (
                         <button
                           key={m}
                           type="button"
                           onClick={() => setMethod(m)}
                           className={cn(
-                            "flex-1 rounded-md border py-2 text-xs font-bold uppercase",
+                            "rounded-md border py-2 text-xs font-bold",
                             method === m ? "border-ink bg-ink text-canvas" : "border-line bg-canvas text-muted",
                           )}
                         >
-                          {m}
+                          {t(`settle.methods.${m}`)}
                         </button>
                       ))}
                     </div>

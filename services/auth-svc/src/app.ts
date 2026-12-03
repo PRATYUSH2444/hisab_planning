@@ -1,7 +1,7 @@
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import { LANGS, type AppConfig, type Lang, type User } from "@hisab/contracts";
+import { LANGS, PAYMENT_RAILS, type AppConfig, type Lang, type PaymentRail, type User } from "@hisab/contracts";
 import { isCurrency } from "@hisab/core";
-import { emailOtps, getDb, publicLinks, sessions, tripMembers, userContacts, users } from "@hisab/db";
+import { emailOtps, getDb, publicLinks, receiptBlobs, sessions, tripMembers, userContacts, users } from "@hisab/db";
 import { emailConfigured, sendLoginCode } from "@hisab/notify-svc";
 import {
   ApiError,
@@ -38,6 +38,8 @@ export function toUser(row: typeof users.$inferSelect): User {
     currency: row.currency,
     avatar: row.avatar ?? null,
     upiId: row.upiId ?? null,
+    paymentRail: row.paymentRail ?? (row.upiId ? "upi" : null),
+    paymentQrKey: row.paymentQrKey ?? null,
     monthlyAllowanceMinor: row.monthlyAllowanceMinor ?? null,
     notifyGroup: row.notifyGroup,
     notifyExpense: row.notifyExpense,
@@ -448,6 +450,36 @@ export function createAuthApp() {
 
     const avatar = body.avatar === undefined ? u.avatar : body.avatar ? String(body.avatar).slice(0, 64) : null;
     const upiId = body.upiId === undefined ? u.upiId : body.upiId ? String(body.upiId).trim().slice(0, 80) : null;
+    const paymentRail: PaymentRail | null =
+      body.paymentRail === undefined
+        ? (u.paymentRail ?? (upiId ? "upi" : null))
+        : body.paymentRail === null
+          ? null
+          : PAYMENT_RAILS.includes(body.paymentRail as PaymentRail)
+            ? (body.paymentRail as PaymentRail)
+            : (() => {
+                throw new ApiError(400, "invalid_input");
+              })();
+
+    let paymentQrKey = u.paymentQrKey ?? null;
+    if (body.paymentQrKey !== undefined) {
+      if (body.paymentQrKey === null || body.paymentQrKey === "") {
+        paymentQrKey = null;
+      } else if (typeof body.paymentQrKey === "string") {
+        const key = body.paymentQrKey.trim().slice(0, 255);
+        const owned = (
+          await db
+            .select({ key: receiptBlobs.key })
+            .from(receiptBlobs)
+            .where(and(eq(receiptBlobs.key, key), eq(receiptBlobs.uploadedBy, u.id), isNull(receiptBlobs.deletedAt)))
+        )[0];
+        if (!owned) throw new ApiError(403, "forbidden");
+        paymentQrKey = key;
+      } else {
+        throw new ApiError(400, "invalid_input");
+      }
+    }
+
     const pushToken = body.pushToken === undefined ? u.pushToken : body.pushToken ? String(body.pushToken).trim().slice(0, 2000) : null;
     const monthlyAllowanceMinor =
       body.monthlyAllowanceMinor === undefined
@@ -466,6 +498,8 @@ export function createAuthApp() {
       currency,
       avatar,
       upiId,
+      paymentRail,
+      paymentQrKey,
       pushToken,
       monthlyAllowanceMinor,
       notifyGroup: typeof body.notifyGroup === "boolean" ? body.notifyGroup : u.notifyGroup,
@@ -493,6 +527,8 @@ export function createAuthApp() {
         appleSub: null,
         avatar: null,
         upiId: null,
+        paymentRail: null,
+        paymentQrKey: null,
         pushToken: null,
         monthlyAllowanceMinor: null,
         notifyGroup: false,

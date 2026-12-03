@@ -28,7 +28,7 @@ export function LanguageToggle({ size = "sm" }: { size?: "sm" | "lg" }) {
             }}
             className={cn(
               "rounded font-semibold transition-colors",
-              size === "sm" ? "min-w-10 px-2.5 py-1 text-xs" : "flex-1 px-4 py-2.5 text-sm",
+              size === "sm" ? "min-w-7 px-2 py-1 text-[11px]" : "flex-1 px-4 py-2.5 text-sm",
               active ? "bg-ink text-canvas" : "text-muted hover:text-ink",
             )}
           >

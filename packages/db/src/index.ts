@@ -390,6 +390,8 @@ CREATE TABLE IF NOT EXISTS dish_claim_sessions (
   created_at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS dish_claim_trip_idx ON dish_claim_sessions(trip_id, created_at);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS payment_rail TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS payment_qr_key TEXT;
 CREATE INDEX IF NOT EXISTS trip_members_user_idx ON trip_members(user_id);
 CREATE INDEX IF NOT EXISTS expenses_receipt_idx ON expenses(receipt_key);
 CREATE INDEX IF NOT EXISTS expenses_deleted_idx ON expenses(trip_id, deleted_at);

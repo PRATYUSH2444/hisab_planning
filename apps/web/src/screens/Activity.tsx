@@ -1,6 +1,7 @@
-import { useActivity, useRevertActivity, useTrips, useUser } from "@hisab/api-client";
+import { useActivity, useRevertActivity, useUser } from "@hisab/api-client";
 import type { ActivityItem } from "@hisab/contracts";
 import { ArrowUUpLeftIcon, ArrowsLeftRightIcon, ReceiptIcon, TrashIcon, UsersThreeIcon, type Icon } from "@phosphor-icons/react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { ErrorNote, LoadError, Loading } from "../components/feedback";
@@ -70,24 +71,56 @@ function iconFor(type: ActivityItem["type"]): { Glyph: Icon; tone: string } {
 export function Activity() {
   const { t, i18n } = useTranslation();
   const activity = useActivity();
-  const trips = useTrips();
   const describe = useDescribe();
   const revert = useRevertActivity();
+  const [filter, setFilter] = useState<"all" | "expense" | "payment" | "group">("all");
+
+  const filtered = useMemo(() => {
+    const rows = activity.data ?? [];
+    if (filter === "all") return rows;
+    return rows.filter((item) => {
+      if (filter === "expense") return item.type.startsWith("expense");
+      if (filter === "payment") return item.type.startsWith("payment");
+      return item.type.startsWith("group") || item.type.startsWith("member") || item.type === "itinerary_added";
+    });
+  }, [activity.data, filter]);
 
   return (
-    <Screen back="/" tabs addExpenseFor={(trips.data?.length ?? 0) > 0 ? true : undefined}>
-      <h1 className="mb-4 px-1 text-2xl font-extrabold tracking-tight">{t("activity.title")}</h1>
+    <Screen back="/" tabs>
+      <h1 className="mb-3 px-1 text-2xl font-extrabold tracking-tight">{t("activity.title")}</h1>
+      <div className="mb-4 flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]">
+        {(
+          [
+            ["all", t("activity.filterAll")],
+            ["expense", t("activity.filterExpenses")],
+            ["payment", t("activity.filterPayments")],
+            ["group", t("activity.filterGroups")],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setFilter(key)}
+            className={cn(
+              "shrink-0 rounded-full border px-3 py-1 text-xs font-bold transition",
+              filter === key ? "border-ink bg-ink text-canvas" : "border-line bg-surface text-muted hover:text-ink",
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
       <div className="mb-3 empty:hidden"><ErrorNote error={revert.error} /></div>
       {activity.isPending ? (
         <Loading />
       ) : activity.isError ? (
         <LoadError error={activity.error} onRetry={() => void activity.refetch()} />
-      ) : activity.data.length === 0 ? (
+      ) : filtered.length === 0 ? (
         <p className="px-6 py-16 text-center text-muted">{t("activity.empty")}</p>
       ) : (
         <Card className="overflow-hidden">
           <ul className="divide-y divide-line">
-            {activity.data.map((item) => {
+            {filtered.map((item) => {
               const { text, detail } = describe(item);
               const { Glyph, tone } = iconFor(item.type);
               const isDeleted = item.type === "group_deleted" || item.tripDeleted;

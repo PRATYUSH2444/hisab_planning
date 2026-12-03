@@ -79,7 +79,7 @@ export function Friends() {
   );
 
   return (
-    <Screen tabs>
+    <Screen tabs addExpenseFor>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2 px-1">
         <h1 className="text-2xl font-extrabold tracking-tight text-ink">{t("friends.title")}</h1>
         <div className="flex flex-wrap items-center gap-1.5">

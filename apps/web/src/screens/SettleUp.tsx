@@ -1,7 +1,19 @@
-import { useAddSettlement } from "@hisab/api-client";
+import { useAddSettlement, useUserQrUrl } from "@hisab/api-client";
 import type { PaymentMethod, TripDetail } from "@hisab/contracts";
 import { amountToText, formatMoney, isCurrency, parseAmount } from "@hisab/core";
-import { ArrowDownIcon, ArrowsDownUpIcon, BankIcon, CheckIcon, DeviceMobileIcon, DotsThreeIcon, InfoIcon, MoneyIcon, type Icon } from "@phosphor-icons/react";
+import {
+  ArrowDownIcon,
+  ArrowsDownUpIcon,
+  BankIcon,
+  CheckIcon,
+  CopyIcon,
+  DeviceMobileIcon,
+  DotsThreeIcon,
+  InfoIcon,
+  MoneyIcon,
+  WalletIcon,
+  type Icon,
+} from "@phosphor-icons/react";
 import { QRCodeSVG } from "qrcode.react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -11,15 +23,18 @@ import { Field, inputClass } from "../components/controls";
 import { CurrencyPicker } from "../components/CurrencyPicker";
 import { ErrorNote } from "../components/feedback";
 import { Card, PrimaryButton, Screen } from "../components/Screen";
-import { cn, todayIso } from "../lib/format";
+import { RAIL_LABEL, cn, methodsForCurrency, todayIso } from "../lib/format";
 import { TripLoader } from "./TripDetail";
 
-const METHODS: { value: PaymentMethod; icon: Icon }[] = [
-  { value: "upi", icon: DeviceMobileIcon },
-  { value: "cash", icon: MoneyIcon },
-  { value: "bank", icon: BankIcon },
-  { value: "other", icon: DotsThreeIcon },
-];
+const METHOD_ICON: Record<PaymentMethod, Icon> = {
+  upi: DeviceMobileIcon,
+  esewa: WalletIcon,
+  khalti: WalletIcon,
+  fonepay: DeviceMobileIcon,
+  cash: MoneyIcon,
+  bank: BankIcon,
+  other: DotsThreeIcon,
+};
 
 function PersonSelect({ trip, value, onChange, label }: { trip: TripDetail; value: string; onChange: (v: string) => void; label: string }) {
   const { t } = useTranslation();
@@ -54,12 +69,15 @@ function SettleForm({ trip }: { trip: TripDetail }) {
   const [to, setTo] = useState(() => memberParam("to") ?? trip.members.find((m) => m.id !== trip.myMemberId)?.id ?? trip.myMemberId);
   const [currency, setCurrency] = useState(isCurrency(paramCur) ? paramCur : trip.currency);
   const [amountText, setAmountText] = useState(() => (Number.isSafeInteger(suggested) && suggested > 0 ? amountToText(suggested, currency) : ""));
-  const [method, setMethod] = useState<PaymentMethod>("upi");
+  const [method, setMethod] = useState<PaymentMethod>(() => methodsForCurrency(isCurrency(paramCur) ? paramCur : trip.currency)[0]!);
   const [note, setNote] = useState("");
+  const [copiedId, setCopiedId] = useState(false);
 
   const amount = parseAmount(amountText, currency);
   const valid = amount !== null && from !== to && !add.isPending;
   const receiver = trip.members.find((m) => m.id === to);
+  const receiverQr = useUserQrUrl(receiver?.userId, Boolean(receiver?.paymentQrKey));
+  const methodList = methodsForCurrency(currency);
   const upiUri =
     method === "upi" && currency === "INR" && amount && receiver?.upiId
       ? `upi://pay?pa=${encodeURIComponent(receiver.upiId)}&pn=${encodeURIComponent(receiver.name)}&am=${amountToText(amount, "INR")}&cu=INR`
@@ -127,40 +145,77 @@ function SettleForm({ trip }: { trip: TripDetail }) {
       </Card>
 
       <h2 className="mb-2 mt-6 px-1 font-bold">{t("settle.method")}</h2>
-      <div className="grid grid-cols-4 gap-2" role="radiogroup" aria-label={t("settle.method")}>
-        {METHODS.map(({ value, icon: Glyph }) => (
-          <button
-            key={value}
-            type="button"
-            role="radio"
-            aria-checked={method === value}
-            onClick={() => setMethod(value)}
-            className={cn(
-              "flex flex-col items-center gap-1.5 rounded-md border px-1 py-3 text-xs font-semibold transition",
-              method === value ? "border-ink bg-ink text-canvas" : "border-line bg-surface text-muted hover:text-ink",
-            )}
-          >
-            <Glyph size={22} weight={method === value ? "fill" : "duotone"} />
-            {t(`settle.methods.${value}`)}
-          </button>
-        ))}
+      <div className="grid grid-cols-3 gap-2 sm:grid-cols-6" role="radiogroup" aria-label={t("settle.method")}>
+        {methodList.map((value) => {
+          const Glyph = METHOD_ICON[value];
+          return (
+            <button
+              key={value}
+              type="button"
+              role="radio"
+              aria-checked={method === value}
+              onClick={() => setMethod(value)}
+              className={cn(
+                "flex flex-col items-center gap-1.5 rounded-md border px-1 py-3 text-xs font-semibold transition",
+                method === value ? "border-ink bg-ink text-canvas" : "border-line bg-surface text-muted hover:text-ink",
+              )}
+            >
+              <Glyph size={20} weight={method === value ? "fill" : "duotone"} />
+              {t(`settle.methods.${value}`)}
+            </button>
+          );
+        })}
       </div>
 
-      {upiUri && amount && (
+      {(upiUri || receiver?.upiId || receiverQr.data?.url) && (
         <Card className="mt-5 flex flex-col items-center gap-3 p-4 text-center">
-          <a
-            href={upiUri}
-            className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-owed-700 py-3 font-bold text-white hover:opacity-95"
-          >
-            <DeviceMobileIcon size={20} weight="bold" />
-            {t("settle.payViaUpi", { amount: formatMoney(amount, "INR", i18n.language) })}
-          </a>
-          <div className="receipt-divider w-full pt-3">
-            <p className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-muted">{t("settle.scanUpiQr")}</p>
-            <div className="inline-block rounded-md border border-line bg-white p-3 shadow-card">
-              <QRCodeSVG value={upiUri} size={136} />
+          {upiUri && amount && (
+            <a
+              href={upiUri}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-owed-700 py-3 font-bold text-white hover:opacity-95"
+            >
+              <DeviceMobileIcon size={20} weight="bold" />
+              {t("settle.payViaUpi", { amount: formatMoney(amount, "INR", i18n.language) })}
+            </a>
+          )}
+          {receiver?.upiId && (
+            <div className="flex w-full items-center justify-between gap-2 rounded-md border border-line bg-canvas px-3 py-2 text-xs">
+              <span className="truncate font-mono font-semibold text-ink">
+                <span className="mr-1.5 rounded bg-surface px-1.5 py-0.5 font-sans text-[10px] font-bold uppercase text-muted">
+                  {RAIL_LABEL[receiver.paymentRail ?? "upi"]}
+                </span>
+                {receiver.upiId}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(receiver.upiId!).catch(() => {});
+                  setCopiedId(true);
+                  setTimeout(() => setCopiedId(false), 1800);
+                }}
+                className="inline-flex shrink-0 items-center gap-1 rounded border border-line bg-surface px-2.5 py-1 font-bold text-ink hover:border-ink"
+              >
+                {copiedId ? <CheckIcon size={12} weight="bold" /> : <CopyIcon size={12} weight="bold" />}
+                {copiedId ? t("publicPay.copiedHandle") : t("publicPay.copyHandle")}
+              </button>
             </div>
-          </div>
+          )}
+          {upiUri && (
+            <div className="receipt-divider w-full pt-3">
+              <p className="mb-2.5 text-xs font-semibold uppercase tracking-wider text-muted">{t("settle.scanUpiQr")}</p>
+              <div className="inline-block rounded-md border border-line bg-white p-3 shadow-card">
+                <QRCodeSVG value={upiUri} size={136} />
+              </div>
+            </div>
+          )}
+          {!upiUri && receiverQr.data?.url && (
+            <div className="w-full space-y-2 pt-1">
+              <p className="text-xs font-semibold uppercase tracking-wider text-muted">{t("publicPay.scanStaticQr")}</p>
+              <div className="inline-block rounded-md border border-line bg-white p-2 shadow-card">
+                <img src={receiverQr.data.url} alt="Payment QR" className="mx-auto max-h-52 w-auto object-contain" />
+              </div>
+            </div>
+          )}
         </Card>
       )}
 

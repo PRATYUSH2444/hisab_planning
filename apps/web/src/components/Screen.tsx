@@ -105,11 +105,11 @@ export function Screen({
         </div>
       </header>
 
-      <main className={cn("mx-auto max-w-lg px-4 pt-4", tabs ? "pb-44" : action ? "pb-28" : "pb-10")}>
+      <main className={cn("mx-auto max-w-lg px-4 pt-4", tabs && addExpenseFor ? "pb-40" : tabs ? "pb-24" : action ? "pb-28" : "pb-10")}>
         {children}
       </main>
 
-      {(addExpenseFor || tabs) && (
+      {addExpenseFor && (
         <div className={cn("pointer-events-none fixed inset-x-0 z-20 print:hidden", tabs ? "bottom-[calc(5.25rem+env(safe-area-inset-bottom))]" : "bottom-6")}>
           <div className="mx-auto flex max-w-lg justify-end px-4">
             <button

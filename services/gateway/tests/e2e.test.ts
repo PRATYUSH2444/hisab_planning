@@ -974,6 +974,62 @@ describe("Hisab Microservices E2E", () => {
     const tick = await U1("POST", "/cron/tick", {});
     expect(tick.status).toBe(200);
     expect(tick.body.ok).toBe(true);
+
+    // 3. Nepal / Multi-rail payment profile, QR upload & serving, Nepali lang, and public-links cleanup
+    const qrUp = await app.request("/api/ledger/receipts/upload", {
+      method: "POST",
+      headers: { "content-type": "image/png", authorization: `Bearer ${loginToken}` },
+      body: tinyPng,
+    });
+    expect(qrUp.status).toBe(201);
+    const { r2Key: qrKey } = (await qrUp.json()) as { r2Key: string };
+
+    const mePatch = await U1("PATCH", "/me", {
+      lang: "ne",
+      currency: "NPR",
+      paymentRail: "esewa",
+      upiId: "9841000001",
+      paymentQrKey: qrKey,
+    });
+    expect(mePatch.status).toBe(200);
+    expect(mePatch.body.lang).toBe("ne");
+    expect(mePatch.body.paymentRail).toBe("esewa");
+    expect(mePatch.body.paymentQrKey).toBe(qrKey);
+
+    const qrUrlSelf = await U1("GET", `/ledger/users/${mePatch.body.id}/qr-url`);
+    expect(qrUrlSelf.status).toBe(200);
+    expect(qrUrlSelf.body.url).toContain("/api/ledger/receipts/view");
+
+    // Non-friend U2 cannot access active user's private payment QR URL
+    const qrUrlStranger = await U2("GET", `/ledger/users/${mePatch.body.id}/qr-url`);
+    expect(qrUrlStranger.status).toBe(404);
+
+    // Quick tab + duplicate Pay Links + public QR stream + cleanup
+    await U1("POST", "/ledger/quick-tab", {
+      direction: "they_owe",
+      counterpartyName: "Sujan",
+      currency: "NPR",
+      amount: 50000,
+      tag: "chai",
+    });
+    const fl = await U1("GET", "/ledger/friends");
+    const sujanKey = fl.body.find((f: any) => f.name === "Sujan").friendKey;
+    const pl1 = await U1("POST", "/ledger/pay-links", { friendKey: sujanKey, currency: "NPR" });
+    expect(pl1.status).toBe(201);
+    const pubDetail = await makeClient()("GET", `/public/${pl1.body.token}`);
+    expect(pubDetail.status).toBe(200);
+    expect(pubDetail.body.payeePaymentRail).toBe("esewa");
+    expect(pubDetail.body.payeeQrUrl).toContain(`/api/public/${pl1.body.token}/qr`);
+
+    const qrStream = await app.request(`/api/public/${pl1.body.token}/qr`);
+    expect(qrStream.status).toBe(200);
+    expect(qrStream.headers.get("content-type")).toBe("image/png");
+
+    const pl2 = await U1("POST", "/ledger/pay-links", { friendKey: sujanKey, currency: "NPR" });
+    expect(pl2.status).toBe(201);
+    const cleaned = await U1("POST", "/ledger/public-links/cleanup", {});
+    expect(cleaned.status).toBe(200);
+    expect(cleaned.body.revokedCount).toBeGreaterThanOrEqual(1);
     expect(u1.id).toBeTruthy();
   }, 30_000);
 });

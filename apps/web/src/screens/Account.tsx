@@ -1,4 +1,6 @@
 import {
+  uploadReceipt,
+  useCleanupPublicLinks,
   useConfig,
   useDeleteMe,
   useImportSplitwise,
@@ -8,7 +10,9 @@ import {
   useSignOut,
   useUpdateMe,
   useUser,
+  useUserQrUrl,
 } from "@hisab/api-client";
+import { PAYMENT_RAILS, type PaymentRail } from "@hisab/contracts";
 import { amountToText, formatMoney, minorDigits, parseAmount } from "@hisab/core";
 import {
   BellIcon,
@@ -18,12 +22,13 @@ import {
   LinkSimpleIcon,
   PencilSimpleIcon,
   PulseIcon,
+  QrCodeIcon,
   SignOutIcon,
   TrashIcon,
   UploadSimpleIcon,
   XIcon,
 } from "@phosphor-icons/react";
-import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useNavigate } from "react-router";
 import { Avatar } from "../components/Avatar";
@@ -32,7 +37,7 @@ import { Field, Segmented, Switch, inputClass } from "../components/controls";
 import { CurrencyPicker } from "../components/CurrencyPicker";
 import { ConfirmSheet, ErrorNote, Sheet } from "../components/feedback";
 import { Card, PrimaryButton, Screen, SectionTitle } from "../components/Screen";
-import { cn } from "../lib/format";
+import { RAIL_LABEL, cn, defaultRailForCurrency, railPlaceholder } from "../lib/format";
 import { useTheme } from "../lib/theme";
 
 const NOTIFICATIONS = [
@@ -52,21 +57,28 @@ export function Account() {
   const signOut = useSignOut();
   const publicLinks = usePublicLinks();
   const revokeLink = useRevokePublicLink();
+  const cleanupLinks = useCleanupPublicLinks();
   const mySpend = useMySpend();
   const importSplitwise = useImportSplitwise();
+  const qrFileRef = useRef<HTMLInputElement>(null);
+  const qrUrlQuery = useUserQrUrl(me.id, Boolean(me.paymentQrKey));
   const [isEditingName, setIsEditingName] = useState(false);
   const [name, setName] = useState(me.name);
   const [upiId, setUpiId] = useState(me.upiId ?? "");
+  const [paymentRail, setPaymentRail] = useState<PaymentRail>(me.paymentRail ?? defaultRailForCurrency(me.currency));
   const [savedUpi, setSavedUpi] = useState(false);
+  const [qrBusy, setQrBusy] = useState(false);
+  const [qrErr, setQrErr] = useState<Error | null>(null);
   const [allowanceDraft, setAllowanceDraft] = useState(
     me.monthlyAllowanceMinor ? amountToText(me.monthlyAllowanceMinor, me.currency) : "",
   );
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [linksOpen, setLinksOpen] = useState(false);
+  const [linkFilter, setLinkFilter] = useState<"all" | "active" | "inactive">("active");
   const [csvName, setCsvName] = useState("");
   const [csvText, setCsvText] = useState("");
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
-  const [showAllLinks, setShowAllLinks] = useState(false);
   const [exportErr, setExportErr] = useState<Error | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
   const [pushActive, setPushActive] = useState(false);
@@ -75,8 +87,9 @@ export function Account() {
   useEffect(() => {
     setName(me.name);
     setUpiId(me.upiId ?? "");
+    setPaymentRail(me.paymentRail ?? defaultRailForCurrency(me.currency));
     setAllowanceDraft(me.monthlyAllowanceMinor ? amountToText(me.monthlyAllowanceMinor, me.currency) : "");
-  }, [me.name, me.upiId, me.monthlyAllowanceMinor, me.currency]);
+  }, [me.name, me.upiId, me.paymentRail, me.monthlyAllowanceMinor, me.currency]);
 
   useEffect(() => {
     if (typeof window === "undefined" || !("serviceWorker" in navigator) || !("PushManager" in window)) return;
@@ -179,10 +192,10 @@ export function Account() {
         </div>
       </Card>
       <div className="mt-3 empty:hidden">
-        <ErrorNote error={update.error ?? signOut.error ?? deleteMe.error ?? revokeLink.error ?? exportErr} />
+        <ErrorNote error={update.error ?? signOut.error ?? deleteMe.error ?? revokeLink.error ?? cleanupLinks.error ?? qrErr ?? exportErr} />
       </div>
 
-      <Card className="mt-4 overflow-hidden">
+      <Card className="mt-4 divide-y divide-line overflow-hidden">
         <Link to="/activity" className="flex items-center justify-between px-4 py-3.5 transition hover:bg-canvas/60">
           <span className="flex items-center gap-3">
             <span className="inline-flex size-9 items-center justify-center rounded-md border border-line bg-canvas text-ink">
@@ -195,18 +208,63 @@ export function Account() {
           </span>
           <CaretRightIcon size={16} className="text-muted" />
         </Link>
+        <button
+          type="button"
+          onClick={() => setLinksOpen(true)}
+          className="flex w-full items-center justify-between px-4 py-3.5 text-left transition hover:bg-canvas/60"
+        >
+          <span className="flex items-center gap-3">
+            <span className="inline-flex size-9 items-center justify-center rounded-md border border-line bg-canvas text-ink">
+              <LinkSimpleIcon size={18} weight="duotone" />
+            </span>
+            <span>
+              <span className="block font-bold text-ink">{t("publicLinksManage.title")}</span>
+              <span className="block text-xs text-muted">
+                {t("publicLinksManage.activeCount", {
+                  count: (publicLinks.data ?? []).filter((l) => !l.revokedAt && l.expiresAt >= Date.now()).length,
+                })}
+              </span>
+            </span>
+          </span>
+          <CaretRightIcon size={16} className="text-muted" />
+        </button>
       </Card>
 
-      <SectionTitle>{t("account.upiId")}</SectionTitle>
-      <Card className="p-4">
-        <Field label={t("account.upiId")} htmlFor="upi">
+      <SectionTitle>{t("account.paymentReceiveTitle")}</SectionTitle>
+      <Card className="space-y-3 p-4">
+        <div>
+          <p className="mb-1.5 text-xs font-semibold text-muted">{t("account.paymentRailLabel")}</p>
+          <div className="flex flex-wrap gap-1.5">
+            {PAYMENT_RAILS.map((r) => (
+              <button
+                key={r}
+                type="button"
+                onClick={() => setPaymentRail(r)}
+                className={cn(
+                  "rounded-md border px-2.5 py-1 text-xs font-bold transition",
+                  paymentRail === r ? "border-ink bg-ink text-canvas" : "border-line bg-canvas text-muted hover:text-ink",
+                )}
+              >
+                {RAIL_LABEL[r]}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <Field label={t("account.paymentHandleLabel")} htmlFor="upi">
           <div className="flex gap-2">
-            <input id="upi" value={upiId} onChange={(e) => setUpiId(e.target.value)} placeholder={t("account.upiPlaceholder")} className={inputClass} />
+            <input
+              id="upi"
+              value={upiId}
+              onChange={(e) => setUpiId(e.target.value)}
+              placeholder={railPlaceholder(paymentRail)}
+              className={inputClass}
+            />
             <button
               type="button"
               onClick={() =>
                 update.mutate(
-                  { upiId: upiId.trim() || null },
+                  { upiId: upiId.trim() || null, paymentRail },
                   {
                     onSuccess: () => {
                       setSavedUpi(true);
@@ -222,6 +280,76 @@ export function Account() {
             </button>
           </div>
         </Field>
+
+        <div className="border-t border-line pt-3">
+          <input
+            ref={qrFileRef}
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            className="hidden"
+            onChange={async (e: ChangeEvent<HTMLInputElement>) => {
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              if (!file) return;
+              setQrErr(null);
+              setQrBusy(true);
+              try {
+                const { r2Key } = await uploadReceipt(file);
+                await update.mutateAsync({ paymentQrKey: r2Key });
+              } catch (err) {
+                setQrErr(err instanceof Error ? err : new Error(t("errors.generic")));
+              } finally {
+                setQrBusy(false);
+              }
+            }}
+          />
+          {me.paymentQrKey ? (
+            <div className="flex items-center gap-3">
+              {qrUrlQuery.data?.url ? (
+                <img
+                  src={qrUrlQuery.data.url}
+                  alt="Payment QR"
+                  className="size-16 shrink-0 rounded-md border border-line bg-white object-contain p-1"
+                />
+              ) : (
+                <div className="flex size-16 shrink-0 items-center justify-center rounded-md border border-line bg-canvas text-muted">
+                  <QrCodeIcon size={24} />
+                </div>
+              )}
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <p className="text-xs font-medium text-muted">{t("account.paymentQrActive")}</p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={qrBusy}
+                    onClick={() => qrFileRef.current?.click()}
+                    className="rounded-md border border-line bg-canvas px-2.5 py-1 text-xs font-bold text-ink hover:border-ink"
+                  >
+                    {t("account.paymentQrReplace")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={update.isPending}
+                    onClick={() => update.mutate({ paymentQrKey: null })}
+                    className="rounded-md border border-line bg-canvas px-2.5 py-1 text-xs font-bold text-owe-600 hover:bg-owe-50"
+                  >
+                    {t("account.paymentQrRemove")}
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={qrBusy}
+              onClick={() => qrFileRef.current?.click()}
+              className="flex w-full items-center justify-center gap-2 rounded-md border border-dashed border-line bg-canvas px-3 py-2.5 text-xs font-bold text-ink transition hover:border-ink"
+            >
+              <QrCodeIcon size={16} weight="duotone" className="text-saffron-400" />
+              {qrBusy ? t("common.saving") : t("account.paymentQrUpload")}
+            </button>
+          )}
+        </div>
       </Card>
 
       <SectionTitle>{t("account.currency")}</SectionTitle>
@@ -271,59 +399,6 @@ export function Account() {
             {pushActive ? t("finalSpec.accountExtra.webPushDisable") : t("finalSpec.accountExtra.webPushEnable")}
           </button>
         </div>
-      </Card>
-
-      <SectionTitle>{t("publicLinksManage.title")}</SectionTitle>
-      <Card className="divide-y divide-line overflow-hidden">
-        {publicLinks.isError ? (
-          <div className="p-3"><ErrorNote error={publicLinks.error} /></div>
-        ) : (publicLinks.data ?? []).length === 0 ? (
-          <p className="px-4 py-4 text-xs text-muted">{t("publicLinksManage.empty")}</p>
-        ) : (
-          <>
-            {(showAllLinks ? publicLinks.data ?? [] : (publicLinks.data ?? []).slice(0, 10)).map((lnk) => {
-              const isRevoked = Boolean(lnk.revokedAt);
-              const isExpired = lnk.expiresAt < Date.now();
-              const statusText = isRevoked
-                ? t("publicLinksManage.revoked")
-                : isExpired
-                  ? t("publicLinksManage.expired")
-                  : t("publicLinksManage.active");
-              return (
-                <div key={lnk.tokenId} className="flex items-center gap-3 px-4 py-3">
-                  <LinkSimpleIcon size={17} className="shrink-0 text-muted" />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-bold text-ink">
-                      {lnk.label} · {lnk.kind.toUpperCase()}
-                    </p>
-                    <p className="text-xs text-muted">
-                      {statusText} · {new Date(lnk.expiresAt).toLocaleDateString()}
-                    </p>
-                  </div>
-                  {!isRevoked && !isExpired && (
-                    <button
-                      type="button"
-                      disabled={revokeLink.isPending}
-                      onClick={() => revokeLink.mutate(lnk.tokenId)}
-                      className="rounded-md border border-line bg-canvas px-2.5 py-1 text-xs font-bold text-owe-600 hover:bg-owe-50"
-                    >
-                      {t("publicLinksManage.revoke")}
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-            {(publicLinks.data ?? []).length > 10 && !showAllLinks && (
-              <button
-                type="button"
-                onClick={() => setShowAllLinks(true)}
-                className="w-full py-2.5 text-center text-xs font-bold text-ink hover:bg-canvas"
-              >
-                Show all ({publicLinks.data!.length})
-              </button>
-            )}
-          </>
-        )}
       </Card>
 
       <SectionTitle>{t("finalSpec.accountExtra.mySpendTitle")}</SectionTitle>
@@ -517,6 +592,96 @@ export function Account() {
             {t("finalSpec.accountExtra.importBtn")}
           </PrimaryButton>
         </form>
+      </Sheet>
+
+      <Sheet open={linksOpen} onClose={() => setLinksOpen(false)} label={t("publicLinksManage.title")}>
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-lg font-extrabold">{t("publicLinksManage.manage")}</h2>
+            <button type="button" onClick={() => setLinksOpen(false)} className="text-muted hover:text-ink">
+              <XIcon size={18} weight="bold" />
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex gap-1.5">
+              {(["active", "all", "inactive"] as const).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  onClick={() => setLinkFilter(f)}
+                  className={cn(
+                    "rounded-full border px-2.5 py-1 text-xs font-bold",
+                    linkFilter === f ? "border-ink bg-ink text-canvas" : "border-line bg-canvas text-muted",
+                  )}
+                >
+                  {f === "all"
+                    ? t("publicLinksManage.filterAll")
+                    : f === "active"
+                      ? t("publicLinksManage.filterActive")
+                      : t("publicLinksManage.filterInactive")}
+                </button>
+              ))}
+            </div>
+            {(publicLinks.data ?? []).length > 1 && (
+              <button
+                type="button"
+                disabled={cleanupLinks.isPending}
+                onClick={() => cleanupLinks.mutate()}
+                className="rounded-md border border-line bg-surface px-2.5 py-1 text-[11px] font-bold text-ink hover:border-ink"
+              >
+                {t("publicLinksManage.cleanupStale")}
+              </button>
+            )}
+          </div>
+          <div className="max-h-80 divide-y divide-line overflow-y-auto rounded-card border border-line bg-canvas">
+            {publicLinks.isError ? (
+              <div className="p-3"><ErrorNote error={publicLinks.error} /></div>
+            ) : (() => {
+              const now = Date.now();
+              const filtered = (publicLinks.data ?? []).filter((lnk) => {
+                const active = !lnk.revokedAt && lnk.expiresAt >= now;
+                if (linkFilter === "active") return active;
+                if (linkFilter === "inactive") return !active;
+                return true;
+              });
+              if (filtered.length === 0) {
+                return <p className="px-4 py-6 text-center text-xs text-muted">{t("publicLinksManage.empty")}</p>;
+              }
+              return filtered.map((lnk) => {
+                const isRevoked = Boolean(lnk.revokedAt);
+                const isExpired = lnk.expiresAt < now;
+                const statusText = isRevoked
+                  ? t("publicLinksManage.revoked")
+                  : isExpired
+                    ? t("publicLinksManage.expired")
+                    : t("publicLinksManage.active");
+                return (
+                  <div key={lnk.tokenId} className="flex items-center gap-3 px-3.5 py-2.5">
+                    <LinkSimpleIcon size={16} className="shrink-0 text-muted" />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-xs font-bold text-ink">
+                        {lnk.label} · {lnk.kind.toUpperCase()}
+                      </p>
+                      <p className="text-[11px] text-muted">
+                        {statusText} · {new Date(lnk.expiresAt).toLocaleDateString()}
+                      </p>
+                    </div>
+                    {!isRevoked && !isExpired && (
+                      <button
+                        type="button"
+                        disabled={revokeLink.isPending}
+                        onClick={() => revokeLink.mutate(lnk.tokenId)}
+                        className="rounded-md border border-line bg-surface px-2.5 py-1 text-[11px] font-bold text-owe-600 hover:bg-owe-50"
+                      >
+                        {t("publicLinksManage.revoke")}
+                      </button>
+                    )}
+                  </div>
+                );
+              });
+            })()}
+          </div>
+        </div>
       </Sheet>
 
       <AvatarPicker

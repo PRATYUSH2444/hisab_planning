@@ -18,8 +18,11 @@ export const CATEGORIES = [
 ] as const;
 export type Category = (typeof CATEGORIES)[number];
 
-export const PAYMENT_METHODS = ["cash", "upi", "bank", "other"] as const;
+export const PAYMENT_METHODS = ["cash", "upi", "esewa", "khalti", "fonepay", "bank", "other"] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
+
+export const PAYMENT_RAILS = ["upi", "esewa", "khalti", "fonepay", "bank", "other"] as const;
+export type PaymentRail = (typeof PAYMENT_RAILS)[number];
 
 export const SPLIT_MODES = ["equal", "exact", "percent", "shares"] as const;
 export type SplitMode = (typeof SPLIT_MODES)[number];
@@ -36,7 +39,7 @@ export interface SplitPreset {
   memberIds: string[];
 }
 
-export const LANGS = ["en", "hi"] as const;
+export const LANGS = ["en", "hi", "ne"] as const;
 export type Lang = (typeof LANGS)[number];
 
 export const ITINERARY_TYPES = ["stay", "food", "explore", "transit"] as const;
@@ -64,6 +67,8 @@ export interface User {
   currency: string;
   avatar?: string | null;
   upiId?: string | null;
+  paymentRail?: PaymentRail | null;
+  paymentQrKey?: string | null;
   monthlyAllowanceMinor?: number | null;
   notifyGroup: boolean;
   notifyExpense: boolean;
@@ -86,6 +91,8 @@ export interface Member {
   userId: string | null;
   avatar?: string | null;
   upiId?: string | null;
+  paymentRail?: PaymentRail | null;
+  paymentQrKey?: string | null;
   rentWeight?: number;
   depositMinor?: number;
   stayDays?: number | null;
@@ -563,6 +570,8 @@ export interface PublicPayDetail {
   status: "active" | "expired" | "revoked";
   payeeName: string;
   payeeUpiId: string | null;
+  payeePaymentRail?: PaymentRail | null;
+  payeeQrUrl?: string | null;
   payerName: string;
   currency: string;
   amountDueMinor: number;
@@ -832,6 +841,7 @@ export interface Collection {
   ownerId: string;
   ownerName: string;
   ownerUpiId: string | null;
+  ownerPaymentRail?: PaymentRail | null;
   title: string;
   mode: CollectionMode;
   currency: string;
@@ -855,6 +865,8 @@ export interface PublicCollectionDetail {
   title: string;
   organiserName: string;
   organiserUpiId: string | null;
+  organiserPaymentRail?: PaymentRail | null;
+  organiserQrUrl?: string | null;
   mode: CollectionMode;
   currency: string;
   targetAmount: number | null;

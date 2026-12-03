@@ -6,13 +6,14 @@ import {
   useConfirmRepayment,
   useCreateQuickTab,
   useFriendLedgers,
+  useMySpend,
   usePostRecurringBill,
   useTodayFeed,
   useTrips,
   useUpdateMe,
   useUser,
 } from "@hisab/api-client";
-import { GROUP_TYPES, isTripSettled, type GroupType, type QuickTabTag, type TodayItem } from "@hisab/contracts";
+import { GROUP_TYPES, PAYMENT_RAILS, isTripSettled, type GroupType, type PaymentRail, type QuickTabTag, type TodayItem } from "@hisab/contracts";
 import { amountToText, formatMoney, minorDigits, parseAmount, splitByWeights, suggestBaariPayer } from "@hisab/core";
 import {
   ArrowRightIcon,
@@ -39,7 +40,7 @@ import { EmptyState, LoadError, Loading, Sheet } from "../components/feedback";
 import { LogoArcs } from "../components/Logo";
 import { Card, PrimaryButton, Screen, SectionTitle } from "../components/Screen";
 import { TripRow } from "../components/TripRow";
-import { cn, firstName } from "../lib/format";
+import { RAIL_LABEL, cn, defaultRailForCurrency, firstName, railPlaceholder } from "../lib/format";
 
 const HOME_MODE_KEY = "hisab_home_mode";
 
@@ -77,6 +78,7 @@ export function Home() {
   const trips = useTrips();
   const friendLedgers = useFriendLedgers();
   const today = useTodayFeed();
+  const mySpend = useMySpend();
   const updateMe = useUpdateMe();
   const confirmClaim = useConfirmPayClaim();
   const confirmLoan = useConfirmLoan();
@@ -92,6 +94,7 @@ export function Home() {
   const [dueRecurring, setDueRecurring] = useState<TodayItem | null>(null);
   const [varAmountText, setVarAmountText] = useState("");
   const [upiDraft, setUpiDraft] = useState("");
+  const [railDraft, setRailDraft] = useState<PaymentRail>(() => defaultRailForCurrency(me.currency));
 
   // Chhota Inline 5-second Quick Add state
   const [qaAmount, setQaAmount] = useState("");
@@ -226,7 +229,7 @@ export function Home() {
   ];
 
   return (
-    <Screen tabs addExpenseFor={hasTrips ? true : undefined}>
+    <Screen tabs addExpenseFor>
       {/* Shared Greeting & Mode Switcher */}
       <div className="flex items-center justify-between gap-2 px-1">
         <Link to="/account" className="group flex min-w-0 items-center gap-2.5">
@@ -295,22 +298,44 @@ export function Home() {
         )}
       </div>
 
-      {/* First-Time Gentle UPI Nudge */}
-      {!me.upiId && (
+      {/* First-Time Gentle Receive Setup Nudge (UPI / eSewa / Khalti / Fonepay / Bank) */}
+      {!me.upiId && !me.paymentQrKey && (
         <Card className="mt-4 border-saffron-400/50 bg-saffron-100/40 p-3.5">
-          <p className="text-xs font-extrabold text-ink">{t("finalSpec.chrome.upiPromptTitle")}</p>
-          <p className="mt-0.5 text-[11px] text-muted">{t("finalSpec.chrome.upiPromptBody")}</p>
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <p className="text-xs font-extrabold text-ink">{t("finalSpec.chrome.upiPromptTitle")}</p>
+              <p className="mt-0.5 text-[11px] text-muted">{t("finalSpec.chrome.upiPromptBody")}</p>
+            </div>
+            <Link to="/account" className="shrink-0 text-[11px] font-bold text-saffron-700 underline">
+              QR
+            </Link>
+          </div>
+          <div className="mt-2.5 flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]">
+            {PAYMENT_RAILS.filter((r) => r !== "other").map((r) => (
+              <button
+                key={r}
+                type="button"
+                onClick={() => setRailDraft(r)}
+                className={cn(
+                  "shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-bold transition",
+                  railDraft === r ? "border-ink bg-ink text-canvas" : "border-line bg-surface text-muted hover:text-ink",
+                )}
+              >
+                {RAIL_LABEL[r]}
+              </button>
+            ))}
+          </div>
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (upiDraft.trim()) updateMe.mutate({ upiId: upiDraft.trim() });
+              if (upiDraft.trim()) updateMe.mutate({ upiId: upiDraft.trim(), paymentRail: railDraft });
             }}
-            className="mt-2.5 flex gap-2"
+            className="mt-2 flex gap-2"
           >
             <input
               value={upiDraft}
               onChange={(e) => setUpiDraft(e.target.value)}
-              placeholder={t("account.upiPlaceholder")}
+              placeholder={railPlaceholder(railDraft)}
               className={cn(inputClass, "py-1.5 text-xs")}
             />
             <button
@@ -492,6 +517,35 @@ export function Home() {
                 : ""}
             </PrimaryButton>
           </Card>
+
+          {/* Compact My Spend Spotlight */}
+          {mySpend.data && (() => {
+            const monthSpent = mySpend.data.spentThisMonthByCurrency[main] ?? 0;
+            const budget = me.monthlyAllowanceMinor;
+            const pct = budget && budget > 0 ? Math.min(100, Math.round((monthSpent / budget) * 100)) : null;
+            return (
+              <Link
+                to="/account"
+                className="mt-4 flex items-center justify-between gap-3 rounded-card border border-line bg-surface px-4 py-3 shadow-card transition hover:border-ink/40"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-muted">
+                      {t("finalSpec.accountExtra.thisMonth", { month: mySpend.data.month })}
+                    </p>
+                    {pct !== null && <span className="num text-[11px] font-bold text-saffron-700">{pct}%</span>}
+                  </div>
+                  <p className="num mt-0.5 text-lg font-extrabold text-ink">{formatMoney(monthSpent, main, lang)}</p>
+                  {pct !== null && (
+                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-canvas">
+                      <div className="h-full rounded-full bg-saffron-400" style={{ width: `${pct}%` }} />
+                    </div>
+                  )}
+                </div>
+                <ArrowRightIcon size={16} weight="bold" className="shrink-0 text-muted" />
+              </Link>
+            );
+          })()}
 
           <SectionTitle
             aside={

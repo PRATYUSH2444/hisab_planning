@@ -469,14 +469,35 @@ export function netShare(expense: Expense, memberId: string): number | null {
 // Phase 4 — Sprint 1 Hooks & Public Endpoints
 // ---------------------------------------------------------------------------
 
+export function resolveApiUrl(path: string): string {
+  if (!path) return path;
+  if (path.startsWith("/api/")) return `${apiBase}${path.slice(4)}`;
+  if (path.startsWith("/")) return `${apiBase}${path}`;
+  return path;
+}
+
 export async function fetchSignedReceiptUrl(key: string): Promise<{ url: string; expiresAt: number }> {
   const res = await api<{ url: string; expiresAt: number }>(
     "GET",
     `/ledger/receipts/url?k=${encodeURIComponent(key)}`,
   );
-  // Prepend configured baseUrl if relative "/api"
-  const fullUrl = res.url.startsWith("/api/") ? `${apiBase}${res.url.slice(4)}` : res.url;
-  return { ...res, url: fullUrl };
+  return { ...res, url: resolveApiUrl(res.url) };
+}
+
+export function useUserQrUrl(userId: string | null | undefined, enabled = true) {
+  return useQuery({
+    queryKey: ["userQrUrl", userId],
+    queryFn: async () => {
+      const res = await api<{ url: string; expiresAt: number }>(
+        "GET",
+        `/ledger/users/${encodeURIComponent(userId!)}/qr-url`,
+      );
+      return { ...res, url: resolveApiUrl(res.url) };
+    },
+    enabled: Boolean(userId) && enabled,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
 }
 
 export function useFriendLedgers() {
@@ -512,6 +533,13 @@ export function usePublicLinks() {
 export function useRevokePublicLink() {
   return useMutation({
     mutationFn: (tokenId: string) => api("POST", `/ledger/public-links/${encodeURIComponent(tokenId)}/revoke`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useCleanupPublicLinks() {
+  return useMutation({
+    mutationFn: () => api<{ ok: boolean; revokedCount: number }>("POST", "/ledger/public-links/cleanup"),
     onSuccess: () => refresh(),
   });
 }
