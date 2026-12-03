@@ -162,3 +162,45 @@ export function formatRowTime(ms: number, lang: string): string {
   const dateShort = new Intl.DateTimeFormat(numberLocale(lang), { day: "numeric", month: "short" }).format(dt);
   return `${dateShort}, ${timeStr}`;
 }
+
+export function formatDayGroupLabel(ms: number, lang: string): string {
+  const dt = new Date(ms);
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfTarget = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()).getTime();
+  const diffDays = Math.round((startOfToday - startOfTarget) / (24 * 60 * 60 * 1000));
+  const hi = lang === "hi";
+  if (diffDays === 0) return hi ? "आज" : "Today";
+  if (diffDays === 1) return hi ? "कल" : "Yesterday";
+  return new Intl.DateTimeFormat(numberLocale(lang), { day: "numeric", month: "short" }).format(dt);
+}
+
+export function formatDueRelative(
+  isoDate: string | null | undefined,
+  lang: string,
+): { label: string; overdue: boolean } | null {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return null;
+  const [y, m, d] = isoDate.split("-").map(Number);
+  const targetMidnight = new Date(y!, m! - 1, d!).getTime();
+  const now = new Date();
+  const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const diffDays = Math.round((targetMidnight - todayMidnight) / (24 * 60 * 60 * 1000));
+  const hi = lang === "hi";
+  if (diffDays < 0) {
+    const abs = Math.abs(diffDays);
+    return {
+      label: hi ? `${abs} दिन बाकी समय निकला` : abs === 1 ? "Overdue by 1 day" : `Overdue by ${abs} days`,
+      overdue: true,
+    };
+  }
+  if (diffDays === 0) {
+    return { label: hi ? "आज देय" : "Due today", overdue: false };
+  }
+  if (diffDays === 1) {
+    return { label: hi ? "कल देय" : "Due tomorrow", overdue: false };
+  }
+  return {
+    label: hi ? `${diffDays} दिन में देय` : `Due in ${diffDays} days`,
+    overdue: false,
+  };
+}

@@ -1,478 +1,1112 @@
 import {
   ApiError,
-  useChillarMaaf,
+  api,
+  downloadPeopleStatement,
   useConfirmPayClaim,
   useCreatePayLink,
-  useFriendDetail,
+  useDeletePeopleActivity,
+  usePeopleActivity,
+  usePeopleBreakdown,
+  usePeoplePatch,
+  usePeopleRemove,
+  usePeopleSummary,
+  usePeopleUdhaar,
   useRejectPayClaim,
-  useSettleAllFriend,
+  useRestorePeopleActivity,
   useUser,
 } from "@hisab/api-client";
-import { formatMoney, minorDigits, suggestBaariPayer } from "@hisab/core";
+import type { PeopleActivityItem, PeopleUdhaarItem } from "@hisab/contracts";
+import { formatMoney } from "@hisab/core";
 import {
-  ArrowsLeftRightIcon,
-  BellRingingIcon,
+  ArrowsClockwiseIcon,
+  BellIcon,
+  BellSlashIcon,
+  CalendarBlankIcon,
   CaretRightIcon,
+  CheckCircleIcon,
   CheckIcon,
   CoffeeIcon,
-  CopyIcon,
+  DotsThreeIcon,
+  DownloadSimpleIcon,
+  FilePdfIcon,
   HandCoinsIcon,
   LinkSimpleIcon,
+  MagnifyingGlassIcon,
+  PencilSimpleIcon,
+  PlusIcon,
+  PushPinIcon,
+  PushPinSlashIcon,
+  QrCodeIcon,
   ShareNetworkIcon,
   SparkleIcon,
+  TrashIcon,
   UsersThreeIcon,
   XIcon,
 } from "@phosphor-icons/react";
-import { QRCodeSVG } from "qrcode.react";
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link, useParams } from "react-router";
+import { useNavigate, useParams } from "react-router";
 import { Avatar } from "../components/Avatar";
 import { ChaiTabSheet } from "../components/ChaiTabSheet";
+import {
+  Button,
+  HeroCard,
+  IconButton,
+  ListRow,
+  MetaChip,
+  SectionLabel,
+  SegmentedControl,
+  inputClass,
+} from "../components/controls";
+import {
+  ConfirmSheet,
+  EmptyState,
+  ErrorNote,
+  LoadError,
+  MilestoneConfetti,
+  OverflowMenu,
+  showSnackbar,
+  type OverflowAction,
+} from "../components/feedback";
+import {
+  ActivityActionSheet,
+  BaariPreviewSheet,
+  EditFriendSheet,
+  ExtendDueSheet,
+  FriendDetailSkeleton,
+  PayLinkQrSheet,
+  UnifiedSettleSheet,
+} from "../components/FriendDetailSheets";
 import { NudgeSheet } from "../components/NudgeSheet";
-import { ConfirmSheet, ErrorNote, LoadError, Loading } from "../components/feedback";
-import { Card, Screen, SectionTitle } from "../components/Screen";
-import { buildWhatsAppShareUrl, cn, firstName, relativeTime } from "../lib/format";
+import { Screen } from "../components/Screen";
+import {
+  cn,
+  firstName,
+  formatDayGroupLabel,
+  formatDueRelative,
+  formatRowTime,
+  relativeTime,
+  todayIso,
+} from "../lib/format";
+
+type TabKind = "breakdown" | "activity" | "udhaar";
+type ActivityFilter = "all" | "expense" | "settlement" | "udhaar" | "nudge";
 
 export function FriendDetail() {
-  const { key } = useParams();
-  const decodedKey = key ? decodeURIComponent(key) : undefined;
+  const { key, id } = useParams();
+  const rawParam = key ?? id;
+  const decodedKey = rawParam ? decodeURIComponent(rawParam) : undefined;
   const { t, i18n } = useTranslation();
+  const navigate = useNavigate();
   const me = useUser();
-  const friendQuery = useFriendDetail(decodedKey);
-  const createPayLink = useCreatePayLink();
-  const confirmClaim = useConfirmPayClaim();
-  const rejectClaim = useRejectPayClaim();
-  const chillarMaaf = useChillarMaaf();
-  const settleAll = useSettleAllFriend();
 
-  const [generatedLink, setGeneratedLink] = useState<{ url: string; currency: string; amount: number } | null>(null);
-  const [copiedLink, setCopiedLink] = useState(false);
+  const [tab, setTab] = useState<TabKind>("breakdown");
+  const [selectedCurrency, setSelectedCurrency] = useState<string | null>(null);
+  const [actFilter, setActFilter] = useState<ActivityFilter>("all");
+  const [actSearch, setActSearch] = useState("");
+  const [actCursor, setActCursor] = useState<string | undefined>(undefined);
+  const [extraActivity, setExtraActivity] = useState<PeopleActivityItem[]>([]);
+
+  const [isOnline, setIsOnline] = useState(typeof navigator !== "undefined" ? navigator.onLine : true);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [settleOpen, setSettleOpen] = useState(false);
   const [nudgeOpen, setNudgeOpen] = useState(false);
   const [chaiOpen, setChaiOpen] = useState(false);
-  const [settleAllConfirm, setSettleAllConfirm] = useState(false);
-  const [chillarMsg, setChillarMsg] = useState<string | null>(null);
-  const [selectedCurrency, setSelectedCurrency] = useState<string | null>(null);
+  const [baariOpen, setBaariOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
+  const [qrUrl, setQrUrl] = useState<string | null>(null);
+  const [extendLoan, setExtendLoan] = useState<PeopleUdhaarItem | null>(null);
+  const [actionItem, setActionItem] = useState<PeopleActivityItem | null>(null);
+  const [removeConfirmOpen, setRemoveConfirmOpen] = useState(false);
+  const [settledMilestone, setSettledMilestone] = useState(false);
 
-  if (friendQuery.isPending) return <Screen back="/friends"><Loading /></Screen>;
-  if (friendQuery.isError) {
-    if (friendQuery.error instanceof ApiError && friendQuery.error.status === 404) {
-      return <Screen back="/friends"><p className="px-6 py-16 text-center text-muted">{t("friends.empty")}</p></Screen>;
+  const payLongPressRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const payLongPressedRef = useRef(false);
+  const rowLongPressRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const touchStartXRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const on = () => setIsOnline(true);
+    const off = () => setIsOnline(false);
+    window.addEventListener("online", on);
+    window.addEventListener("offline", off);
+    return () => {
+      window.removeEventListener("online", on);
+      window.removeEventListener("offline", off);
+    };
+  }, []);
+
+  const summaryQuery = usePeopleSummary(decodedKey);
+  const breakdownQuery = usePeopleBreakdown(decodedKey);
+  const activityQuery = usePeopleActivity(decodedKey, {
+    cursor: actCursor,
+    q: actSearch.trim() || undefined,
+    type: actFilter,
+  });
+  const udhaarQuery = usePeopleUdhaar(decodedKey);
+
+  const createPayLink = useCreatePayLink();
+  const patchFriend = usePeoplePatch(decodedKey ?? "");
+  const removeFriend = usePeopleRemove();
+  const confirmClaim = useConfirmPayClaim();
+  const rejectClaim = useRejectPayClaim();
+  const delActivity = useDeletePeopleActivity(decodedKey ?? "");
+  const restoreActivity = useRestorePeopleActivity(decodedKey ?? "");
+
+  useEffect(() => {
+    setActCursor(undefined);
+    setExtraActivity([]);
+  }, [decodedKey, actFilter, actSearch]);
+
+  useEffect(() => {
+    const items = activityQuery.data?.items;
+    if (!items) return;
+    if (!actCursor) {
+      setExtraActivity(items);
+    } else {
+      setExtraActivity((prev) => {
+        const seen = new Set(prev.map((p) => p.id));
+        return [...prev, ...items.filter((i) => !seen.has(i.id))];
+      });
     }
-    return <Screen back="/friends"><LoadError error={friendQuery.error} onRetry={() => void friendQuery.refetch()} /></Screen>;
+  }, [activityQuery.data, actCursor]);
+
+  const groupedActivity = useMemo(() => {
+    const groups: Array<{ label: string; items: PeopleActivityItem[] }> = [];
+    for (const item of extraActivity) {
+      const lbl = formatDayGroupLabel(item.createdAt, i18n.language);
+      const last = groups[groups.length - 1];
+      if (last && last.label === lbl) {
+        last.items.push(item);
+      } else {
+        groups.push({ label: lbl, items: [item] });
+      }
+    }
+    return groups;
+  }, [extraActivity, i18n.language]);
+
+  if (summaryQuery.isPending) {
+    return (
+      <Screen back="/friends" detailTitle={t("friends.title")}>
+        <FriendDetailSkeleton />
+      </Screen>
+    );
   }
 
-  const friend = friendQuery.data;
-  const netEntries = Object.entries(friend.nets);
+  if (summaryQuery.isError) {
+    if (summaryQuery.error instanceof ApiError && summaryQuery.error.status === 404) {
+      return (
+        <Screen back="/friends" detailTitle={t("friends.title")}>
+          <EmptyState
+            title={t("friends.empty")}
+            text={t("friendsDetail.breakdownEmptyText", { name: t("friends.title") })}
+            action={<Button onClick={() => navigate("/friends")}>{t("nav.friends")}</Button>}
+          />
+        </Screen>
+      );
+    }
+    return (
+      <Screen back="/friends" detailTitle={t("friends.title")}>
+        <LoadError error={summaryQuery.error} onRetry={() => void summaryQuery.refetch()} />
+      </Screen>
+    );
+  }
+
+  const summary = summaryQuery.data;
+  const breakdown = breakdownQuery.data ?? [];
+  const udhaarList = udhaarQuery.data ?? [];
+
+  const netEntries = Object.entries(summary.nets);
   const activeEntry =
     (selectedCurrency ? netEntries.find(([c]) => c === selectedCurrency) : undefined) ??
-    netEntries.find(([c]) => c === me.currency) ??
+    netEntries.find(([c]) => c === summary.primaryCurrency) ??
     netEntries[0] ??
-    ([me.currency, 0] as const);
+    ([summary.primaryCurrency || me.currency, 0] as const);
   const activeCur = activeEntry[0];
   const activeVal = activeEntry[1];
-  const primaryOwed = activeVal > 0 ? activeEntry : netEntries.find(([, v]) => v > 0) ?? ([me.currency, 0] as const);
-  const positiveCurrency = primaryOwed[0];
-  const positiveAmount = primaryOwed[1];
-  const hasPositiveOwed = netEntries.some(([, v]) => v > 0);
-  const firstNegativeGroup = friend.groups.find((g) => g.currency === activeCur && g.netMinor < 0) ?? friend.groups.find((g) => g.netMinor < 0);
-  const firstPositiveGroup = friend.groups.find((g) => g.currency === activeCur && g.netMinor > 0) ?? friend.groups.find((g) => g.netMinor > 0);
 
-  const handleGeneratePayLink = () => {
-    const cur = positiveAmount > 0 ? positiveCurrency : activeCur;
-    const amt = positiveAmount > 0 ? positiveAmount : undefined;
+  const isSettled = netEntries.length === 0 || activeVal === 0;
+  const heroToneClass =
+    activeVal > 0 ? "text-owed-700" : activeVal < 0 ? "text-owe-600" : "text-muted";
+  const heroStatusText =
+    activeVal > 0
+      ? t("friends.owesYou")
+      : activeVal < 0
+        ? t("friends.youOwe")
+        : t("friendsDetail.allSettledBadge");
+
+  const breakdownForCur = breakdown.filter((b) => b.currency === activeCur);
+  const breakdownSumMinor = breakdownForCur.reduce((s, b) => s + b.amountMinor, 0);
+
+  const ensurePayLink = (onReady: (fullUrl: string) => void) => {
+    const amt = activeVal > 0 ? activeVal : undefined;
     createPayLink.mutate(
-      { friendKey: friend.friendKey, currency: cur, amount: amt },
+      { friendKey: summary.friendKey, currency: activeCur, amount: amt },
       {
         onSuccess: (res) => {
           const full = `${window.location.origin}${res.url}`;
-          setGeneratedLink({ url: full, currency: cur, amount: amt ?? 0 });
+          setQrUrl(full);
+          onReady(full);
         },
       },
     );
   };
 
-  const handleCopyPayLink = async () => {
-    if (!generatedLink) return;
-    await navigator.clipboard?.writeText(generatedLink.url).catch(() => {});
-    setCopiedLink(true);
-    setTimeout(() => setCopiedLink(false), 1800);
+  const handlePayLinkTap = () => {
+    if (payLongPressedRef.current) {
+      payLongPressedRef.current = false;
+      return;
+    }
+    ensurePayLink(async (full) => {
+      await navigator.clipboard?.writeText(full).catch(() => {});
+      showSnackbar({ message: t("friends.copiedPayLink") });
+    });
+  };
+
+  const handleOpenPayQr = () => {
+    setQrOpen(true);
+    ensurePayLink(() => {});
+  };
+
+  const handleDownloadStatement = async (fmt: "csv" | "pdf") => {
+    try {
+      const blob = await downloadPeopleStatement(summary.friendKey, fmt);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const slug = summary.name.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "friend";
+      a.href = url;
+      a.download = `hisab-${slug}-statement.${fmt}`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      showSnackbar({ message: t("errors.generic") });
+    }
+  };
+
+  const handleShareStatement = async () => {
+    const balLine =
+      activeVal > 0
+        ? `${t("friends.owesYou")}: ${formatMoney(activeVal, activeCur, i18n.language)}`
+        : activeVal < 0
+          ? `${t("friends.youOwe")}: ${formatMoney(Math.abs(activeVal), activeCur, i18n.language)}`
+          : t("friendsDetail.allSettledBadge");
+    const lines = [
+      `Hisab · ${summary.name}`,
+      balLine,
+      ...breakdown.slice(0, 6).map((b) => `- ${b.title}: ${b.amountMinor > 0 ? "+" : "-"}${formatMoney(Math.abs(b.amountMinor), b.currency, i18n.language)}`),
+    ].join("\n");
+    if (typeof navigator.share === "function") {
+      await navigator.share({ title: `Hisab · ${summary.name}`, text: lines }).catch(() => {});
+    } else {
+      await navigator.clipboard?.writeText(lines).catch(() => {});
+      showSnackbar({ message: t("nudge.copied") });
+    }
   };
 
   const newLoanSearch = new URLSearchParams({
-    name: friend.name,
-    ...(friend.email ? { email: friend.email } : {}),
-    ...(friend.userId ? { userId: friend.userId } : {}),
+    name: summary.name,
+    ...(summary.email ? { email: summary.email } : {}),
+    ...(summary.userId ? { userId: summary.userId } : {}),
   }).toString();
 
+  const overflowActions: OverflowAction[] = [
+    {
+      id: "edit",
+      label: t("friendsDetail.editContact"),
+      icon: <PencilSimpleIcon size={20} weight="regular" />,
+      onSelect: () => setEditOpen(true),
+    },
+    {
+      id: "qr",
+      label: t("friendsDetail.qrCardTitle"),
+      icon: <QrCodeIcon size={20} weight="regular" />,
+      onSelect: handleOpenPayQr,
+    },
+    {
+      id: "pin",
+      label: summary.pinned ? t("friendsDetail.unpinFriend") : t("friendsDetail.pinFriend"),
+      icon: summary.pinned ? (
+        <PushPinSlashIcon size={20} weight="regular" />
+      ) : (
+        <PushPinIcon size={20} weight="regular" />
+      ),
+      onSelect: () =>
+        patchFriend.mutate(
+          { pinned: !summary.pinned },
+          { onSuccess: () => showSnackbar({ message: t("account.saved") }) },
+        ),
+    },
+    {
+      id: "mute",
+      label: summary.muted ? t("friendsDetail.unmuteReminders") : t("friendsDetail.muteReminders"),
+      icon: summary.muted ? (
+        <BellIcon size={20} weight="regular" />
+      ) : (
+        <BellSlashIcon size={20} weight="regular" />
+      ),
+      onSelect: () =>
+        patchFriend.mutate(
+          { muted: !summary.muted },
+          { onSuccess: () => showSnackbar({ message: t("account.saved") }) },
+        ),
+    },
+    {
+      id: "csv",
+      label: t("friendsDetail.exportCsv"),
+      icon: <DownloadSimpleIcon size={20} weight="regular" />,
+      onSelect: () => void handleDownloadStatement("csv"),
+    },
+    {
+      id: "pdf",
+      label: t("friendsDetail.exportPdf"),
+      icon: <FilePdfIcon size={20} weight="regular" />,
+      onSelect: () => void handleDownloadStatement("pdf"),
+    },
+    {
+      id: "share",
+      label: t("friendsDetail.shareStatement"),
+      icon: <ShareNetworkIcon size={20} weight="regular" />,
+      onSelect: () => void handleShareStatement(),
+    },
+    {
+      id: "remove",
+      label: t("friendsDetail.removeFriend"),
+      icon: <TrashIcon size={20} weight="regular" />,
+      danger: true,
+      onSelect: () => setRemoveConfirmOpen(true),
+    },
+  ];
+
+  const handleMarkUdhaarPaid = async (item: PeopleUdhaarItem) => {
+    try {
+      await api("POST", `/ledger/loans/${item.loanId}/repayments`, {
+        amount: Math.abs(item.netMinor),
+        date: todayIso(),
+        method: "upi",
+        note: "Settled from Friend Detail",
+      });
+      await summaryQuery.refetch();
+      await breakdownQuery.refetch();
+      await udhaarQuery.refetch();
+      await activityQuery.refetch();
+      showSnackbar({ message: t("friendsDetail.markPaidSuccessToast") });
+    } catch {
+      showSnackbar({ message: t("errors.generic") });
+    }
+  };
+
   return (
-    <Screen back="/friends">
-      {/* Header Summary */}
-      <Card className="p-4">
-        <div className="flex items-center gap-3.5">
-          <Avatar id={friend.userId || friend.friendKey} name={friend.name} avatar={friend.avatar} size="lg" />
-          <div className="min-w-0 flex-1">
-            <h1 className="truncate text-xl font-extrabold tracking-tight text-ink">{friend.name}</h1>
-            {friend.email && <p className="truncate text-xs text-muted">{friend.email}</p>}
-            {friend.lastNudgeAt && (
-              <p className="mt-0.5 text-[11px] font-semibold text-muted">
-                {t("friends.lastNudged", { when: relativeTime(friend.lastNudgeAt, i18n.language) })}
-              </p>
-            )}
+    <Screen
+      back="/friends"
+      detailTitle={summary.name}
+      headerRight={
+        <IconButton
+          ariaLabel={t("friendsDetail.moreActions")}
+          variant="ghost"
+          onClick={() => setMoreOpen(true)}
+          className="-mr-2"
+        >
+          <DotsThreeIcon size={24} weight="regular" />
+        </IconButton>
+      }
+    >
+      <MilestoneConfetti trigger={settledMilestone} />
+
+      <div className="space-y-4">
+        {!isOnline && (
+          <div
+            role="status"
+            className="rounded-[14px] border border-saffron-400/40 bg-saffron-100 px-3.5 py-2.5 text-xs font-bold text-saffron-700"
+          >
+            {t("friendsDetail.offlineBanner")}
           </div>
-        </div>
+        )}
 
-        <div className="mt-4 rounded-md border border-line bg-canvas p-3">
-          {netEntries.length === 0 ? (
-            <p className="text-sm font-bold text-muted">{t("friends.settled")}</p>
-          ) : (
-            <div className="flex flex-wrap gap-4">
-              {netEntries.map(([cur, val]) => (
-                <div key={cur}>
-                  <span className={cn("block text-[11px] font-bold uppercase", val > 0 ? "text-owed-700" : "text-owe-600")}>
-                    {val > 0 ? t("friends.owesYou") : t("friends.youOwe")}
-                  </span>
-                  <span className={cn("num text-2xl font-extrabold", val > 0 ? "text-owed-700" : "text-owe-600")}>
-                    {formatMoney(Math.abs(val), cur, i18n.language)}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-          {(() => {
-            const netMain = friend.nets[me.currency] ?? netEntries[0]?.[1] ?? 0;
-            const baari = suggestBaariPayer({
-              memberIds: [me.id, friend.friendKey],
-              netByMember: { [me.id]: netMain, [friend.friendKey]: -netMain },
-            });
-            if (!baari) return null;
-            const baariName = baari.memberId === me.id ? t("common.you") : firstName(friend.name);
-            return (
-              <p className="mt-2 flex items-center gap-1 text-[11px] font-semibold text-muted">
-                <SparkleIcon size={12} weight="fill" className="text-saffron-400" />
-                {t("finalSpec.friendsExtra.baariHint", { name: baariName })}
-              </p>
-            );
-          })()}
-        </div>
-
-        {netEntries.length > 1 && (
-          <div className="mt-3 flex flex-wrap gap-1.5">
-            {netEntries.map(([cur]) => (
-              <button
-                key={cur}
-                type="button"
-                onClick={() => setSelectedCurrency(cur)}
-                className={cn(
-                  "rounded-md border px-2.5 py-1 text-xs font-bold",
-                  activeCur === cur ? "border-ink bg-ink text-canvas" : "border-line bg-canvas text-muted hover:text-ink",
+        {/* Single Hero Card: identity + divider + balance answer */}
+        <HeroCard className="space-y-3.5">
+          <div className="flex items-center gap-3">
+            <Avatar
+              id={summary.userId || summary.friendKey}
+              name={summary.name}
+              avatar={summary.avatar}
+              size="avatar48"
+              shape="circle"
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <p className="truncate text-[17px] font-bold leading-6 text-ink">{summary.name}</p>
+                {summary.pinned && (
+                  <MetaChip tone="amber" className="h-6 px-2 text-[11px]">
+                    {t("friendsDetail.pinnedChip")}
+                  </MetaChip>
                 )}
-              >
-                {cur}
-              </button>
-            ))}
-          </div>
-        )}
-
-        <div className="mt-3 flex flex-wrap gap-2">
-          {hasPositiveOwed && (
-            <>
-              <button
-                type="button"
-                disabled={createPayLink.isPending}
-                onClick={handleGeneratePayLink}
-                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-ink px-3 py-2.5 text-xs font-bold text-canvas transition hover:opacity-90"
-              >
-                <LinkSimpleIcon size={15} weight="bold" />
-                {t("friends.payLink")}
-              </button>
-              <button
-                type="button"
-                onClick={() => setNudgeOpen(true)}
-                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md border border-saffron-400 bg-saffron-100 px-3 py-2.5 text-xs font-bold text-saffron-700 transition hover:opacity-90"
-              >
-                <BellRingingIcon size={15} weight="bold" />
-                {t("friends.nudge")}
-              </button>
-            </>
-          )}
-          {netEntries.some(([, v]) => v !== 0) && (
-            <button
-              type="button"
-              disabled={settleAll.isPending}
-              onClick={() => setSettleAllConfirm(true)}
-              className="inline-flex items-center justify-center gap-1.5 rounded-md border border-ink bg-ink px-3 py-2.5 text-xs font-bold text-canvas hover:opacity-90"
-            >
-              <ArrowsLeftRightIcon size={15} weight="bold" />
-              {t("finalSpec.friendsExtra.settleAll")}
-            </button>
-          )}
-          {(() => {
-            const small = activeVal !== 0 && Math.abs(activeVal) <= 100 * 10 ** minorDigits(activeCur)
-              ? activeEntry
-              : netEntries.find(([c, v]) => v !== 0 && Math.abs(v) <= 100 * 10 ** minorDigits(c));
-            if (!small) return null;
-            return (
-              <button
-                type="button"
-                disabled={chillarMaaf.isPending}
-                onClick={() =>
-                  chillarMaaf.mutate(
-                    { friendKey: friend.friendKey, currency: small[0] },
-                    {
-                      onSuccess: (res) =>
-                        setChillarMsg(
-                          res.requiresOtherConfirmation
-                            ? t("finalSpec.friendsExtra.chillarMaafSent")
-                            : t("finalSpec.friendsExtra.chillarMaafApplied"),
-                        ),
-                    },
-                  )
-                }
-                className="inline-flex items-center justify-center gap-1.5 rounded-md border border-saffron-400/60 bg-saffron-100/70 px-3 py-2.5 text-xs font-bold text-saffron-700"
-              >
-                {t("finalSpec.friendsExtra.chillarMaaf")}
-              </button>
-            );
-          })()}
-          {firstNegativeGroup && (
-            <Link
-              to={`/trips/${firstNegativeGroup.tripId}/settle?from=${firstNegativeGroup.myMemberId}&to=${firstNegativeGroup.friendMemberId}&amount=${Math.abs(firstNegativeGroup.netMinor)}&currency=${firstNegativeGroup.currency}`}
-              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-md bg-ink px-3 py-2.5 text-xs font-bold text-canvas"
-            >
-              {t("trips.settleUp")}
-            </Link>
-          )}
-          {firstPositiveGroup && !firstNegativeGroup && (
-            <Link
-              to={`/trips/${firstPositiveGroup.tripId}/settle?from=${firstPositiveGroup.friendMemberId}&to=${firstPositiveGroup.myMemberId}&amount=${Math.abs(firstPositiveGroup.netMinor)}&currency=${firstPositiveGroup.currency}`}
-              className="inline-flex items-center justify-center gap-1.5 rounded-md border border-line bg-surface px-3 py-2.5 text-xs font-bold text-ink"
-            >
-              {t("trips.settleUp")}
-            </Link>
-          )}
-          <Link
-            to={`/loans/new?${newLoanSearch}`}
-            className="inline-flex items-center justify-center gap-1.5 rounded-md border border-line bg-surface px-3 py-2.5 text-xs font-bold text-ink hover:border-ink/40"
-          >
-            <HandCoinsIcon size={15} weight="bold" />
-            {t("friends.newUdhaar")}
-          </Link>
-          <button
-            type="button"
-            onClick={() => setChaiOpen(true)}
-            className="inline-flex items-center justify-center gap-1.5 rounded-md border border-line bg-surface px-3 py-2.5 text-xs font-bold text-ink hover:border-ink/40"
-          >
-            <CoffeeIcon size={15} weight="bold" />
-            {t("chai.title")}
-          </button>
-        </div>
-        {chillarMsg && (
-          <p className="mt-2 text-xs font-bold text-owed-700">{chillarMsg}</p>
-        )}
-        <div className="mt-2 empty:hidden">
-          <ErrorNote error={chillarMaaf.error ?? settleAll.error ?? createPayLink.error} />
-        </div>
-      </Card>
-
-      {(() => {
-        const settleEntry = activeVal !== 0 ? activeEntry : netEntries.find(([c]) => c === me.currency) ?? netEntries[0];
-        if (!settleEntry) return null;
-        return (
-          <ConfirmSheet
-            open={settleAllConfirm}
-            onClose={() => setSettleAllConfirm(false)}
-            title={t("finalSpec.friendsExtra.settleAllConfirm", {
-              name: friend.name,
-              amount: formatMoney(Math.abs(settleEntry[1]), settleEntry[0], i18n.language),
-            })}
-            onConfirm={() => {
-              settleAll.mutate(
-                { friendKey: friend.friendKey, currency: settleEntry[0] },
-                { onSuccess: () => setSettleAllConfirm(false) },
-              );
-            }}
-          />
-        );
-      })()}
-
-      {/* Generated Pay Link Card */}
-      {generatedLink && (
-        <Card className="mt-4 space-y-3 p-4">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <p className="text-sm font-extrabold text-ink">{t("friends.payLinkReady")}</p>
-              <p className="text-xs text-muted">{t("friends.payLinkHint")}</p>
+                {summary.muted && (
+                  <MetaChip tone="neutral" className="h-6 px-2 text-[11px]">
+                    {t("friendsDetail.mutedChip")}
+                  </MetaChip>
+                )}
+              </div>
+              {summary.email && (
+                <p className="truncate text-[13px] font-medium leading-[18px] text-muted">{summary.email}</p>
+              )}
+              {summary.note && (
+                <p className="mt-0.5 truncate text-[13px] font-medium leading-[18px] text-muted">{summary.note}</p>
+              )}
             </div>
-            <button type="button" onClick={() => setGeneratedLink(null)} className="text-muted hover:text-ink">
-              <XIcon size={16} />
-            </button>
           </div>
-          <div className="flex items-center gap-3 rounded-md border border-line bg-canvas p-3">
-            <div className="rounded bg-white p-1.5">
-              <QRCodeSVG value={generatedLink.url} size={72} />
+
+          <div className="border-t border-line pt-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <SectionLabel className={heroToneClass}>{heroStatusText}</SectionLabel>
+              {netEntries.length > 1 && (
+                <div className="flex gap-1.5">
+                  {netEntries.map(([cur]) => (
+                    <button
+                      key={cur}
+                      type="button"
+                      onClick={() => setSelectedCurrency(cur)}
+                      className={cn(
+                        "rounded-full border px-2.5 py-0.5 text-xs font-semibold transition",
+                        activeCur === cur
+                          ? "border-ink bg-ink text-canvas"
+                          : "border-line bg-canvas text-muted hover:text-ink",
+                      )}
+                    >
+                      {cur}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
-            <div className="min-w-0 flex-1 space-y-2">
-              <p className="truncate font-mono text-xs text-ink">{generatedLink.url}</p>
-              <div className="flex flex-wrap gap-2">
+
+            <p className={cn("num text-[40px] font-extrabold leading-[44px] tracking-tight", heroToneClass)}>
+              {activeVal < 0 ? "-" : ""}
+              {formatMoney(Math.abs(activeVal), activeCur, i18n.language)}
+            </p>
+
+            <p className="text-[13px] font-medium leading-[18px] text-muted">
+              {isSettled
+                ? t("friendsDetail.settledCardSub")
+                : t("friendsDetail.summaryCountsLine", {
+                    groups: t("friendsDetail.groupsCount", { count: summary.groupsCount }),
+                    udhaar: summary.udhaarCount,
+                    chai: t("friendsDetail.chaiCount", { count: summary.chaiCount }),
+                  })}
+            </p>
+
+            {(summary.lastNudgedAt || summary.lastSettledDaysAgo !== null || summary.usuallyPaysDays !== null) && (
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px] font-medium leading-[18px] text-muted">
+                {summary.lastNudgedAt && (
+                  <span>{t("friends.lastNudged", { when: relativeTime(summary.lastNudgedAt, i18n.language) })}</span>
+                )}
+                {summary.usuallyPaysDays !== null && (
+                  <span>
+                    {summary.lastNudgedAt ? "· " : ""}
+                    {summary.usuallyPaysDays === 0
+                      ? t("friendsDetail.usuallyPaysFast")
+                      : t("friendsDetail.usuallyPaysDays", { count: summary.usuallyPaysDays })}
+                  </span>
+                )}
+                {summary.lastSettledDaysAgo !== null && (
+                  <span>
+                    {summary.lastNudgedAt || summary.usuallyPaysDays !== null ? "· " : ""}
+                    {summary.lastSettledDaysAgo === 0
+                      ? t("friendsDetail.lastSettledToday")
+                      : t("friendsDetail.lastSettledDays", { count: summary.lastSettledDaysAgo })}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {summary.baari && (
+              <div className="flex w-fit max-w-full min-w-0 items-center gap-1 overflow-hidden rounded-full border border-saffron-400/40 bg-saffron-100 pl-3 pr-1 py-0.5 text-xs font-semibold text-saffron-700">
                 <button
                   type="button"
-                  onClick={handleCopyPayLink}
-                  className="inline-flex items-center gap-1 rounded bg-ink px-2.5 py-1.5 text-xs font-bold text-canvas"
+                  onClick={() => setBaariOpen(true)}
+                  className="inline-flex min-h-9 min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-left"
                 >
-                  {copiedLink ? <CheckIcon size={13} weight="bold" /> : <CopyIcon size={13} weight="bold" />}
-                  {copiedLink ? t("friends.copiedPayLink") : t("friends.copyPayLink")}
+                  <SparkleIcon size={16} weight="fill" className="shrink-0" />
+                  <span className="truncate">
+                    {summary.baari.payerIsViewer
+                      ? t("friendsDetail.baariActionSelf")
+                      : t("friendsDetail.baariAction", { name: firstName(summary.name) })}
+                  </span>
                 </button>
-                <a
-                  href={buildWhatsAppShareUrl(
-                    `${t("friends.payLink")} · ${friend.name}: ${generatedLink.url}`,
-                  )}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 rounded bg-[#25D366] px-2.5 py-1.5 text-xs font-bold text-zinc-950"
+                <button
+                  type="button"
+                  aria-label={t("common.close")}
+                  onClick={() =>
+                    patchFriend.mutate(
+                      { baariDismissedUntil: Date.now() + 7 * 86_400_000 },
+                      { onSuccess: () => showSnackbar({ message: t("friendsDetail.baariDismissedToast") }) },
+                    )
+                  }
+                  className="inline-flex size-9 shrink-0 items-center justify-center rounded-full text-saffron-700 hover:bg-saffron-400/20"
                 >
-                  {t("finalSpec.chrome.whatsappShare")}
-                </a>
-                {"share" in navigator && (
-                  <button
-                    type="button"
-                    onClick={() => void navigator.share({ url: generatedLink.url, title: t("friends.payLink") }).catch(() => {})}
-                    className="inline-flex items-center gap-1 rounded border border-line bg-surface px-2.5 py-1.5 text-xs font-bold text-ink"
-                  >
-                    <ShareNetworkIcon size={13} weight="bold" />
-                    {t("trips.share")}
-                  </button>
-                )}
+                  <XIcon size={14} weight="bold" />
+                </button>
               </div>
-            </div>
+            )}
           </div>
-        </Card>
-      )}
+        </HeroCard>
 
-      {/* Pending Pay Claims awaiting payee confirmation */}
-      {friend.pendingClaims.length > 0 && (
-        <section>
-          <SectionTitle>{t("friends.pendingClaims")}</SectionTitle>
-          <Card className="divide-y divide-line overflow-hidden">
-            {friend.pendingClaims.map((claim) => (
-              <div key={claim.id} className="space-y-2.5 p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <p className="text-sm font-extrabold text-ink">
-                      {t("friends.claimedPaid", {
-                        name: claim.fromName,
-                        amount: formatMoney(claim.amount, claim.currency, i18n.language),
-                      })}
-                    </p>
-                    <p className="text-xs text-muted">
-                      {t(`settle.methods.${claim.method}`)}
-                      {claim.reference ? ` · ${claim.reference}` : ""}
-                      {claim.note ? ` · ${claim.note}` : ""}
-                    </p>
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    disabled={rejectClaim.isPending}
-                    onClick={() => rejectClaim.mutate(claim.id)}
-                    className="rounded-md border border-line bg-canvas px-3 py-2 text-xs font-bold text-owe-600 hover:bg-owe-50"
+        {/* Primary Action Row: 1 wide + max 2 square 48px IconButtons */}
+        <div className="space-y-2">
+          <div className="flex items-center gap-2">
+            {isSettled ? (
+              <>
+                <Button
+                  variant="primary"
+                  className="flex-1"
+                  onClick={() => navigate("/expense/new")}
+                  icon={<PlusIcon size={20} weight="regular" />}
+                >
+                  {t("friendsDetail.addSplit")}
+                </Button>
+                <IconButton
+                  ariaLabel={t("friendsDetail.qrCardTitle")}
+                  disabled={createPayLink.isPending}
+                  onClick={handleOpenPayQr}
+                >
+                  <QrCodeIcon size={20} weight="regular" />
+                </IconButton>
+              </>
+            ) : (
+              <>
+                <Button
+                  variant="primary"
+                  className="flex-1"
+                  onClick={() => setSettleOpen(true)}
+                  icon={<CheckCircleIcon size={20} weight="regular" />}
+                >
+                  {t("friendsDetail.settleUpBtn")}
+                </Button>
+                <IconButton
+                  ariaLabel={t("friends.payLink")}
+                  disabled={createPayLink.isPending}
+                  onClick={handlePayLinkTap}
+                  onPointerDown={() => {
+                    payLongPressedRef.current = false;
+                    payLongPressRef.current = setTimeout(() => {
+                      payLongPressedRef.current = true;
+                      handleOpenPayQr();
+                    }, 500);
+                  }}
+                  onPointerUp={() => {
+                    if (payLongPressRef.current) clearTimeout(payLongPressRef.current);
+                  }}
+                  onPointerLeave={() => {
+                    if (payLongPressRef.current) clearTimeout(payLongPressRef.current);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    handleOpenPayQr();
+                  }}
+                >
+                  <LinkSimpleIcon size={20} weight="regular" />
+                </IconButton>
+                {activeVal > 0 && (
+                  <IconButton
+                    ariaLabel={t("friendsDetail.sendGentleNudge")}
+                    onClick={() => setNudgeOpen(true)}
                   >
-                    {t("friends.notReceived")}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={confirmClaim.isPending}
-                    onClick={() => confirmClaim.mutate(claim.id)}
-                    className="inline-flex items-center justify-center gap-1 rounded-md bg-ink px-3 py-2 text-xs font-bold text-canvas"
-                  >
-                    <CheckIcon size={14} weight="bold" />
-                    {t("friends.confirmReceived")}
-                  </button>
-                </div>
-              </div>
-            ))}
-          </Card>
-        </section>
-      )}
+                    <BellIcon size={20} weight="regular" />
+                  </IconButton>
+                )}
+              </>
+            )}
+          </div>
 
-      {/* Breakdown by Groups & Udhaar Loans */}
-      <section>
-        <SectionTitle>{t("friends.breakdown")}</SectionTitle>
-        {friend.groups.length === 0 && friend.loans.length === 0 ? (
-          <Card className="p-4 text-center text-sm text-muted">{t("friends.settled")}</Card>
-        ) : (
-          <Card className="divide-y divide-line overflow-hidden">
-            {friend.groups.map((g) => (
-              <Link
-                key={`${g.tripId}-${g.currency}`}
-                to={`/trips/${g.tripId}`}
-                className="flex items-center gap-3 px-4 py-3.5 transition hover:bg-canvas/70"
-              >
-                <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-line bg-canvas text-ink">
-                  <UsersThreeIcon size={18} weight="duotone" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-bold text-ink">{g.tripName}</p>
-                  <p className="text-xs text-muted">{t("friends.groupLabel")}</p>
-                </div>
-                <span className={cn("num text-sm font-extrabold", g.netMinor > 0 ? "text-owed-700" : "text-owe-600")}>
-                  {g.netMinor > 0 ? "+" : "-"}
-                  {formatMoney(Math.abs(g.netMinor), g.currency, i18n.language)}
-                </span>
-                <CaretRightIcon size={15} className="text-muted" />
-              </Link>
-            ))}
+          {/* Secondary Action Row: 2 equal buttons */}
+          <div className="grid grid-cols-2 gap-2">
+            <Button
+              variant="secondary"
+              onClick={() => navigate(`/loans/new?${newLoanSearch}`)}
+              icon={<HandCoinsIcon size={20} weight="regular" />}
+            >
+              {t("friendsDetail.newUdhaarShort")}
+            </Button>
+            <Button
+              variant="secondary"
+              onClick={() => setChaiOpen(true)}
+              icon={<CoffeeIcon size={20} weight="regular" />}
+            >
+              {t("friendsDetail.chaiTabShort")}
+            </Button>
+          </div>
+        </div>
 
-            {friend.loans.map((l) => (
-              <Link
-                key={l.loanId}
-                to={`/loans/${l.loanId}`}
-                className="flex items-center gap-3 px-4 py-3.5 transition hover:bg-canvas/70"
-              >
-                <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-line bg-canvas text-ink">
-                  <HandCoinsIcon size={18} weight="duotone" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <p className="truncate text-sm font-bold text-ink">{l.note || t("friends.udhaarLabel")}</p>
-                    {!l.confirmed && (
-                      <span className="rounded border border-saffron-400/50 bg-saffron-100 px-1.5 py-0.5 text-[10px] font-bold text-saffron-700">
-                        {t("udhaar.notConfirmed")}
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-muted">
-                    {t("friends.udhaarLabel")}
-                    {l.dueDate ? ` · ${l.dueDate}` : ""}
+        <ErrorNote error={createPayLink.error ?? removeFriend.error ?? delActivity.error} />
+
+        {/* Pending Claims Confirmation */}
+        {summary.pendingClaims.length > 0 && (
+          <div className="divide-y divide-line overflow-hidden rounded-[20px] border border-saffron-400/40 bg-surface">
+            {summary.pendingClaims.map((claim) => (
+              <div key={claim.id} className="space-y-3 p-4">
+                <div>
+                  <p className="text-[15px] font-bold leading-[22px] text-ink">
+                    {t("friends.claimedPaid", {
+                      name: claim.fromName,
+                      amount: formatMoney(claim.amount, claim.currency, i18n.language),
+                    })}
+                  </p>
+                  <p className="text-[13px] font-medium text-muted">
+                    {t(`settle.methods.${claim.method}`)}
+                    {claim.reference ? ` · ${claim.reference}` : ""}
                   </p>
                 </div>
-                <span className={cn("num text-sm font-extrabold", l.netMinor >= 0 ? "text-owed-700" : "text-owe-600")}>
-                  {l.netMinor >= 0 ? "+" : "-"}
-                  {formatMoney(Math.abs(l.netMinor), l.currency, i18n.language)}
-                </span>
-                <CaretRightIcon size={15} className="text-muted" />
-              </Link>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
+                    variant="secondary"
+                    danger
+                    disabled={rejectClaim.isPending}
+                    onClick={() => rejectClaim.mutate(claim.id)}
+                  >
+                    {t("friends.notReceived")}
+                  </Button>
+                  <Button
+                    variant="primary"
+                    disabled={confirmClaim.isPending}
+                    onClick={() => confirmClaim.mutate(claim.id)}
+                    icon={<CheckIcon size={20} weight="regular" />}
+                  >
+                    {t("friends.confirmReceived")}
+                  </Button>
+                </div>
+              </div>
             ))}
-          </Card>
+          </div>
         )}
-      </section>
+
+        {/* Sticky Segmented Tabs */}
+        <div className="sticky top-14 z-10 -mx-4 bg-canvas/95 px-4 py-1.5 backdrop-blur-sm">
+          <SegmentedControl
+            label={t("friends.breakdown")}
+            value={tab}
+            onChange={setTab}
+            options={[
+              { value: "breakdown", label: t("friendsDetail.tabBreakdown"), count: summary.counts.breakdown },
+              { value: "activity", label: t("friendsDetail.tabActivity"), count: summary.counts.activity },
+              { value: "udhaar", label: t("friendsDetail.tabUdhaar"), count: summary.counts.udhaar },
+            ]}
+          />
+        </div>
+
+        {/* Breakdown Tab */}
+        {tab === "breakdown" && (
+          <section className="space-y-2.5">
+            {breakdownForCur.length === 0 ? (
+              <div className="rounded-[20px] border border-line bg-surface">
+                <EmptyState
+                  title={t("friendsDetail.breakdownEmptyTitle")}
+                  text={t("friendsDetail.breakdownEmptyText", { name: summary.name })}
+                  action={
+                    <Button variant="secondary" onClick={() => navigate("/expense/new")} icon={<PlusIcon size={20} weight="regular" />}>
+                      {t("friendsDetail.addSplit")}
+                    </Button>
+                  }
+                />
+              </div>
+            ) : (
+              <>
+                <div className="divide-y divide-line overflow-hidden rounded-[20px] border border-line bg-surface shadow-card">
+                  {breakdownForCur.map((item) => {
+                    const RowIcon =
+                      item.kind === "group" ? UsersThreeIcon : item.kind === "chai" ? CoffeeIcon : HandCoinsIcon;
+                    const kindText =
+                      item.kind === "group"
+                        ? t("friends.groupLabel")
+                        : item.kind === "chai"
+                          ? t("friendsDetail.chaiLabel")
+                          : t("friends.udhaarLabel");
+                    const due = formatDueRelative(item.dueDate, i18n.language);
+                    return (
+                      <ListRow
+                        key={item.id}
+                        leadingIcon={<RowIcon size={20} weight="regular" />}
+                        title={item.title}
+                        meta={
+                          <>
+                            <MetaChip tone="neutral" className="h-6 px-2 text-[11px]">
+                              {kindText}
+                            </MetaChip>
+                            {due && (
+                              <span className={cn(due.overdue && "font-semibold text-owe-600")}>{due.label}</span>
+                            )}
+                          </>
+                        }
+                        right={
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={cn(
+                                "num text-[15px] font-bold",
+                                item.amountMinor >= 0 ? "text-owed-700" : "text-owe-600",
+                              )}
+                            >
+                              {item.amountMinor >= 0 ? "+" : "-"}
+                              {formatMoney(Math.abs(item.amountMinor), item.currency, i18n.language)}
+                            </span>
+                            <CaretRightIcon size={20} weight="regular" className="text-muted" />
+                          </div>
+                        }
+                        onClick={() => navigate(item.linkTo)}
+                      />
+                    );
+                  })}
+                </div>
+                <p className="px-2 text-right text-[13px] font-medium text-muted">
+                  {t("friendsDetail.breakdownTotalCheck", {
+                    amount: formatMoney(Math.abs(breakdownSumMinor), activeCur, i18n.language),
+                  })}
+                </p>
+              </>
+            )}
+          </section>
+        )}
+
+        {/* Activity Tab */}
+        {tab === "activity" && (
+          <section className="space-y-3">
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <MagnifyingGlassIcon size={18} weight="regular" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+                <input
+                  value={actSearch}
+                  onChange={(e) => setActSearch(e.target.value)}
+                  placeholder={t("friendsDetail.activitySearchPlaceholder")}
+                  aria-label={t("friendsDetail.activitySearchPlaceholder")}
+                  className={cn(inputClass, "min-h-11 pl-9 py-2 text-sm")}
+                />
+              </div>
+              <IconButton
+                ariaLabel={t("friendsDetail.refresh")}
+                variant="secondary"
+                onClick={() => {
+                  void summaryQuery.refetch();
+                  void activityQuery.refetch();
+                }}
+              >
+                <ArrowsClockwiseIcon size={20} weight="regular" />
+              </IconButton>
+            </div>
+
+            <div className="flex gap-2 overflow-x-auto pb-0.5 [scrollbar-width:none]">
+              {(
+                [
+                  ["all", t("friendsDetail.activityFilterAll")],
+                  ["expense", t("friendsDetail.activityFilterExpense")],
+                  ["settlement", t("friendsDetail.activityFilterSettlement")],
+                  ["udhaar", t("friendsDetail.activityFilterUdhaar")],
+                  ["nudge", t("friendsDetail.activityFilterNudge")],
+                ] as const
+              ).map(([val, lbl]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setActFilter(val)}
+                  className={cn(
+                    "min-h-9 shrink-0 whitespace-nowrap rounded-full border px-3 text-xs font-semibold transition",
+                    actFilter === val
+                      ? "border-ink bg-ink text-canvas"
+                      : "border-line bg-surface text-muted hover:text-ink",
+                  )}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+
+            {groupedActivity.length === 0 ? (
+              <div className="rounded-[20px] border border-line bg-surface">
+                <EmptyState
+                  title={t("friendsDetail.activityEmptyTitle")}
+                  text={t("friendsDetail.activityEmptyText", { name: summary.name })}
+                  action={
+                    <Button variant="secondary" onClick={() => setChaiOpen(true)} icon={<CoffeeIcon size={20} weight="regular" />}>
+                      {t("friendsDetail.chaiTabShort")}
+                    </Button>
+                  }
+                />
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {groupedActivity.map((grp) => (
+                  <div key={grp.label} className="space-y-2">
+                    <SectionLabel className="px-1">{grp.label}</SectionLabel>
+                    <div className="divide-y divide-line overflow-hidden rounded-[20px] border border-line bg-surface shadow-card">
+                      {grp.items.map((it) => {
+                        const RowIcon =
+                          it.type === "nudge"
+                            ? BellIcon
+                            : it.type === "settlement"
+                              ? CheckCircleIcon
+                              : it.type === "chai"
+                                ? CoffeeIcon
+                                : it.type === "udhaar"
+                                  ? HandCoinsIcon
+                                  : UsersThreeIcon;
+                        return (
+                          <div
+                            key={it.id}
+                            onTouchStart={(e) => {
+                              touchStartXRef.current = e.touches[0]?.clientX ?? null;
+                            }}
+                            onTouchEnd={(e) => {
+                              const start = touchStartXRef.current;
+                              touchStartXRef.current = null;
+                              const end = e.changedTouches[0]?.clientX ?? null;
+                              if (start !== null && end !== null && start - end > 64) {
+                                setActionItem(it);
+                              }
+                            }}
+                          >
+                            <ListRow
+                              leadingIcon={<RowIcon size={20} weight="regular" />}
+                              title={it.title}
+                              meta={
+                                <>
+                                  <span>{formatRowTime(it.createdAt, i18n.language)}</span>
+                                  {it.subtitle && <span className="truncate">· {it.subtitle}</span>}
+                                </>
+                              }
+                              right={
+                                it.amountMinor !== null && it.currency ? (
+                                  <span
+                                    className={cn(
+                                      "num text-[15px] font-bold",
+                                      it.amountMinor >= 0 ? "text-owed-700" : "text-owe-600",
+                                    )}
+                                  >
+                                    {it.amountMinor >= 0 ? "+" : "-"}
+                                    {formatMoney(Math.abs(it.amountMinor), it.currency, i18n.language)}
+                                  </span>
+                                ) : (
+                                  <CaretRightIcon size={20} weight="regular" className="text-muted" />
+                                )
+                              }
+                              onClick={() => {
+                                if (it.linkTo) navigate(it.linkTo);
+                                else setActionItem(it);
+                              }}
+                              onPointerDown={() => {
+                                rowLongPressRef.current = setTimeout(() => setActionItem(it), 500);
+                              }}
+                              onPointerUp={() => {
+                                if (rowLongPressRef.current) clearTimeout(rowLongPressRef.current);
+                              }}
+                              onPointerLeave={() => {
+                                if (rowLongPressRef.current) clearTimeout(rowLongPressRef.current);
+                              }}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                setActionItem(it);
+                              }}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+                {activityQuery.data?.nextCursor && (
+                  <Button
+                    variant="secondary"
+                    className="w-full"
+                    onClick={() => setActCursor(activityQuery.data?.nextCursor ?? undefined)}
+                  >
+                    {t("friendsDetail.loadMore")}
+                  </Button>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Udhaar Tab */}
+        {tab === "udhaar" && (
+          <section className="space-y-3">
+            {udhaarList.length === 0 ? (
+              <div className="rounded-[20px] border border-line bg-surface">
+                <EmptyState
+                  title={t("friendsDetail.udhaarEmptyTitle")}
+                  text={t("friendsDetail.udhaarEmptyText", { name: summary.name })}
+                  action={
+                    <Button
+                      variant="secondary"
+                      onClick={() => navigate(`/loans/new?${newLoanSearch}`)}
+                      icon={<HandCoinsIcon size={20} weight="regular" />}
+                    >
+                      {t("friendsDetail.newUdhaarShort")}
+                    </Button>
+                  }
+                />
+              </div>
+            ) : (
+              <div className="divide-y divide-line overflow-hidden rounded-[20px] border border-line bg-surface shadow-card">
+                {udhaarList.map((ln) => {
+                  const due = formatDueRelative(ln.dueDate, i18n.language);
+                  const activeBalance = Math.abs(ln.netMinor) > 0;
+                  return (
+                    <div key={ln.loanId} className="space-y-2.5 p-4">
+                      <button
+                        type="button"
+                        onClick={() => navigate(`/loans/${ln.loanId}`)}
+                        className="flex w-full items-center gap-3 text-left"
+                      >
+                        <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full border border-line bg-canvas text-ink">
+                          <HandCoinsIcon size={20} weight="regular" />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-[15px] font-semibold leading-[22px] text-ink">
+                            {ln.note || t("friends.udhaarLabel")}
+                          </p>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[13px] font-medium leading-[18px] text-muted">
+                            {!ln.confirmed && (
+                              <MetaChip tone="amber" className="h-6 px-2 text-[11px]">
+                                {t("friendsDetail.pendingConfirmChip")}
+                              </MetaChip>
+                            )}
+                            {due && (
+                              <span className={cn(due.overdue && "font-semibold text-owe-600")}>{due.label}</span>
+                            )}
+                          </div>
+                        </div>
+                        <span
+                          className={cn(
+                            "num shrink-0 text-[15px] font-bold",
+                            ln.netMinor >= 0 ? "text-owed-700" : "text-owe-600",
+                          )}
+                        >
+                          {ln.netMinor >= 0 ? "+" : "-"}
+                          {formatMoney(Math.abs(ln.netMinor), ln.currency, i18n.language)}
+                        </span>
+                      </button>
+
+                      {activeBalance && ln.confirmed && (
+                        <div className="grid grid-cols-2 gap-2">
+                          <Button
+                            variant="secondary"
+                            onClick={() => void handleMarkUdhaarPaid(ln)}
+                            icon={<CheckIcon size={20} weight="regular" />}
+                          >
+                            {t("friendsDetail.markPaidBtn")}
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            onClick={() => setExtendLoan(ln)}
+                            icon={<CalendarBlankIcon size={20} weight="regular" />}
+                          >
+                            {t("friendsDetail.extendDueBtn")}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+      </div>
+
+      {/* Sheets */}
+      <UnifiedSettleSheet
+        open={settleOpen}
+        onClose={() => setSettleOpen(false)}
+        summary={summary}
+        breakdown={breakdown}
+        currency={activeCur}
+        defaultMode={breakdownForCur.length > 1 ? "net_all" : "single"}
+        onSettledToZero={() => setSettledMilestone(true)}
+      />
 
       <NudgeSheet
         open={nudgeOpen}
         onClose={() => setNudgeOpen(false)}
-        friendKey={friend.friendKey}
-        friendName={friend.name}
-        currency={positiveCurrency}
-        amountMinor={positiveAmount}
-        context={friend.groups[0]?.tripName || t("friends.udhaarLabel")}
-        lastNudgeAt={friend.lastNudgeAt}
+        friendKey={summary.friendKey}
+        friendName={summary.name}
+        currency={activeCur}
+        amountMinor={Math.max(0, activeVal)}
+        context={breakdown[0]?.title || t("friends.udhaarLabel")}
+        lastNudgeAt={summary.lastNudgedAt}
+        nudgeCount7d={summary.nudgeCount7d}
+        nudgeCap7d={summary.nudgeCap7d}
+        autoRemindEveryDays={summary.autoRemindEveryDays}
+        friendPhone={summary.phone}
+      />
+
+      <PayLinkQrSheet
+        open={qrOpen}
+        onClose={() => setQrOpen(false)}
+        friendName={summary.name}
+        amountMinor={Math.max(0, activeVal)}
+        currency={activeCur}
+        url={qrUrl}
+      />
+
+      <BaariPreviewSheet open={baariOpen} onClose={() => setBaariOpen(false)} summary={summary} />
+
+      <EditFriendSheet open={editOpen} onClose={() => setEditOpen(false)} summary={summary} />
+
+      <ExtendDueSheet loan={extendLoan} onClose={() => setExtendLoan(null)} />
+
+      <ActivityActionSheet
+        item={actionItem}
+        onClose={() => setActionItem(null)}
+        onDelete={(it) => {
+          delActivity.mutate(it.id, {
+            onSuccess: () => {
+              showSnackbar({
+                message: t("friendsDetail.entryDeletedToast"),
+                undoLabel: t("friendsDetail.undoBtn"),
+                onUndo: () => restoreActivity.mutate(it.id),
+              });
+            },
+          });
+        }}
+      />
+
+      <OverflowMenu
+        open={moreOpen}
+        onClose={() => setMoreOpen(false)}
+        title={t("friendsDetail.moreActions")}
+        actions={overflowActions}
+      />
+
+      <ConfirmSheet
+        open={removeConfirmOpen}
+        onClose={() => setRemoveConfirmOpen(false)}
+        confirmLabel={
+          summary.permissions.canRemove ? t("friendsDetail.removeFriend") : t("friendsDetail.settleUpBtn")
+        }
+        danger={summary.permissions.canRemove}
+        title={
+          summary.permissions.canRemove
+            ? t("friendsDetail.removeAllowedHint", { name: summary.name })
+            : t("friendsDetail.removeBlockedHint", {
+                count: summary.permissions.outstandingCount,
+                name: summary.name,
+              })
+        }
+        onConfirm={() => {
+          if (!summary.permissions.canRemove) {
+            setSettleOpen(true);
+            return;
+          }
+          removeFriend.mutate(summary.friendKey, {
+            onSuccess: () => {
+              showSnackbar({ message: t("friendsDetail.removedToast") });
+              navigate("/friends", { replace: true });
+            },
+          });
+        }}
       />
 
       <ChaiTabSheet
         open={chaiOpen}
         onClose={() => setChaiOpen(false)}
-        defaultFriend={{ name: friend.name, email: friend.email, userId: friend.userId }}
+        defaultFriend={{ name: summary.name, email: summary.email, userId: summary.userId }}
       />
     </Screen>
   );

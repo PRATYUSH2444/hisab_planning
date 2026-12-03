@@ -102,6 +102,7 @@ createRoot(document.getElementById("root")!).render(
               <Route path="/" element={<Home />} />
               <Route path="/friends" element={<Friends />} />
               <Route path="/friends/:key" element={<FriendDetail />} />
+              <Route path="/people/:id" element={<FriendDetail />} />
               <Route path="/collections" element={<Collections />} />
               <Route path="/collections/:id" element={<CollectionDetail />} />
               <Route path="/claim-sessions/:id" element={<HostClaimSession />} />

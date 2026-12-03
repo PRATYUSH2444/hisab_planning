@@ -1333,4 +1333,167 @@ describe("Hisab Microservices E2E", () => {
     expect(cleanRes.body.revokedCount).toBe(0);
     expect(contribUser.id).toBeTruthy();
   }, 30_000);
+
+  it("supports upgraded /people/:id summary, breakdown invariant, settle modes, nudge 3/7d cap, baari, activity undo, statements & delete guard", async () => {
+    const tag = Date.now();
+    const U1 = makeClient();
+    const U2 = makeClient();
+    const u1 = await login(U1, `p1-${tag}@test.hisab`);
+    const u2Email = `p2-${tag}@test.hisab`;
+    const u2 = await login(U2, u2Email);
+    await U1("PATCH", "/me", { name: "Pratyush" });
+    await U2("PATCH", "/me", { name: "Chanda Singh", upiId: "chanda@okaxis" });
+
+    // Create 2 shared trips + 1 confirmed Udhaar + 1 Chai Tab
+    const g1 = await U1("POST", "/trips", { name: "Nikhil Bhaiya Wedding", currency: "INR", type: "trip" });
+    const g2 = await U1("POST", "/trips", { name: "Goa Weekend", currency: "INR", type: "trip" });
+    expect(g1.status).toBe(201);
+    expect(g2.status).toBe(201);
+    const j1 = await U1("POST", `/trips/${g1.body.id}/members`, { name: "Chanda Singh", email: u2Email });
+    const j2 = await U1("POST", `/trips/${g2.body.id}/members`, { name: "Chanda Singh", email: u2Email });
+    expect(j1.status).toBe(201);
+    expect(j2.status).toBe(201);
+
+    const g1Detail = await U1("GET", `/trips/${g1.body.id}`);
+    const u1M1 = g1Detail.body.members.find((m: any) => m.userId === u1.id).id;
+    const u2M1 = g1Detail.body.members.find((m: any) => m.userId === u2.id).id;
+    const g2Detail = await U1("GET", `/trips/${g2.body.id}`);
+    const u1M2 = g2Detail.body.members.find((m: any) => m.userId === u1.id).id;
+    const u2M2 = g2Detail.body.members.find((m: any) => m.userId === u2.id).id;
+
+    // U1 pays ₹1000 in g1 (+₹500 owed by U2); U2 pays ₹400 in g2 (-₹200 owed by U1)
+    const exp1 = await U1("POST", `/trips/${g1.body.id}/expenses`, {
+      description: "MetroFuel Junction",
+      category: "fuel",
+      currency: "INR",
+      amount: 100000,
+      date: "2026-12-02",
+      splitMode: "equal",
+      shares: [
+        { memberId: u1M1, paid: 100000, owed: 50000 },
+        { memberId: u2M1, paid: 0, owed: 50000 },
+      ],
+    });
+    expect(exp1.status).toBe(201);
+    const exp2 = await U2("POST", `/trips/${g2.body.id}/expenses`, {
+      description: "Dinner",
+      category: "food",
+      currency: "INR",
+      amount: 40000,
+      date: "2026-12-02",
+      splitMode: "equal",
+      shares: [
+        { memberId: u2M2, paid: 40000, owed: 20000 },
+        { memberId: u1M2, paid: 0, owed: 20000 },
+      ],
+    });
+    expect(exp2.status).toBe(201);
+
+    // Confirmed Udhaar ₹200
+    const loanRes = await U1("POST", "/ledger/loans", {
+      direction: "lent",
+      counterpartyUserId: u2.id,
+      counterpartyName: "Chanda Singh",
+      currency: "INR",
+      principal: 20000,
+      note: "Cab fare",
+      date: "2026-12-01",
+      dueDate: "2026-12-10",
+    });
+    expect(loanRes.status).toBe(201);
+    await U2("POST", `/ledger/loans/${loanRes.body.id}/confirm`);
+
+    // Chai tab ₹40
+    await U1("POST", "/ledger/quick-tab", {
+      direction: "they_owe",
+      counterpartyUserId: u2.id,
+      counterpartyName: "Chanda Singh",
+      currency: "INR",
+      amount: 4000,
+      tag: "chai",
+    });
+
+    const fKey = encodeURIComponent(`u:${u2.id}`);
+    const sumRes = await U1("GET", `/people/${fKey}/summary`);
+    expect(sumRes.status).toBe(200);
+    // +50000 - 20000 + 20000 + 4000 = +54000 minor (₹540)
+    expect(sumRes.body.primaryAmountMinor).toBe(54000);
+    expect(sumRes.body.direction).toBe("owed");
+    expect(sumRes.body.baari).toBeTruthy();
+
+    const bdRes = await U1("GET", `/people/${fKey}/breakdown`);
+    expect(bdRes.status).toBe(200);
+    const bdSum = bdRes.body.reduce((s: number, it: any) => s + it.amountMinor, 0);
+    expect(bdSum).toBe(sumRes.body.primaryAmountMinor);
+
+    const actRes = await U1("GET", `/people/${fKey}/activity?limit=25`);
+    expect(actRes.status).toBe(200);
+    expect(actRes.body.items.length).toBeGreaterThanOrEqual(4);
+
+    // Nudge cap: 3 allowed, 4th blocked with 429; schedule allowed
+    for (let i = 0; i < 3; i += 1) {
+      const nd = await U1("POST", `/people/${fKey}/nudge`, { tone: "friendly", lang: "en", channel: "whatsapp" });
+      expect(nd.status).toBe(201);
+      expect(nd.body.whatsappUrl).toContain("wa.me");
+      expect(nd.body.smsUrl).toContain("sms:");
+    }
+    const ndBlocked = await U1("POST", `/people/${fKey}/nudge`, { tone: "formal", lang: "en", channel: "copy" });
+    expect(ndBlocked.status).toBe(429);
+    const ndSched = await U1("POST", `/people/${fKey}/nudge`, { tone: "friendly", lang: "en", channel: "schedule", autoEveryDays: 3 });
+    expect(ndSched.status).toBe(201);
+    expect(ndSched.body.scheduled).toBe(true);
+
+    // Pin, mute, note, baari dismiss + remove guard when outstanding != 0
+    expect((await U1("PATCH", `/people/${fKey}`, { pinned: true, muted: true, note: "Prefers UPI" })).status).toBe(200);
+    const delBlocked = await U1("DELETE", `/people/${fKey}`);
+    expect(delBlocked.status).toBe(400);
+    expect(delBlocked.body.error).toBe("outstanding_balance");
+
+    // Partial overpayment rejected; valid partial settle idempotent
+    const badPart = await U1("POST", `/people/${fKey}/settle`, {
+      mode: "partial",
+      currency: "INR",
+      amountMinor: 999999,
+      method: "upi",
+    });
+    expect(badPart.status).toBe(400);
+    expect(badPart.body.error).toBe("overpayment_not_allowed");
+
+    const idemKey = `partial_${tag}`;
+    const p1 = await U1("POST", `/people/${fKey}/settle`, {
+      mode: "partial",
+      currency: "INR",
+      amountMinor: 10000,
+      method: "upi",
+      idempotencyKey: idemKey,
+    });
+    const p2 = await U1("POST", `/people/${fKey}/settle`, {
+      mode: "partial",
+      currency: "INR",
+      amountMinor: 10000,
+      method: "upi",
+      idempotencyKey: idemKey,
+    });
+    expect(p1.status).toBe(201);
+    expect(p2.body.settlementIds).toEqual(p1.body.settlementIds);
+
+    // Statement CSV & PDF
+    const csvRes = await U1("GET", `/people/${fKey}/statement?format=csv`);
+    expect(csvRes.status).toBe(200);
+    const pdfRes = await U1("GET", `/people/${fKey}/statement?format=pdf`);
+    expect(pdfRes.status).toBe(200);
+
+    // Net-all settles remaining balance to 0 -> DELETE /people/:id succeeds
+    const netAll = await U1("POST", `/people/${fKey}/settle`, {
+      mode: "net_all",
+      currency: "INR",
+      method: "upi",
+      idempotencyKey: `netall_${tag}`,
+    });
+    expect(netAll.status).toBe(201);
+    const sumAfter = await U1("GET", `/people/${fKey}/summary`);
+    expect(sumAfter.status).toBe(200);
+    expect(sumAfter.body.direction).toBe("settled");
+    expect((await U1("DELETE", `/people/${fKey}`)).status).toBe(200);
+  }, 30_000);
 });

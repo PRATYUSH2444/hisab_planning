@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type * as React from "react";
 import { cn } from "../lib/format";
 import { Avatar } from "./Avatar";
 
@@ -27,14 +28,14 @@ export function Button({
       disabled={disabled}
       onClick={onClick}
       className={cn(
-        "inline-flex min-h-12 items-center justify-center gap-2 whitespace-nowrap rounded-[14px] px-4 text-sm font-bold transition duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 motion-reduce:active:scale-100",
+        "inline-flex min-h-12 min-w-0 items-center justify-center gap-2 whitespace-nowrap rounded-[14px] px-3 sm:px-4 text-sm font-bold transition duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 motion-reduce:active:scale-100",
         variant === "primary" && "bg-ink text-canvas hover:opacity-90",
         variant === "secondary" && "border border-line bg-surface text-ink hover:border-ink/40",
         variant === "ghost" && (danger ? "text-owe-600 hover:bg-owe-50" : "text-ink hover:bg-surface"),
         className,
       )}
     >
-      {icon}
+      {icon && <span className="shrink-0">{icon}</span>}
       <span className="truncate">{children}</span>
     </button>
   );
@@ -45,6 +46,11 @@ export function IconButton({
   variant = "secondary",
   children,
   onClick,
+  onPointerDown,
+  onPointerUp,
+  onPointerLeave,
+  onPointerCancel,
+  onContextMenu,
   disabled,
   className,
 }: {
@@ -52,6 +58,11 @@ export function IconButton({
   variant?: "primary" | "secondary" | "ghost";
   children: ReactNode;
   onClick?: () => void;
+  onPointerDown?: () => void;
+  onPointerUp?: () => void;
+  onPointerLeave?: () => void;
+  onPointerCancel?: () => void;
+  onContextMenu?: (e: React.MouseEvent<HTMLButtonElement>) => void;
   disabled?: boolean;
   className?: string;
 }) {
@@ -61,8 +72,13 @@ export function IconButton({
       aria-label={ariaLabel}
       disabled={disabled}
       onClick={onClick}
+      onPointerDown={onPointerDown}
+      onPointerUp={onPointerUp}
+      onPointerLeave={onPointerLeave}
+      onPointerCancel={onPointerCancel}
+      onContextMenu={onContextMenu}
       className={cn(
-        "inline-flex size-12 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-[14px] transition duration-150 ease-out active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45",
+        "inline-flex size-12 min-h-12 min-w-12 shrink-0 items-center justify-center rounded-[14px] transition duration-150 ease-out active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45 motion-reduce:active:scale-100",
         variant === "primary" && "bg-ink text-canvas hover:opacity-90",
         variant === "secondary" && "border border-line bg-surface text-ink hover:border-ink/40",
         variant === "ghost" && "text-ink hover:bg-surface",
@@ -72,6 +88,26 @@ export function IconButton({
       {children}
     </button>
   );
+}
+
+export function HeroCard({ children, className }: { children: ReactNode; className?: string }) {
+  return (
+    <div className={cn("min-w-0 overflow-hidden rounded-[20px] border border-line bg-surface p-4 shadow-card", className)}>
+      {children}
+    </div>
+  );
+}
+
+export function SectionLabel({ children, className }: { children: ReactNode; className?: string }) {
+  return (
+    <p className={cn("text-[12px] font-semibold uppercase leading-4 tracking-[0.06em] text-muted", className)}>
+      {children}
+    </p>
+  );
+}
+
+export function Skeleton({ className }: { className?: string }) {
+  return <div aria-hidden="true" className={cn("animate-pulse rounded bg-canvas", className)} />;
 }
 
 export function MetaChip({
@@ -151,7 +187,7 @@ export function SegmentedControl<T extends string>({
             aria-selected={active}
             onClick={() => onChange(o.value)}
             className={cn(
-              "inline-flex min-h-10 items-center justify-center gap-1 whitespace-nowrap rounded-[10px] px-1.5 text-xs font-bold transition duration-150",
+              "inline-flex min-h-10 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[10px] px-1.5 text-xs font-bold transition duration-150",
               active ? "bg-ink text-canvas shadow-card" : "text-muted hover:text-ink",
             )}
           >
@@ -171,25 +207,43 @@ export function SegmentedControl<T extends string>({
 export function ListRow({
   avatarId,
   avatarName,
+  leadingIcon,
   title,
   meta,
   right,
   onClick,
+  onPointerDown,
+  onPointerUp,
+  onPointerLeave,
+  onPointerCancel,
+  onContextMenu,
   ariaLabel,
   className,
 }: {
-  avatarId: string;
-  avatarName: string;
+  avatarId?: string;
+  avatarName?: string;
+  leadingIcon?: ReactNode;
   title: ReactNode;
   meta: ReactNode;
   right: ReactNode;
   onClick?: () => void;
+  onPointerDown?: () => void;
+  onPointerUp?: () => void;
+  onPointerLeave?: () => void;
+  onPointerCancel?: () => void;
+  onContextMenu?: (e: React.MouseEvent<HTMLElement>) => void;
   ariaLabel?: string;
   className?: string;
 }) {
   const inner = (
     <>
-      <Avatar id={avatarId} name={avatarName} size="md" />
+      {leadingIcon ? (
+        <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full border border-line bg-canvas text-ink">
+          {leadingIcon}
+        </span>
+      ) : (
+        <Avatar id={avatarId ?? ""} name={avatarName ?? ""} size="md" />
+      )}
       <div className="min-w-0 flex-1 text-left">
         <p className="truncate text-[15px] font-semibold leading-[22px] text-ink">{title}</p>
         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[13px] font-medium leading-[18px] text-muted">
@@ -205,6 +259,11 @@ export function ListRow({
       <button
         type="button"
         onClick={onClick}
+        onPointerDown={onPointerDown}
+        onPointerUp={onPointerUp}
+        onPointerLeave={onPointerLeave}
+        onPointerCancel={onPointerCancel}
+        onContextMenu={onContextMenu}
         aria-label={ariaLabel}
         className={cn("flex min-h-16 w-full items-center gap-3 px-4 py-3 transition hover:bg-canvas/60", className)}
       >
@@ -212,7 +271,18 @@ export function ListRow({
       </button>
     );
   }
-  return <div className={cn("flex min-h-16 items-center gap-3 px-4 py-3", className)}>{inner}</div>;
+  return (
+    <div
+      onPointerDown={onPointerDown}
+      onPointerUp={onPointerUp}
+      onPointerLeave={onPointerLeave}
+      onPointerCancel={onPointerCancel}
+      onContextMenu={onContextMenu}
+      className={cn("flex min-h-16 items-center gap-3 px-4 py-3", className)}
+    >
+      {inner}
+    </div>
+  );
 }
 
 export function Segmented<T extends string>({

@@ -19,6 +19,7 @@ const SIZES = {
   xs: "size-6 text-[10px]",
   sm: "size-8 text-[11px]",
   md: "size-10 text-sm",
+  avatar48: "size-12 text-base",
   lg: "size-14 text-lg",
   xl: "size-20 text-2xl",
 };
@@ -27,6 +28,7 @@ const EMOJI_SIZES = {
   xs: "text-xs",
   sm: "text-base",
   md: "text-xl",
+  avatar48: "text-2xl",
   lg: "text-3xl",
   xl: "text-4xl",
 };
@@ -36,14 +38,17 @@ export function Avatar({
   name,
   avatar,
   size = "md",
+  shape = "square",
   className,
 }: {
   id: string;
   name: string;
   avatar?: string | null;
   size?: keyof typeof SIZES;
+  shape?: "square" | "circle";
   className?: string;
 }) {
+  const radiusClass = shape === "circle" ? "rounded-full" : "rounded-md";
   if (avatar && avatar.includes(":")) {
     const idx = avatar.indexOf(":");
     const emoji = avatar.slice(0, idx);
@@ -52,14 +57,28 @@ export function Avatar({
       <span
         aria-hidden="true"
         style={{ backgroundColor: bg }}
-        className={cn("inline-flex shrink-0 select-none items-center justify-center rounded-md border border-line/40 shadow-inner", SIZES[size], className)}
+        className={cn(
+          "inline-flex shrink-0 select-none items-center justify-center border border-line/40 shadow-inner",
+          radiusClass,
+          SIZES[size],
+          className,
+        )}
       >
         <span className={cn("leading-none select-none", EMOJI_SIZES[size])}>{emoji}</span>
       </span>
     );
   }
   return (
-    <span aria-hidden="true" className={cn("inline-flex shrink-0 select-none items-center justify-center rounded-md font-bold", tone(id), SIZES[size], className)}>
+    <span
+      aria-hidden="true"
+      className={cn(
+        "inline-flex shrink-0 select-none items-center justify-center font-bold",
+        radiusClass,
+        tone(id),
+        SIZES[size],
+        className,
+      )}
+    >
       {initials(name)}
     </span>
   );

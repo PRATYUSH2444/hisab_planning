@@ -1,4 +1,4 @@
-import { useCreatePayLink, useLogNudge } from "@hisab/api-client";
+import { useCreatePayLink, useLogNudge, usePeopleNudge } from "@hisab/api-client";
 import {
   buildWhatsAppUrl,
   formatMoney,
@@ -10,6 +10,7 @@ import {
 import {
   ArrowsClockwiseIcon,
   BellIcon,
+  ChatTextIcon,
   CheckIcon,
   CopyIcon,
   LinkSimpleIcon,
@@ -17,8 +18,8 @@ import {
 } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Sheet } from "./feedback";
-import { Segmented } from "./controls";
+import { Button, MetaChip, Segmented } from "./controls";
+import { ErrorNote, Sheet, showSnackbar } from "./feedback";
 import { PrimaryButton } from "./Screen";
 
 const SCENARIOS: NudgeScenario[] = ["friendly_ask", "gentle_second", "final_headsup", "thank_you"];
@@ -34,6 +35,10 @@ export function NudgeSheet({
   amountMinor,
   context,
   lastNudgeAt,
+  nudgeCount7d = 0,
+  nudgeCap7d = 3,
+  autoRemindEveryDays = null,
+  friendPhone = null,
 }: {
   open: boolean;
   onClose: () => void;
@@ -43,9 +48,14 @@ export function NudgeSheet({
   amountMinor: number;
   context?: string;
   lastNudgeAt: number | null;
+  nudgeCount7d?: number;
+  nudgeCap7d?: number;
+  autoRemindEveryDays?: number | null;
+  friendPhone?: string | null;
 }) {
   const { t, i18n } = useTranslation();
   const logNudge = useLogNudge();
+  const peopleNudge = usePeopleNudge(friendKey);
   const createPayLink = useCreatePayLink();
 
   const [scenario, setScenario] = useState<NudgeScenario>(() => (lastNudgeAt ? "gentle_second" : "friendly_ask"));
@@ -58,6 +68,8 @@ export function NudgeSheet({
 
   const amountText = formatMoney(Math.abs(amountMinor), currency, nudgeLang === "hi" ? "hi" : "en");
   const nudgedWithin24h = Boolean(lastNudgeAt && Date.now() - lastNudgeAt < 24 * 60 * 60 * 1000);
+  const remaining7d = Math.max(0, nudgeCap7d - nudgeCount7d);
+  const capReached = remaining7d === 0;
 
   // Automatically prepare a Pay Link when opening for ask/reminder so recipients can settle with 1 tap
   useEffect(() => {
@@ -90,43 +102,85 @@ export function NudgeSheet({
     );
   }, [open, scenario, tone, nudgeLang, friendName, amountText, context, payLinkUrl, seed]);
 
-  const recordNudge = (channel: "whatsapp" | "copy" | "remind_later") => {
+  const sendTrackedNudge = (channel: "whatsapp" | "sms" | "copy", onDone?: () => void) => {
+    if (capReached || peopleNudge.isPending) return;
+    peopleNudge.mutate(
+      {
+        tone,
+        scenario,
+        lang: nudgeLang,
+        channel,
+        currency,
+        amountMinor: Math.abs(amountMinor) > 0 ? Math.abs(amountMinor) : undefined,
+      },
+      {
+        onSuccess: (res) => {
+          onDone?.();
+          if (channel === "whatsapp") {
+            const url = res.whatsappUrl ?? buildWhatsAppUrl(message);
+            window.open(url, "_blank", "noopener,noreferrer");
+            onClose();
+          } else if (channel === "sms") {
+            const digits = (friendPhone ?? "").replace(/\D/g, "");
+            const url = res.smsUrl ?? (digits ? `sms:${digits}?body=${encodeURIComponent(message)}` : `sms:?body=${encodeURIComponent(message)}`);
+            window.open(url, "_self");
+            onClose();
+          } else {
+            showSnackbar({ message: t("nudge.copied") });
+          }
+        },
+      },
+    );
+  };
+
+  const handleCopy = async () => {
+    await navigator.clipboard?.writeText(message).catch(() => {});
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+    sendTrackedNudge("copy");
+  };
+
+  const handleWhatsApp = () => sendTrackedNudge("whatsapp");
+  const handleSms = () => sendTrackedNudge("sms");
+
+  const handleScheduleEvery3Days = () => {
+    peopleNudge.mutate(
+      { tone, lang: nudgeLang, channel: "schedule", autoEveryDays: 3 },
+      {
+        onSuccess: () => {
+          showSnackbar({ message: t("friendsDetail.nudgeScheduledToast") });
+        },
+      },
+    );
+  };
+
+  const handleRemindLater = () => {
     logNudge.mutate({
       friendKey,
       scenario,
       tone,
       lang: nudgeLang,
-      channel,
+      channel: "remind_later",
       currency,
       amount: Math.abs(amountMinor) > 0 ? Math.abs(amountMinor) : undefined,
-      remindLaterHours: channel === "remind_later" ? 24 : undefined,
+      remindLaterHours: 24,
     });
-  };
-
-  const handleCopy = async () => {
-    await navigator.clipboard?.writeText(message).catch(() => {});
-    recordNudge("copy");
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
-  };
-
-  const handleWhatsApp = () => {
-    recordNudge("whatsapp");
-    window.open(buildWhatsAppUrl(message), "_blank", "noopener,noreferrer");
-    onClose();
-  };
-
-  const handleRemindLater = () => {
-    recordNudge("remind_later");
     onClose();
   };
 
   return (
     <Sheet open={open} onClose={onClose} label={t("nudge.title")}>
       <div className="space-y-4">
-        <div>
-          <h2 className="text-lg font-extrabold tracking-tight text-ink">{t("nudge.title")}</h2>
-          <p className="text-xs text-muted">{t("nudge.subtitle")}</p>
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h2 className="text-lg font-extrabold tracking-tight text-ink">{t("nudge.title")}</h2>
+            <p className="text-xs text-muted">{t("nudge.subtitle")}</p>
+          </div>
+          <MetaChip tone={capReached ? "coral" : "amber"}>
+            {capReached
+              ? t("friendsDetail.nudgeCapReached")
+              : t("friendsDetail.nudgeCapLeft", { remaining: remaining7d, cap: nudgeCap7d })}
+          </MetaChip>
         </div>
 
         {nudgedWithin24h && (
@@ -211,18 +265,45 @@ export function NudgeSheet({
           />
         </div>
 
-        <div className="grid grid-cols-2 gap-2.5">
-          <button
-            type="button"
-            onClick={handleCopy}
-            className="inline-flex min-h-12 items-center justify-center gap-2 rounded-md border border-line bg-canvas px-4 text-sm font-bold text-ink transition hover:border-ink"
+        <ErrorNote error={peopleNudge.error ?? logNudge.error} />
+
+        <div className="flex items-center justify-between gap-2 rounded-[14px] border border-line bg-canvas px-3.5 py-2.5">
+          <div className="flex items-center gap-2 text-xs font-semibold text-ink">
+            <BellIcon size={18} weight="regular" className="text-saffron-400" />
+            <span>{t("friendsDetail.nudgeAutoLabel")}</span>
+          </div>
+          <Button
+            variant="secondary"
+            disabled={peopleNudge.isPending || Boolean(autoRemindEveryDays)}
+            onClick={handleScheduleEvery3Days}
+            className="min-h-10 px-3 text-xs"
           >
-            {copied ? <CheckIcon size={18} weight="bold" className="text-owed-700" /> : <CopyIcon size={18} weight="bold" />}
-            {copied ? t("nudge.copied") : t("nudge.copy")}
-          </button>
-          <PrimaryButton onClick={handleWhatsApp}>
-            <WhatsappLogoIcon size={18} weight="bold" />
-            {t("nudge.whatsapp")}
+            {autoRemindEveryDays ? t("friendsDetail.nudgeAutoActive") : t("friendsDetail.nudgeAutoEnable")}
+          </Button>
+        </div>
+
+        <div className="space-y-2">
+          <div className="grid grid-cols-2 gap-2">
+            <Button
+              variant="secondary"
+              disabled={capReached || peopleNudge.isPending}
+              onClick={handleCopy}
+              icon={copied ? <CheckIcon size={20} weight="regular" /> : <CopyIcon size={20} weight="regular" />}
+            >
+              {copied ? t("nudge.copied") : t("nudge.copy")}
+            </Button>
+            <Button
+              variant="secondary"
+              disabled={capReached || peopleNudge.isPending}
+              onClick={handleSms}
+              icon={<ChatTextIcon size={20} weight="regular" />}
+            >
+              {t("friendsDetail.nudgeSms")}
+            </Button>
+          </div>
+          <PrimaryButton disabled={capReached || peopleNudge.isPending} onClick={handleWhatsApp}>
+            <WhatsappLogoIcon size={20} weight="regular" />
+            <span>{t("nudge.whatsapp")}</span>
           </PrimaryButton>
         </div>
       </div>

@@ -404,3 +404,58 @@ export function OverflowMenu({
     </Sheet>
   );
 }
+
+export function MilestoneConfetti({ trigger }: { trigger: boolean }) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const firedRef = useRef(false);
+
+  useEffect(() => {
+    if (!trigger || firedRef.current || typeof window === "undefined") return;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    firedRef.current = true;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    const colors = ["#f59e0b", "#10b981", "#fafafa", "#fbbf24"];
+    const pieces = Array.from({ length: 42 }, (_, i) => ({
+      x: canvas.width * (0.2 + 0.6 * ((i * 19) % 100) / 100),
+      y: canvas.height * 0.25,
+      vx: (((i * 37) % 10) - 5) * 1.4,
+      vy: -(((i * 13) % 7) + 4),
+      size: 5 + (i % 5),
+      color: colors[i % colors.length]!,
+      alpha: 1,
+    }));
+    let raf = 0;
+    const step = () => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      let anyVisible = false;
+      for (const p of pieces) {
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vy += 0.28;
+        p.alpha -= 0.015;
+        if (p.alpha <= 0) continue;
+        anyVisible = true;
+        ctx.globalAlpha = Math.max(0, p.alpha);
+        ctx.fillStyle = p.color;
+        ctx.fillRect(p.x, p.y, p.size, p.size * 0.6);
+      }
+      if (anyVisible) raf = requestAnimationFrame(step);
+      else ctx.clearRect(0, 0, canvas.width, canvas.height);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [trigger]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      aria-hidden="true"
+      className="pointer-events-none fixed inset-0 z-[120]"
+    />
+  );
+}
