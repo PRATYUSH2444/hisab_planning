@@ -1078,5 +1078,158 @@ export interface MySpendSummary {
   totalSpentAllTimeByCurrency: Record<string, number>;
 }
 
+// ---------------------------------------------------------------------------
+// People / Friend Detail Upgraded API Contracts
+// ---------------------------------------------------------------------------
+
+export type FriendDirection = "owed" | "owe" | "settled";
+
+export interface PeopleBreakdownItem {
+  id: string;
+  kind: "group" | "udhaar" | "chai";
+  title: string;
+  subtitle: string | null;
+  currency: string;
+  /** Positive means friend owes viewer; negative means viewer owes friend. */
+  amountMinor: number;
+  refId: string;
+  linkTo: string;
+  dueDate: string | null;
+  confirmed: boolean;
+  status: string;
+  tag: string | null;
+}
+
+export interface PeopleActivityItem {
+  id: string;
+  type: "expense" | "settlement" | "udhaar" | "chai" | "nudge" | "claim";
+  title: string;
+  subtitle: string | null;
+  currency: string | null;
+  /** Signed impact from viewer perspective when applicable; null if informational. */
+  amountMinor: number | null;
+  createdAt: number;
+  refType: "expense" | "settlement" | "loan" | "nudge" | "claim" | "friend_activity";
+  refId: string;
+  tripId: string | null;
+  linkTo: string | null;
+  editable: boolean;
+  deletable: boolean;
+}
+
+export interface PeopleUdhaarItem {
+  loanId: string;
+  currency: string;
+  principal: number;
+  netMinor: number;
+  repaidMinor: number;
+  forgivenMinor: number;
+  note: string | null;
+  date: string;
+  dueDate: string | null;
+  confirmed: boolean;
+  canConfirm: boolean;
+  viewerRole: "lender" | "borrower";
+  status: LoanStatus;
+  tag: string | null;
+}
+
+export interface PeopleBaariSuggestion {
+  payerMemberId: string;
+  payerIsViewer: boolean;
+  payerName: string;
+  suggestedAmountMinor: number;
+  currency: string;
+  tripId: string | null;
+  tripName: string | null;
+}
+
+export interface PeopleSummary {
+  friendKey: string;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  userId: string | null;
+  avatar: string | null;
+  upiId: string | null;
+  contactId: string | null;
+  nets: Record<string, number>;
+  primaryCurrency: string;
+  primaryAmountMinor: number;
+  direction: FriendDirection;
+  groupsCount: number;
+  udhaarCount: number;
+  chaiCount: number;
+  counts: {
+    breakdown: number;
+    activity: number;
+    udhaar: number;
+  };
+  lastNudgedAt: number | null;
+  nudgeCount7d: number;
+  nudgeCap7d: number;
+  lastSettledDaysAgo: number | null;
+  usuallyPaysDays: number | null;
+  pinned: boolean;
+  muted: boolean;
+  note: string | null;
+  baariDismissedUntil: number | null;
+  autoRemindEveryDays: number | null;
+  baari: PeopleBaariSuggestion | null;
+  pendingClaims: PayClaim[];
+  permissions: {
+    canSettle: boolean;
+    canNudge: boolean;
+    canRemove: boolean;
+    outstandingCount: number;
+  };
+}
+
+export const PEOPLE_SETTLE_MODES = ["single", "net_all", "partial"] as const;
+export type PeopleSettleMode = (typeof PEOPLE_SETTLE_MODES)[number];
+
+export const peopleSettleInputSchema = z.object({
+  mode: z.enum(PEOPLE_SETTLE_MODES),
+  currency: currencySchema,
+  amountMinor: minorAmountSchema.optional(),
+  tripId: z.string().min(1).max(80).optional(),
+  method: z.enum(PAYMENT_METHODS).default("upi"),
+  note: z.string().trim().max(140).nullable().optional(),
+  idempotencyKey: z.string().min(6).max(120).optional(),
+});
+export type PeopleSettleInput = z.infer<typeof peopleSettleInputSchema>;
+
+export const peopleNudgeInputSchema = z.object({
+  tone: z.enum(NUDGE_TONES).default("friendly"),
+  scenario: z.enum(NUDGE_SCENARIOS).optional(),
+  lang: z.enum(NUDGE_LANGS).default("en"),
+  channel: z.enum(["whatsapp", "sms", "copy", "schedule"]).default("whatsapp"),
+  currency: currencySchema.optional(),
+  amountMinor: minorAmountSchema.optional(),
+  autoEveryDays: z.number().int().min(1).max(30).nullable().optional(),
+});
+export type PeopleNudgeInput = z.infer<typeof peopleNudgeInputSchema>;
+
+export const peoplePatchInputSchema = z.object({
+  name: z.string().trim().min(1).max(80).optional(),
+  email: z.string().trim().email().max(160).nullable().optional(),
+  phone: z.string().trim().max(30).nullable().optional(),
+  pinned: z.boolean().optional(),
+  muted: z.boolean().optional(),
+  note: z.string().trim().max(300).nullable().optional(),
+  baariDismissedUntil: z.number().int().nullable().optional(),
+});
+export type PeoplePatchInput = z.infer<typeof peoplePatchInputSchema>;
+
+export const peopleBaariApplyInputSchema = z.object({
+  currency: currencySchema,
+  amountMinor: minorAmountSchema,
+  tripId: z.string().min(1).max(80).nullable().optional(),
+  note: z.string().trim().max(140).optional(),
+  idempotencyKey: z.string().min(6).max(120).optional(),
+});
+export type PeopleBaariApplyInput = z.infer<typeof peopleBaariApplyInputSchema>;
+
+
 
 

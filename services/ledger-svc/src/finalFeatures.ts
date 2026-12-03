@@ -412,7 +412,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     const rows = await db
       .select()
       .from(userContacts)
-      .where(eq(userContacts.userId, userId))
+      .where(and(eq(userContacts.userId, userId), isNull(userContacts.deletedAt)))
       .orderBy(asc(userContacts.name));
 
     const emails = rows.map((r) => r.email?.toLowerCase()).filter((e): e is string => Boolean(e));
@@ -495,7 +495,10 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     const userId = requireUserId(c);
     const id = c.req.param("id");
     const db = await getDb();
-    await db.delete(userContacts).where(and(eq(userContacts.id, id), eq(userContacts.userId, userId)));
+    await db
+      .update(userContacts)
+      .set({ deletedAt: Date.now() })
+      .where(and(eq(userContacts.id, id), eq(userContacts.userId, userId), isNull(userContacts.deletedAt)));
     return c.json({ ok: true });
   });
 

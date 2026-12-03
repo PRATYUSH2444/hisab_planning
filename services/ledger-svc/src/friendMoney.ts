@@ -66,7 +66,7 @@ import { materializeFixedRecurringForTrips } from "./phase5";
 import { ensureCanonicalPublicLink, publicLinkPath, sealShareToken, unsealShareToken } from "./publicLinkHelpers";
 import { createSignedKeyUrl, getReceiptBytes } from "./receiptVault";
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+export const DAY_MS = 24 * 60 * 60 * 1000;
 const UNDO_WINDOW_MS = 7 * DAY_MS;
 
 export async function runWithIdempotency<T extends Record<string, unknown>>(
@@ -118,7 +118,7 @@ export function clientIpFromReq(c: { req: { header: (k: string) => string | unde
   return c.req.header("cf-connecting-ip") || c.req.header("x-real-ip") || "unknown";
 }
 
-async function loadLoansForUser(userId: string, viewerEmail: string | null) {
+export async function loadLoansForUser(userId: string, viewerEmail: string | null) {
   const db = await getDb();
   const emailLower = viewerEmail?.trim().toLowerCase() ?? null;
   const condition = emailLower
@@ -364,6 +364,7 @@ export async function loadViewerFriendContext(viewerUserId: string) {
       dueDate: l.dueDate,
       confirmedByCounterparty: l.confirmedByCounterparty,
       status: l.status,
+      tag: l.tag,
     };
   });
 
@@ -389,7 +390,7 @@ export async function loadViewerFriendContext(viewerUserId: string) {
   const [nudges, claims, contacts] = await Promise.all([
     db.select().from(nudgeLogs).where(eq(nudgeLogs.fromUserId, viewerUserId)).orderBy(desc(nudgeLogs.createdAt)),
     db.select().from(payClaims).where(eq(payClaims.toUserId, viewerUserId)).orderBy(desc(payClaims.createdAt)),
-    db.select().from(userContacts).where(eq(userContacts.userId, viewerUserId)),
+    db.select().from(userContacts).where(and(eq(userContacts.userId, viewerUserId), isNull(userContacts.deletedAt))),
   ]);
 
   if (contacts.length > 0) {
@@ -1148,6 +1149,10 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
       title: "Udhaar confirmed",
       body: `${viewer.name} confirmed the ${formatMoney(row.principal, row.currency, "en")} Udhaar.`,
     });
+    publishSyncEvent(
+      [userId, row.lenderUserId, row.borrowerUserId].filter((u): u is string => Boolean(u)),
+      { kind: "friend", resourceId: id, action: "FRIEND_BALANCE_UPDATED" },
+    );
     return c.json({ ok: true, status: "active" });
   });
 
@@ -1289,6 +1294,10 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
             : `${viewer.name} logged ${formatMoney(raw.amount, row.currency, "en")} repayment. Open Hisab to confirm receipt.`,
         });
       }
+      publishSyncEvent(
+        [userId, row.lenderUserId, row.borrowerUserId].filter((u): u is string => Boolean(u)),
+        { kind: "friend", resourceId: id, action: "FRIEND_BALANCE_UPDATED" },
+      );
 
       return { status: 201, body: { id: repId, status: repStatus, loanStatus: nextLoanStatus } };
     });
@@ -1347,6 +1356,10 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
         body: `Your ${formatMoney(rep.amount, row.currency, "en")} repayment was confirmed.`,
       });
     }
+    publishSyncEvent(
+      [userId, row.lenderUserId, row.borrowerUserId].filter((u): u is string => Boolean(u)),
+      { kind: "friend", resourceId: row.id, action: "FRIEND_BALANCE_UPDATED" },
+    );
 
     return c.json({ ok: true, status: "confirmed", loanStatus: nextStatus });
   });

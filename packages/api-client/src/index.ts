@@ -33,6 +33,14 @@ import type {
   OcrReceiptResult,
   PayClaimInput,
   PaymentMethod,
+  PeopleActivityItem,
+  PeopleBaariApplyInput,
+  PeopleBreakdownItem,
+  PeopleNudgeInput,
+  PeoplePatchInput,
+  PeopleSettleInput,
+  PeopleSummary,
+  PeopleUdhaarItem,
   PlaceSuggestion,
   PublicClaimDetail,
   PublicCollectionDetail,
@@ -93,7 +101,18 @@ export const queryClient = new QueryClient({
 
 export async function api<T>(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {};
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    if (
+      method === "POST" &&
+      typeof body === "object" &&
+      body !== null &&
+      "idempotencyKey" in body &&
+      typeof (body as { idempotencyKey?: unknown }).idempotencyKey === "string"
+    ) {
+      headers["Idempotency-Key"] = (body as { idempotencyKey: string }).idempotencyKey;
+    }
+  }
   if (authToken) headers.Authorization = `Bearer ${authToken}`;
 
   const runFetch = () =>
@@ -234,6 +253,7 @@ function refresh(tripId?: string) {
     queryClient.invalidateQueries({ queryKey: ["friends"] }),
     queryClient.invalidateQueries({ queryKey: ["friendLedgers"] }),
     queryClient.invalidateQueries({ queryKey: ["friendDetail"] }),
+    queryClient.invalidateQueries({ queryKey: ["people"] }),
     queryClient.invalidateQueries({ queryKey: ["contacts"] }),
     queryClient.invalidateQueries({ queryKey: ["collections"] }),
     queryClient.invalidateQueries({ queryKey: ["collection"] }),
@@ -1280,7 +1300,9 @@ export function subscribeRealtimeSync(onEvent?: (ev: SyncEventPayload) => void):
     } else if (ev.kind === "friend") {
       void queryClient.invalidateQueries({ queryKey: ["friendLedgers"] });
       void queryClient.invalidateQueries({ queryKey: ["friendDetail"] });
+      void queryClient.invalidateQueries({ queryKey: ["people"] });
       void queryClient.invalidateQueries({ queryKey: ["loans"] });
+      void queryClient.invalidateQueries({ queryKey: ["activity"] });
     } else if (ev.kind === "notification") {
       void queryClient.invalidateQueries({ queryKey: ["collections"] });
       void queryClient.invalidateQueries({ queryKey: ["trips"] });
@@ -1394,3 +1416,167 @@ export function useMySpend() {
     queryFn: () => api<MySpendSummary>("GET", "/ledger/my-spend"),
   });
 }
+
+// ---------------------------------------------------------------------------
+// People / Upgraded Friend Detail Hooks
+// ---------------------------------------------------------------------------
+
+export function usePeopleSummary(friendKey: string | undefined) {
+  return useQuery({
+    queryKey: ["people", "summary", friendKey],
+    queryFn: () => api<PeopleSummary>("GET", `/people/${encodeURIComponent(friendKey!)}/summary`),
+    enabled: Boolean(friendKey),
+  });
+}
+
+export function usePeopleBreakdown(friendKey: string | undefined) {
+  return useQuery({
+    queryKey: ["people", "breakdown", friendKey],
+    queryFn: () => api<PeopleBreakdownItem[]>("GET", `/people/${encodeURIComponent(friendKey!)}/breakdown`),
+    enabled: Boolean(friendKey),
+  });
+}
+
+export function usePeopleActivity(
+  friendKey: string | undefined,
+  opts?: { cursor?: string; q?: string; type?: string; limit?: number },
+) {
+  const qs = new URLSearchParams();
+  if (opts?.cursor) qs.set("cursor", opts.cursor);
+  if (opts?.q) qs.set("q", opts.q);
+  if (opts?.type && opts.type !== "all") qs.set("type", opts.type);
+  if (opts?.limit) qs.set("limit", String(opts.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return useQuery({
+    queryKey: ["people", "activity", friendKey, opts?.cursor ?? "", opts?.q ?? "", opts?.type ?? "all"],
+    queryFn: () =>
+      api<{ items: PeopleActivityItem[]; nextCursor: string | null; totalCount: number }>(
+        "GET",
+        `/people/${encodeURIComponent(friendKey!)}/activity${suffix}`,
+      ),
+    enabled: Boolean(friendKey),
+  });
+}
+
+export function usePeopleUdhaar(friendKey: string | undefined) {
+  return useQuery({
+    queryKey: ["people", "udhaar", friendKey],
+    queryFn: () => api<PeopleUdhaarItem[]>("GET", `/people/${encodeURIComponent(friendKey!)}/udhaar`),
+    enabled: Boolean(friendKey),
+  });
+}
+
+export function usePeopleSettle(friendKey: string) {
+  return useMutation({
+    mutationFn: (input: PeopleSettleInput) =>
+      api<{ ok: boolean; mode: string; currency: string; settledMinor: number; settlementIds: string[]; repaymentIds: string[] }>(
+        "POST",
+        `/people/${encodeURIComponent(friendKey)}/settle`,
+        { ...input, idempotencyKey: input.idempotencyKey ?? makeIdemKey() },
+      ),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function usePeopleNudge(friendKey: string) {
+  return useMutation({
+    mutationFn: (input: PeopleNudgeInput) =>
+      api<{
+        ok: boolean;
+        id?: string;
+        message?: string;
+        whatsappUrl?: string;
+        smsUrl?: string;
+        payLink?: string | null;
+        lastNudgedAt?: number;
+        nudgeCount7d?: number;
+        remaining7d?: number;
+        scheduled?: boolean;
+      }>("POST", `/people/${encodeURIComponent(friendKey)}/nudge`, input),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function usePeoplePatch(friendKey: string) {
+  return useMutation({
+    mutationFn: (patch: PeoplePatchInput) =>
+      api<{ ok: boolean }>("PATCH", `/people/${encodeURIComponent(friendKey)}`, patch),
+    onMutate: async (patch) => {
+      await queryClient.cancelQueries({ queryKey: ["people", "summary", friendKey] });
+      const prev = queryClient.getQueryData<PeopleSummary>(["people", "summary", friendKey]);
+      if (prev) {
+        queryClient.setQueryData<PeopleSummary>(["people", "summary", friendKey], {
+          ...prev,
+          ...(patch.name !== undefined ? { name: patch.name } : {}),
+          ...(patch.email !== undefined ? { email: patch.email } : {}),
+          ...(patch.phone !== undefined ? { phone: patch.phone } : {}),
+          ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
+          ...(patch.muted !== undefined ? { muted: patch.muted } : {}),
+          ...(patch.note !== undefined ? { note: patch.note } : {}),
+          ...(patch.baariDismissedUntil !== undefined
+            ? { baariDismissedUntil: patch.baariDismissedUntil, baari: null }
+            : {}),
+        });
+      }
+      return { prev };
+    },
+    onError: (_err, _patch, ctx) => {
+      if (ctx?.prev) queryClient.setQueryData(["people", "summary", friendKey], ctx.prev);
+    },
+    onSettled: () => refresh(),
+  });
+}
+
+export function usePeopleRemove() {
+  return useMutation({
+    mutationFn: (friendKey: string) =>
+      api<{ ok: boolean }>("DELETE", `/people/${encodeURIComponent(friendKey)}`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function usePeopleBaariApply(friendKey: string) {
+  return useMutation({
+    mutationFn: (input: PeopleBaariApplyInput) =>
+      api<{ ok: boolean; kind: "expense" | "chai"; id: string; tripId?: string }>(
+        "POST",
+        `/people/${encodeURIComponent(friendKey)}/baari-apply`,
+        { ...input, idempotencyKey: input.idempotencyKey ?? makeIdemKey() },
+      ),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useDeletePeopleActivity(friendKey: string) {
+  return useMutation({
+    mutationFn: (itemId: string) =>
+      api<{ ok: boolean; undoUntil: number }>(
+        "DELETE",
+        `/people/${encodeURIComponent(friendKey)}/activity/${encodeURIComponent(itemId)}`,
+      ),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useRestorePeopleActivity(friendKey: string) {
+  return useMutation({
+    mutationFn: (itemId: string) =>
+      api<{ ok: boolean }>(
+        "POST",
+        `/people/${encodeURIComponent(friendKey)}/activity/${encodeURIComponent(itemId)}/restore`,
+      ),
+    onSuccess: () => refresh(),
+  });
+}
+
+export async function downloadPeopleStatement(friendKey: string, format: "csv" | "pdf"): Promise<Blob> {
+  const headers: Record<string, string> = {};
+  if (authToken) headers.Authorization = `Bearer ${authToken}`;
+  const res = await fetch(
+    `${apiBase}/people/${encodeURIComponent(friendKey)}/statement?format=${format}`,
+    { credentials: "include", headers },
+  );
+  if (!res.ok) throw new ApiError(res.status, "statement_download_failed");
+  return res.blob();
+}
+

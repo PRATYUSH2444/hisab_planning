@@ -438,6 +438,48 @@ CREATE INDEX IF NOT EXISTS settlements_to_idx ON settlements(to_member);
 CREATE INDEX IF NOT EXISTS settlements_deleted_idx ON settlements(trip_id, deleted_at);
 CREATE INDEX IF NOT EXISTS collections_trip_idx ON collections(trip_id);
 CREATE INDEX IF NOT EXISTS email_outbox_activity_idx ON email_outbox(activity_id);
+ALTER TABLE user_contacts ADD COLUMN IF NOT EXISTS pinned BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE user_contacts ADD COLUMN IF NOT EXISTS muted BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE user_contacts ADD COLUMN IF NOT EXISTS note TEXT;
+ALTER TABLE user_contacts ADD COLUMN IF NOT EXISTS last_nudged_at BIGINT;
+ALTER TABLE user_contacts ADD COLUMN IF NOT EXISTS nudge_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE user_contacts ADD COLUMN IF NOT EXISTS deleted_at BIGINT;
+CREATE TABLE IF NOT EXISTS friend_links (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES users(id),
+  friend_key TEXT NOT NULL,
+  pinned BOOLEAN NOT NULL DEFAULT false,
+  muted BOOLEAN NOT NULL DEFAULT false,
+  note TEXT,
+  last_nudged_at BIGINT,
+  nudge_count INTEGER NOT NULL DEFAULT 0,
+  baari_dismissed_until BIGINT,
+  auto_remind_every_days INTEGER,
+  auto_remind_max INTEGER NOT NULL DEFAULT 3,
+  auto_remind_sent INTEGER NOT NULL DEFAULT 0,
+  next_remind_at BIGINT,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
+  deleted_at BIGINT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS friend_links_owner_key_uq ON friend_links(owner_id, friend_key);
+CREATE INDEX IF NOT EXISTS friend_links_owner_pin_idx ON friend_links(owner_id, pinned);
+CREATE TABLE IF NOT EXISTS friend_activity (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES users(id),
+  friend_key TEXT NOT NULL,
+  type TEXT NOT NULL,
+  ref_type TEXT,
+  ref_id TEXT,
+  trip_id TEXT,
+  currency TEXT,
+  amount_minor BIGINT,
+  summary TEXT NOT NULL,
+  meta JSONB,
+  created_at BIGINT NOT NULL,
+  deleted_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS friend_activity_owner_friend_idx ON friend_activity(owner_id, friend_key, created_at);
 `;
 
 function sslOptionsForUrl(url: string): { ssl?: "require" } {

@@ -519,9 +519,65 @@ export const userContacts = pgTable(
     name: text("name").notNull(),
     email: text("email"),
     phone: text("phone"),
+    pinned: boolean("pinned").notNull().default(false),
+    muted: boolean("muted").notNull().default(false),
+    note: text("note"),
+    lastNudgedAt: bigint("last_nudged_at", { mode: "number" }),
+    nudgeCount: integer("nudge_count").notNull().default(0),
+    deletedAt: bigint("deleted_at", { mode: "number" }),
     createdAt: bigint("created_at", { mode: "number" }).notNull(),
   },
   (t) => [index("user_contacts_user_idx").on(t.userId)],
+);
+
+export const friendLinks = pgTable(
+  "friend_links",
+  {
+    id: text("id").primaryKey(),
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => users.id),
+    friendKey: text("friend_key").notNull(),
+    pinned: boolean("pinned").notNull().default(false),
+    muted: boolean("muted").notNull().default(false),
+    note: text("note"),
+    lastNudgedAt: bigint("last_nudged_at", { mode: "number" }),
+    nudgeCount: integer("nudge_count").notNull().default(0),
+    baariDismissedUntil: bigint("baari_dismissed_until", { mode: "number" }),
+    autoRemindEveryDays: integer("auto_remind_every_days"),
+    autoRemindMax: integer("auto_remind_max").notNull().default(3),
+    autoRemindSent: integer("auto_remind_sent").notNull().default(0),
+    nextRemindAt: bigint("next_remind_at", { mode: "number" }),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
+    deletedAt: bigint("deleted_at", { mode: "number" }),
+  },
+  (t) => [
+    uniqueIndex("friend_links_owner_key_uq").on(t.ownerId, t.friendKey),
+    index("friend_links_owner_pin_idx").on(t.ownerId, t.pinned),
+  ],
+);
+
+export const friendActivity = pgTable(
+  "friend_activity",
+  {
+    id: text("id").primaryKey(),
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => users.id),
+    friendKey: text("friend_key").notNull(),
+    type: text("type").notNull(),
+    refType: text("ref_type"),
+    refId: text("ref_id"),
+    tripId: text("trip_id"),
+    currency: text("currency"),
+    amountMinor: bigint("amount_minor", { mode: "number" }),
+    summary: text("summary").notNull(),
+    meta: jsonb("meta").$type<Record<string, unknown>>(),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    deletedAt: bigint("deleted_at", { mode: "number" }),
+  },
+  (t) => [index("friend_activity_owner_friend_idx").on(t.ownerId, t.friendKey, t.createdAt)],
 );
 
 export const expenseComments = pgTable(

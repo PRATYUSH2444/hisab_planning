@@ -8,12 +8,13 @@ import {
 } from "@hisab/contracts";
 import { activity, expenses, expenseShares, getDb, settlements, tripMembers, trips, users } from "@hisab/db";
 import { processNotificationEvent } from "@hisab/notify-svc";
-import { ApiError, attachErrorHandler, newId, readBody, requireUserId, type ServiceEnv } from "@hisab/service-kit";
+import { ApiError, attachErrorHandler, newId, publishSyncEvent, readBody, requireUserId, type ServiceEnv } from "@hisab/service-kit";
 import { loadTripForUser, loadTripMembers } from "@hisab/trip-svc";
 import { and, desc, eq, inArray, isNotNull, isNull, lt } from "drizzle-orm";
 import { Hono } from "hono";
 import { mountFinalFeaturesRoutes } from "./finalFeatures";
 import { mountFriendMoneyRoutes, runWithIdempotency } from "./friendMoney";
+import { emitFriendBalanceUpdated, mountPeopleRoutes } from "./peopleRoutes";
 import { mountPhase5Routes } from "./phase5";
 import {
   createSignedReceiptUrl,
@@ -203,6 +204,9 @@ export function createLedgerApp() {
         data,
         recipientUserIds: userIds,
       });
+      const audience = members.map((m) => m.userId).filter((u): u is string => Boolean(u));
+      publishSyncEvent(audience, { kind: "trip", resourceId: g.id, action: "expense_added" });
+      await emitFriendBalanceUpdated(audience);
       return { status: 201, body: { id } };
     });
     return c.json(idem.body, idem.status as 201);
@@ -275,6 +279,9 @@ export function createLedgerApp() {
       data,
       recipientUserIds: userIds,
     });
+    const audience = members.map((m) => m.userId).filter((u): u is string => Boolean(u));
+    publishSyncEvent(audience, { kind: "trip", resourceId: g.id, action: "expense_updated" });
+    await emitFriendBalanceUpdated(audience);
     return c.json({});
   });
 
@@ -325,6 +332,9 @@ export function createLedgerApp() {
       data,
       recipientUserIds: userIds,
     });
+    const audience = members.map((m) => m.userId).filter((u): u is string => Boolean(u));
+    publishSyncEvent(audience, { kind: "trip", resourceId: g.id, action: "expense_deleted" });
+    await emitFriendBalanceUpdated(audience);
     return c.json({});
   });
 
@@ -387,6 +397,9 @@ export function createLedgerApp() {
         data,
         recipientUserIds: [from.userId, to.userId].filter((u): u is string => Boolean(u)),
       });
+      const audience = members.map((m) => m.userId).filter((u): u is string => Boolean(u));
+      publishSyncEvent(audience, { kind: "trip", resourceId: g.id, action: "payment_added" });
+      await emitFriendBalanceUpdated(audience);
       return { status: 201, body: { id } };
     });
     return c.json(idem.body, idem.status as 201);
@@ -467,6 +480,9 @@ export function createLedgerApp() {
       data,
       recipientUserIds: [from?.userId, to?.userId].filter((u): u is string => Boolean(u)),
     });
+    const audience = members.map((m) => m.userId).filter((u): u is string => Boolean(u));
+    publishSyncEvent(audience, { kind: "trip", resourceId: g.id, action: "payment_deleted" });
+    await emitFriendBalanceUpdated(audience);
     return c.json({});
   });
 
@@ -570,6 +586,7 @@ export function createLedgerApp() {
   });
 
   mountFriendMoneyRoutes(app);
+  mountPeopleRoutes(app);
   mountPhase5Routes(app);
   mountFinalFeaturesRoutes(app);
 

@@ -42,7 +42,7 @@ import {
   users,
 } from "@hisab/db";
 import { notifyUsersDirect } from "@hisab/notify-svc";
-import { ApiError, newId, readBody, requireUserId, sha256, type ServiceEnv } from "@hisab/service-kit";
+import { ApiError, newId, publishSyncEvent, readBody, requireUserId, sha256, type ServiceEnv } from "@hisab/service-kit";
 import { loadTripForUser, loadTripMembers } from "@hisab/trip-svc";
 import { and, asc, desc, eq, inArray, isNull, lte } from "drizzle-orm";
 import type { Hono } from "hono";
@@ -256,6 +256,11 @@ export function mountPhase5Routes(app: Hono<ServiceEnv>) {
         });
       });
 
+      publishSyncEvent([userId, ...(cpUserId ? [cpUserId] : [])], {
+        kind: "friend",
+        resourceId: cpUserId ? `u:${cpUserId}` : undefined,
+        action: "FRIEND_BALANCE_UPDATED",
+      });
       return { status: 201, body: { id, tag, note } };
     });
 

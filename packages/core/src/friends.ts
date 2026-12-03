@@ -59,6 +59,7 @@ export interface LoanLedgerInput {
   dueDate: string | null;
   confirmedByCounterparty: boolean;
   status: string;
+  tag?: string | null;
 }
 
 export interface ComputedLoanMetrics {
@@ -99,6 +100,7 @@ export interface AggregatedFriendLoanItem {
   dueDate: string | null;
   confirmed: boolean;
   status: string;
+  tag?: string | null;
 }
 
 export interface AggregatedFriendLedger {
@@ -286,6 +288,7 @@ export function aggregateFriendLedgers(params: {
       dueDate: loan.dueDate,
       confirmed: loan.confirmedByCounterparty,
       status: loan.status,
+      tag: loan.tag ?? null,
     });
   }
 
