@@ -86,7 +86,7 @@ export function Activity() {
   }, [activity.data, filter]);
 
   return (
-    <Screen back="/" tabs>
+    <Screen back="/account">
       <h1 className="mb-3 px-1 text-2xl font-extrabold tracking-tight">{t("activity.title")}</h1>
       <div className="mb-4 flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]">
         {(

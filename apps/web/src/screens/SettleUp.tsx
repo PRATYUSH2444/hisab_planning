@@ -11,7 +11,6 @@ import {
   DotsThreeIcon,
   InfoIcon,
   MoneyIcon,
-  WalletIcon,
   type Icon,
 } from "@phosphor-icons/react";
 import { QRCodeSVG } from "qrcode.react";
@@ -28,9 +27,6 @@ import { TripLoader } from "./TripDetail";
 
 const METHOD_ICON: Record<PaymentMethod, Icon> = {
   upi: DeviceMobileIcon,
-  esewa: WalletIcon,
-  khalti: WalletIcon,
-  fonepay: DeviceMobileIcon,
   cash: MoneyIcon,
   bank: BankIcon,
   other: DotsThreeIcon,
@@ -145,7 +141,7 @@ function SettleForm({ trip }: { trip: TripDetail }) {
       </Card>
 
       <h2 className="mb-2 mt-6 px-1 font-bold">{t("settle.method")}</h2>
-      <div className="grid grid-cols-3 gap-2 sm:grid-cols-6" role="radiogroup" aria-label={t("settle.method")}>
+      <div className="grid grid-cols-4 gap-2" role="radiogroup" aria-label={t("settle.method")}>
         {methodList.map((value) => {
           const Glyph = METHOD_ICON[value];
           return (

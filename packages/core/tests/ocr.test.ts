@@ -210,20 +210,16 @@ describe("Receipt OCR & Itemized Splitting", () => {
     expect(parsed[0]?.costMinor).toBe(80000);
   });
 
-  it("parses Nepal eSewa, Khalti, and Fonepay NPR alerts cleanly", () => {
-    const esewaSms = "Paid NRs. 1,450.00 to Foodmandu via eSewa Ref: ESW998123 on 03/12/2026";
-    const r1 = parseReceiptText(esewaSms, "INR");
-    expect(r1.currency).toBe("NPR");
-    expect(r1.totalMinor).toBe(145000);
-    expect(r1.paymentMode).toBe("eSewa");
-    expect(r1.merchant).toBe("Foodmandu");
-    expect(r1.invoiceNo).toBe("ESW998123");
-
-    const khaltiSms = "NPR 320.50 paid to Pathao via Khalti Txn ID: KH776655";
-    const r2 = parseReceiptText(khaltiSms, "NPR");
-    expect(r2.currency).toBe("NPR");
-    expect(r2.totalMinor).toBe(32050);
-    expect(r2.paymentMode).toBe("Khalti");
-    expect(r2.merchant).toBe("Pathao");
+  it("strips glued trailing OCR price+qty artifacts from dish names", () => {
+    const raw = `
+      MetroFuel Junction
+      Cold Coffee2427002 2 854.00
+      Masala Dosa 338.00 2 676.00
+      Total 1530.00
+    `;
+    const r = parseReceiptText(raw, "INR");
+    expect(r.items[0]?.name).toBe("Cold Coffee");
+    expect(r.items[0]?.priceMinor).toBe(85400);
+    expect(r.items[1]?.name).toBe("Masala Dosa");
   });
 });

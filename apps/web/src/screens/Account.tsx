@@ -595,11 +595,21 @@ export function Account() {
       </Sheet>
 
       <Sheet open={linksOpen} onClose={() => setLinksOpen(false)} label={t("publicLinksManage.title")}>
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-extrabold">{t("publicLinksManage.manage")}</h2>
-            <button type="button" onClick={() => setLinksOpen(false)} className="text-muted hover:text-ink">
-              <XIcon size={18} weight="bold" />
+        <div className="space-y-3.5">
+          <div className="flex items-center justify-between border-b border-line pb-3">
+            <div className="flex items-center gap-2">
+              <span className="inline-flex size-8 items-center justify-center rounded-md border border-line bg-surface">
+                <LinkSimpleIcon size={17} weight="bold" className="text-saffron-400" />
+              </span>
+              <h2 className="text-lg font-extrabold text-ink">{t("publicLinksManage.manage")}</h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => setLinksOpen(false)}
+              aria-label={t("common.close")}
+              className="inline-flex size-8 items-center justify-center rounded-md border border-line bg-surface text-muted hover:text-ink"
+            >
+              <XIcon size={16} weight="bold" />
             </button>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -610,8 +620,8 @@ export function Account() {
                   type="button"
                   onClick={() => setLinkFilter(f)}
                   className={cn(
-                    "rounded-full border px-2.5 py-1 text-xs font-bold",
-                    linkFilter === f ? "border-ink bg-ink text-canvas" : "border-line bg-canvas text-muted",
+                    "rounded-full border px-3 py-1 text-xs font-bold transition",
+                    linkFilter === f ? "border-ink bg-ink text-canvas" : "border-line bg-surface text-muted hover:text-ink",
                   )}
                 >
                   {f === "all"
@@ -627,15 +637,15 @@ export function Account() {
                 type="button"
                 disabled={cleanupLinks.isPending}
                 onClick={() => cleanupLinks.mutate()}
-                className="rounded-md border border-line bg-surface px-2.5 py-1 text-[11px] font-bold text-ink hover:border-ink"
+                className="rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink transition hover:border-ink/40"
               >
                 {t("publicLinksManage.cleanupStale")}
               </button>
             )}
           </div>
-          <div className="max-h-80 divide-y divide-line overflow-y-auto rounded-card border border-line bg-canvas">
+          <div className="max-h-[55dvh] space-y-2 overflow-y-auto overscroll-contain pr-0.5">
             {publicLinks.isError ? (
-              <div className="p-3"><ErrorNote error={publicLinks.error} /></div>
+              <div className="p-2"><ErrorNote error={publicLinks.error} /></div>
             ) : (() => {
               const now = Date.now();
               const filtered = (publicLinks.data ?? []).filter((lnk) => {
@@ -645,7 +655,7 @@ export function Account() {
                 return true;
               });
               if (filtered.length === 0) {
-                return <p className="px-4 py-6 text-center text-xs text-muted">{t("publicLinksManage.empty")}</p>;
+                return <p className="py-10 text-center text-sm text-muted">{t("publicLinksManage.empty")}</p>;
               }
               return filtered.map((lnk) => {
                 const isRevoked = Boolean(lnk.revokedAt);
@@ -656,14 +666,25 @@ export function Account() {
                     ? t("publicLinksManage.expired")
                     : t("publicLinksManage.active");
                 return (
-                  <div key={lnk.tokenId} className="flex items-center gap-3 px-3.5 py-2.5">
-                    <LinkSimpleIcon size={16} className="shrink-0 text-muted" />
+                  <div
+                    key={lnk.tokenId}
+                    className="flex items-center gap-3 rounded-card border border-line bg-surface p-3.5 shadow-card"
+                  >
+                    <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-line bg-canvas text-muted">
+                      <LinkSimpleIcon size={16} weight="bold" />
+                    </span>
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-xs font-bold text-ink">
-                        {lnk.label} · {lnk.kind.toUpperCase()}
-                      </p>
-                      <p className="text-[11px] text-muted">
-                        {statusText} · {new Date(lnk.expiresAt).toLocaleDateString()}
+                      <div className="flex items-center gap-1.5">
+                        <p className="truncate text-sm font-bold text-ink">{lnk.label}</p>
+                        <span className="shrink-0 rounded border border-line bg-canvas px-1.5 py-0.5 text-[10px] font-bold uppercase text-muted">
+                          {lnk.kind}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-xs text-muted">
+                        <span className={cn("font-semibold", !isRevoked && !isExpired && "text-owed-700")}>
+                          {statusText}
+                        </span>{" "}
+                        · {new Date(lnk.expiresAt).toLocaleDateString()}
                       </p>
                     </div>
                     {!isRevoked && !isExpired && (
@@ -671,7 +692,7 @@ export function Account() {
                         type="button"
                         disabled={revokeLink.isPending}
                         onClick={() => revokeLink.mutate(lnk.tokenId)}
-                        className="rounded-md border border-line bg-surface px-2.5 py-1 text-[11px] font-bold text-owe-600 hover:bg-owe-50"
+                        className="shrink-0 rounded-md border border-owe-300/50 bg-canvas px-3 py-1.5 text-xs font-bold text-owe-600 transition hover:bg-owe-50"
                       >
                         {t("publicLinksManage.revoke")}
                       </button>

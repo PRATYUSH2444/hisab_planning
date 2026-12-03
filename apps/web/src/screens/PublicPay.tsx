@@ -263,7 +263,7 @@ export default function PublicPay() {
                   className={inputClass}
                 />
 
-                <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+                <div className="grid grid-cols-4 gap-1.5">
                   {methodList.map((m) => (
                     <button
                       key={m}

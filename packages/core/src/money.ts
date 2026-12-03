@@ -26,7 +26,7 @@ export function amountToText(minor: number, currency: string): string {
 }
 
 export function numberLocale(lang: string): string {
-  return lang === "hi" ? "hi-IN" : lang === "ne" ? "ne-NP" : "en-IN";
+  return lang === "hi" ? "hi-IN" : "en-IN";
 }
 
 export function formatMoney(

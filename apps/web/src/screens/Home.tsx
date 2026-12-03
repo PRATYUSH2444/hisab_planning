@@ -298,7 +298,7 @@ export function Home() {
         )}
       </div>
 
-      {/* First-Time Gentle Receive Setup Nudge (UPI / eSewa / Khalti / Fonepay / Bank) */}
+      {/* First-Time Gentle Receive Setup Nudge (UPI / Bank / QR) */}
       {!me.upiId && !me.paymentQrKey && (
         <Card className="mt-4 border-saffron-400/50 bg-saffron-100/40 p-3.5">
           <div className="flex items-start justify-between gap-2">

@@ -1,6 +1,7 @@
 import { ApiError } from "@hisab/api-client";
 import { ArrowClockwiseIcon } from "@phosphor-icons/react";
-import { Component, useEffect, useRef, type ErrorInfo, type ReactNode } from "react";
+import { Component, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { cn } from "../lib/format";
 import { LogoArcs } from "./Logo";
@@ -97,30 +98,120 @@ export function EmptyState({ title, text, action }: { title: string; text: strin
   );
 }
 
-export function Sheet({ open, onClose, label, children }: { open: boolean; onClose: () => void; label: string; children: ReactNode }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const d = ref.current;
-    if (!d) return;
-    if (open && !d.open) d.showModal();
-    if (!open && d.open) d.close();
-  }, [open]);
+let openSheetCount = 0;
+let prevHtmlOverflow = "";
+let prevBodyOverflow = "";
+let prevBodyOverscroll = "";
 
-  return (
-    <dialog
-      ref={ref}
+export function Sheet({ open, onClose, label, children }: { open: boolean; onClose: () => void; label: string; children: ReactNode }) {
+  const [dragY, setDragY] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const dragStartY = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      setDragY(0);
+      setDragging(false);
+      dragStartY.current = null;
+      return;
+    }
+
+    if (openSheetCount === 0) {
+      prevHtmlOverflow = document.documentElement.style.overflow;
+      prevBodyOverflow = document.body.style.overflow;
+      prevBodyOverscroll = document.body.style.overscrollBehavior;
+      document.documentElement.style.overflow = "hidden";
+      document.body.style.overflow = "hidden";
+      document.body.style.overscrollBehavior = "none";
+    }
+    openSheetCount += 1;
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      openSheetCount = Math.max(0, openSheetCount - 1);
+      if (openSheetCount === 0) {
+        document.documentElement.style.overflow = prevHtmlOverflow;
+        document.body.style.overflow = prevBodyOverflow;
+        document.body.style.overscrollBehavior = prevBodyOverscroll;
+      }
+    };
+  }, [open, onClose]);
+
+  if (!open || typeof document === "undefined") return null;
+
+  const beginDrag = (clientY: number) => {
+    dragStartY.current = clientY;
+    setDragging(true);
+  };
+  const moveDrag = (clientY: number) => {
+    if (dragStartY.current === null) return;
+    const delta = clientY - dragStartY.current;
+    setDragY(delta > 0 ? delta : 0);
+  };
+  const endDrag = () => {
+    if (dragStartY.current === null) return;
+    const shouldClose = dragY > 85;
+    dragStartY.current = null;
+    setDragging(false);
+    if (shouldClose) {
+      setDragY(0);
+      onClose();
+    } else {
+      setDragY(0);
+    }
+  };
+
+  return createPortal(
+    <div
+      role="dialog"
+      aria-modal="true"
       aria-label={label}
-      onClose={onClose}
-      onClick={(e) => e.target === ref.current && onClose()}
-      className="m-0 mt-auto max-h-[90dvh] w-full max-w-none overflow-y-auto rounded-t-lg border border-line bg-canvas p-0 text-ink shadow-float backdrop:bg-black/65 backdrop:backdrop-blur-[2px] sm:m-auto sm:max-w-lg sm:rounded-lg"
+      className="fixed inset-0 z-[100] flex items-end justify-center sm:items-center sm:p-4"
     >
-      {open && (
-        <div className="p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))]">
-          <div aria-hidden="true" className="mx-auto mb-4 h-1 w-10 rounded-full bg-line sm:hidden" />
+      {/* Fullscreen blurred backdrop covering header, content & bottom nav */}
+      <div
+        aria-hidden="true"
+        onClick={onClose}
+        className="fixed inset-0 bg-black/75 backdrop-blur-md transition-opacity duration-200"
+      />
+
+      {/* Drawer container */}
+      <div
+        style={{
+          transform: dragY > 0 ? `translateY(${dragY}px)` : undefined,
+          transition: dragging ? "none" : "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)",
+        }}
+        className="relative z-10 flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-line bg-canvas text-ink shadow-float sm:max-w-lg sm:rounded-2xl"
+      >
+        {/* Drag-to-dismiss handle */}
+        <div
+          onTouchStart={(e) => beginDrag(e.touches[0]?.clientY ?? 0)}
+          onTouchMove={(e) => moveDrag(e.touches[0]?.clientY ?? 0)}
+          onTouchEnd={endDrag}
+          onPointerDown={(e) => {
+            if (e.pointerType === "mouse") beginDrag(e.clientY);
+          }}
+          onPointerMove={(e) => {
+            if (e.pointerType === "mouse" && dragging) moveDrag(e.clientY);
+          }}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          className="flex shrink-0 cursor-grab touch-none items-center justify-center py-3 active:cursor-grabbing sm:hidden"
+        >
+          <span aria-hidden="true" className="h-1.5 w-11 rounded-full bg-line" />
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-5 pb-[calc(1.5rem+env(safe-area-inset-bottom))] pt-1 sm:p-6">
           {children}
         </div>
-      )}
-    </dialog>
+      </div>
+    </div>,
+    document.body,
   );
 }
 

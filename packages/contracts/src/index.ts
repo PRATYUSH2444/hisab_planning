@@ -18,10 +18,10 @@ export const CATEGORIES = [
 ] as const;
 export type Category = (typeof CATEGORIES)[number];
 
-export const PAYMENT_METHODS = ["cash", "upi", "esewa", "khalti", "fonepay", "bank", "other"] as const;
+export const PAYMENT_METHODS = ["cash", "upi", "bank", "other"] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 
-export const PAYMENT_RAILS = ["upi", "esewa", "khalti", "fonepay", "bank", "other"] as const;
+export const PAYMENT_RAILS = ["upi", "bank", "other"] as const;
 export type PaymentRail = (typeof PAYMENT_RAILS)[number];
 
 export const SPLIT_MODES = ["equal", "exact", "percent", "shares"] as const;
@@ -39,7 +39,7 @@ export interface SplitPreset {
   memberIds: string[];
 }
 
-export const LANGS = ["en", "hi", "ne"] as const;
+export const LANGS = ["en", "hi"] as const;
 export type Lang = (typeof LANGS)[number];
 
 export const ITINERARY_TYPES = ["stay", "food", "explore", "transit"] as const;

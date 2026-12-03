@@ -310,13 +310,25 @@ export function NotificationsSheet({ open, onClose }: { open: boolean; onClose: 
   return (
     <Sheet open={open} onClose={onClose} label={t("finalSpec.chrome.notificationsTitle")}>
       <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="flex items-center gap-2 text-lg font-extrabold text-ink">
-            <BellIcon size={18} weight="bold" className="text-saffron-400" />
-            {t("finalSpec.chrome.notificationsTitle")}
-          </h2>
-          <button type="button" onClick={onClose} className="inline-flex size-8 items-center justify-center rounded-md text-muted hover:text-ink">
-            <XIcon size={18} weight="bold" />
+        <div className="flex items-center justify-between border-b border-line pb-3">
+          <div className="flex items-center gap-2">
+            <span className="inline-flex size-8 items-center justify-center rounded-md border border-line bg-surface">
+              <BellIcon size={17} weight="bold" className="text-saffron-400" />
+            </span>
+            <h2 className="text-lg font-extrabold text-ink">{t("finalSpec.chrome.notificationsTitle")}</h2>
+            {items.length > 0 && (
+              <span className="num rounded-full bg-saffron-400 px-2 py-0.5 text-[11px] font-extrabold text-zinc-950">
+                {items.length}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t("common.close")}
+            className="inline-flex size-8 items-center justify-center rounded-md border border-line bg-surface text-muted hover:text-ink"
+          >
+            <XIcon size={16} weight="bold" />
           </button>
         </div>
 
@@ -329,7 +341,7 @@ export function NotificationsSheet({ open, onClose }: { open: boolean; onClose: 
         ) : items.length === 0 ? (
           <p className="py-10 text-center text-sm text-muted">{t("finalSpec.chrome.notificationsEmpty")}</p>
         ) : (
-          <div className="divide-y divide-line overflow-hidden rounded-card border border-line bg-canvas">
+          <div className="space-y-2">
             {items.map((item) => {
               const target = item.collectionId
                 ? `/collections/${item.collectionId}`
@@ -343,10 +355,13 @@ export function NotificationsSheet({ open, onClose }: { open: boolean; onClose: 
 
               const isClaim = item.kind === "pay_claim_confirm" || item.kind === "chillar_maaf_confirm";
               return (
-                <div key={item.id} className="flex items-center gap-2 px-3.5 py-3">
+                <div
+                  key={item.id}
+                  className="flex items-center gap-3 rounded-card border border-line bg-surface p-3.5 shadow-card"
+                >
                   <Link to={target} onClick={onClose} className="min-w-0 flex-1">
                     <p className="truncate text-sm font-bold text-ink">{item.title}</p>
-                    <p className="truncate text-xs text-muted">{item.subtitle}</p>
+                    <p className="mt-0.5 truncate text-xs text-muted">{item.subtitle}</p>
                   </Link>
                   {isClaim && item.claimId ? (
                     <div className="flex shrink-0 items-center gap-1.5">
@@ -354,9 +369,9 @@ export function NotificationsSheet({ open, onClose }: { open: boolean; onClose: 
                         type="button"
                         disabled={rejectClaim.isPending}
                         onClick={() => rejectClaim.mutate(item.claimId!)}
-                        className="rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs font-bold text-muted hover:text-owe-600"
+                        className="rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs font-bold text-muted hover:text-owe-600"
                       >
-                        {t("udhaar.reject")}
+                        {t("udhaar.rejectBtn")}
                       </button>
                       <button
                         type="button"
@@ -375,9 +390,9 @@ export function NotificationsSheet({ open, onClose }: { open: boolean; onClose: 
                         type="button"
                         disabled={rejectLoan.isPending}
                         onClick={() => rejectLoan.mutate(item.loanId!)}
-                        className="rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs font-bold text-muted hover:text-owe-600"
+                        className="rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs font-bold text-muted hover:text-owe-600"
                       >
-                        {t("udhaar.reject")}
+                        {t("udhaar.rejectBtn")}
                       </button>
                       <button
                         type="button"
@@ -394,9 +409,9 @@ export function NotificationsSheet({ open, onClose }: { open: boolean; onClose: 
                         type="button"
                         disabled={rejectRepayment.isPending}
                         onClick={() => rejectRepayment.mutate(item.repaymentId!)}
-                        className="rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs font-bold text-muted hover:text-owe-600"
+                        className="rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs font-bold text-muted hover:text-owe-600"
                       >
-                        {t("udhaar.reject")}
+                        {t("udhaar.rejectBtn")}
                       </button>
                       <button
                         type="button"
@@ -408,8 +423,16 @@ export function NotificationsSheet({ open, onClose }: { open: boolean; onClose: 
                       </button>
                     </div>
                   ) : (
-                    <Link to={target} onClick={onClose} className="shrink-0 rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink">
-                      {t("today.review")}
+                    <Link
+                      to={target}
+                      onClick={onClose}
+                      className="shrink-0 rounded-md border border-line bg-canvas px-3 py-1.5 text-xs font-bold text-ink hover:border-ink/40"
+                    >
+                      {item.kind === "you_owe_friend"
+                        ? t("today.pay")
+                        : item.kind === "nudge_ready" || item.kind === "nudge_reminder"
+                          ? t("today.nudge")
+                          : t("today.review")}
                     </Link>
                   )}
                 </div>

@@ -5,7 +5,6 @@ import {
   HouseIcon,
   MagnifyingGlassIcon,
   PlusIcon,
-  PulseIcon,
   UserCircleIcon,
   UsersIcon,
   UsersThreeIcon,
@@ -21,11 +20,10 @@ import { LogoMark } from "./Logo";
 import { QuickAddSheet } from "./QuickAddSheet";
 import { ThemeToggle } from "./ThemeToggle";
 
-const TABS: { to: string; key: "home" | "friends" | "groups" | "activity" | "account"; icon: Icon }[] = [
+const TABS: { to: string; key: "home" | "friends" | "groups" | "account"; icon: Icon }[] = [
   { to: "/", key: "home", icon: HouseIcon },
   { to: "/friends", key: "friends", icon: UsersIcon },
   { to: "/trips", key: "groups", icon: UsersThreeIcon },
-  { to: "/activity", key: "activity", icon: PulseIcon },
   { to: "/account", key: "account", icon: UserCircleIcon },
 ];
 
@@ -135,7 +133,7 @@ export function Screen({
 
       {tabs && (
         <nav aria-label={t("nav.main")} className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md print:hidden">
-          <ul className="mx-auto grid h-16 max-w-lg grid-cols-5">
+          <ul className="mx-auto grid h-16 max-w-lg grid-cols-4">
             {TABS.map(({ to, key, icon: Glyph }) => (
               <li key={to}>
                 <NavLink

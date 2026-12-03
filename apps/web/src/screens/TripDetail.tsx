@@ -469,7 +469,7 @@ function TripView({ trip }: { trip: Trip }) {
   }
 
   return (
-    <Screen back="/trips" tabs addExpenseFor={trip.id}>
+    <Screen back="/trips" tabs addExpenseFor={tab === "ai" ? undefined : trip.id}>
       <div className="flex items-start gap-4 px-1">
         <GroupIcon type={trip.type} size="lg" />
         <div className="min-w-0 flex-1">

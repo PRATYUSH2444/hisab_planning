@@ -73,27 +73,18 @@ export function relativeTime(ms: number, lang: string): string {
 
 export const RAIL_LABEL: Record<PaymentRail, string> = {
   upi: "UPI",
-  esewa: "eSewa",
-  khalti: "Khalti",
-  fonepay: "Fonepay",
   bank: "Bank",
   other: "Other",
 };
 
 export function defaultRailForCurrency(currency: string): PaymentRail {
-  return currency === "NPR" ? "esewa" : currency === "INR" ? "upi" : "bank";
+  return currency === "INR" ? "upi" : "bank";
 }
 
 export function railPlaceholder(rail: PaymentRail): string {
   switch (rail) {
     case "upi":
       return "yourname@okaxis";
-    case "esewa":
-      return "98XXXXXXXX (eSewa ID)";
-    case "khalti":
-      return "98XXXXXXXX (Khalti ID)";
-    case "fonepay":
-      return "Fonepay ID / Phone";
     case "bank":
       return "Bank A/C or Handle";
     default:
@@ -102,9 +93,8 @@ export function railPlaceholder(rail: PaymentRail): string {
 }
 
 export function methodsForCurrency(currency: string): PaymentMethod[] {
-  if (currency === "NPR") return ["esewa", "khalti", "fonepay", "cash", "bank", "other"];
-  if (currency === "INR") return ["upi", "cash", "bank", "esewa", "khalti", "other"];
-  return ["bank", "cash", "upi", "esewa", "khalti", "other"];
+  if (currency === "INR") return ["upi", "cash", "bank", "other"];
+  return ["bank", "cash", "upi", "other"];
 }
 
 export function buildWhatsAppShareUrl(text: string): string {

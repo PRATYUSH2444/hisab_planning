@@ -200,7 +200,7 @@ export default function PublicCollection() {
                       placeholder={`${data.currency} amount`}
                       className={inputClass}
                     />
-                    <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+                    <div className="grid grid-cols-4 gap-1.5">
                       {methodsForCurrency(data.currency).map((m) => (
                         <button
                           key={m}

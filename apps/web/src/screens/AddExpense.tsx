@@ -54,6 +54,7 @@ import {
   ShareNetworkIcon,
   SparkleIcon,
   TrashIcon,
+  UploadSimpleIcon,
   UsersThreeIcon,
   XIcon,
 } from "@phosphor-icons/react";
@@ -176,6 +177,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
   const members = trip.members.map((m) => m.id);
   const backTo = `/trips/${trip.id}`;
   const fileRef = useRef<HTMLInputElement>(null);
+  const cameraRef = useRef<HTMLInputElement>(null);
 
   const kittyHolderId = trip.kittyEntries?.[0]?.holderMemberId ?? null;
   const sharedTextInit = [params.get("sharedText"), params.get("sharedUrl")].filter(Boolean).join(" ").trim();
@@ -430,72 +432,84 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
         </div>
       }
     >
-      <div className="mb-3 flex items-center justify-between px-1">
-        <h1 className="text-2xl font-extrabold tracking-tight">{t(expense ? "expense.editTitle" : "expense.title")}</h1>
-        <div className="flex items-center gap-2">
-          <input
-            ref={fileRef}
-            type="file"
-            accept="image/*"
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              e.target.value = "";
-              if (f) setCropFile(f);
-            }}
-          />
+      {/* Line 1: Clean Title + Delete */}
+      <div className="mb-3 flex items-center justify-between gap-2 px-1">
+        <h1 className="text-2xl font-extrabold tracking-tight text-ink">{t(expense ? "expense.editTitle" : "expense.title")}</h1>
+        {expense && (
           <button
             type="button"
-            disabled={ocrUploading || ocr.isPending}
-            onClick={() => fileRef.current?.click()}
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-bold shadow-sm transition",
-              params.get("scan") === "1"
-                ? "border-saffron-400 bg-saffron-100 text-saffron-700"
-                : "border-line bg-surface text-ink hover:border-ink/40",
-            )}
+            aria-label={t("expense.delete")}
+            onClick={() => setConfirmDelete(true)}
+            className="inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-line bg-surface text-owe-600 hover:bg-owe-50"
           >
-            <CameraIcon size={16} weight="bold" />
-            {ocrUploading || ocr.isPending
-              ? `${t("ocr.scanning")}${ocrProgress > 0 ? ` ${ocrProgress}%` : ""}`
-              : t("ocr.title")}
+            <TrashIcon size={18} weight="bold" />
           </button>
-          <button
-            type="button"
-            onClick={() => setPasteModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-bold text-muted transition hover:border-ink/40 hover:text-ink"
-          >
-            <FileTextIcon size={16} weight="bold" />
-            {t("ocr.parseText")}
-          </button>
-          {expense && (
-            <button
-              type="button"
-              aria-label={t("expense.delete")}
-              onClick={() => setConfirmDelete(true)}
-              className="inline-flex size-9 items-center justify-center rounded-md text-owe-600 hover:bg-owe-50"
-            >
-              <TrashIcon size={20} weight="bold" />
-            </button>
-          )}
-        </div>
+        )}
       </div>
 
-      {params.get("scan") === "1" && !ocrResult && (
+      {/* Line 2: Dedicated Camera Snap · Upload Receipt · Parse Bill Text */}
+      <input
+        ref={cameraRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          if (f) setCropFile(f);
+        }}
+      />
+      <input
+        ref={fileRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          if (f) setCropFile(f);
+        }}
+      />
+      <div
+        className={cn(
+          "mb-4 grid grid-cols-3 gap-2 rounded-card border p-1.5 shadow-card",
+          params.get("scan") === "1" ? "border-saffron-400/60 bg-saffron-100/20" : "border-line bg-surface",
+        )}
+      >
         <button
           type="button"
-          onClick={() => fileRef.current?.click()}
-          className="mb-3 flex w-full items-center justify-between rounded-card border border-dashed border-saffron-400/70 bg-saffron-100/50 px-4 py-3 text-left transition hover:bg-saffron-100"
+          disabled={ocrUploading || ocr.isPending}
+          onClick={() => cameraRef.current?.click()}
+          className="inline-flex items-center justify-center gap-1.5 rounded-md bg-canvas px-2 py-2.5 text-xs font-bold text-ink transition hover:border-ink/40 disabled:opacity-50"
         >
-          <span className="flex items-center gap-2.5">
-            <CameraIcon size={20} weight="duotone" className="text-saffron-700" />
-            <span>
-              <span className="block text-xs font-extrabold text-ink">{t("ocr.upload")}</span>
-              <span className="block text-[11px] text-muted">{t("ocr.subtitle")}</span>
-            </span>
-          </span>
-          <CaretRightIcon size={16} className="text-saffron-700" />
+          <CameraIcon size={16} weight="duotone" className="shrink-0 text-saffron-400" />
+          <span className="truncate">{t("ocr.snapBtn")}</span>
         </button>
+        <button
+          type="button"
+          disabled={ocrUploading || ocr.isPending}
+          onClick={() => fileRef.current?.click()}
+          className="inline-flex items-center justify-center gap-1.5 rounded-md bg-canvas px-2 py-2.5 text-xs font-bold text-ink transition hover:border-ink/40 disabled:opacity-50"
+        >
+          <UploadSimpleIcon size={16} weight="duotone" className="shrink-0 text-ink" />
+          <span className="truncate">{t("ocr.uploadBtn")}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setPasteModalOpen(true)}
+          className="inline-flex items-center justify-center gap-1.5 rounded-md bg-canvas px-2 py-2.5 text-xs font-bold text-ink transition hover:border-ink/40"
+        >
+          <FileTextIcon size={16} weight="duotone" className="shrink-0 text-muted" />
+          <span className="truncate">{t("ocr.parseBtn")}</span>
+        </button>
+      </div>
+
+      {(ocrUploading || ocr.isPending) && (
+        <div className="mb-3 flex items-center gap-2.5 rounded-md border border-saffron-400/40 bg-surface px-3.5 py-2.5 text-xs font-bold text-ink">
+          <span className="size-4 shrink-0 animate-spin rounded-full border-2 border-line border-t-saffron-400" />
+          <span>{`${t("ocr.scanning")}${ocrProgress > 0 ? ` ${ocrProgress}%` : ""}`}</span>
+        </div>
       )}
 
       {ocrError && (
