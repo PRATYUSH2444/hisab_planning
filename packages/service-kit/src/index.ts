@@ -180,3 +180,48 @@ export async function cacheIncr(key: string, ttlSeconds: number): Promise<number
   hit.value = String(next);
   return next;
 }
+
+/** Real-time in-process pub/sub bus for Server-Sent Events (SSE) live cross-screen sync. */
+export interface SyncMessage {
+  kind: "collection" | "trip" | "friend" | "notification" | "today";
+  resourceId?: string;
+  action: string;
+  ts: number;
+}
+
+type SyncListener = (event: SyncMessage) => void;
+const syncListeners = new Map<string, Set<SyncListener>>();
+
+export function subscribeSyncEvents(userId: string, listener: SyncListener): () => void {
+  let set = syncListeners.get(userId);
+  if (!set) {
+    set = new Set();
+    syncListeners.set(userId, set);
+  }
+  set.add(listener);
+  return () => {
+    const cur = syncListeners.get(userId);
+    if (!cur) return;
+    cur.delete(listener);
+    if (cur.size === 0) syncListeners.delete(userId);
+  };
+}
+
+export function publishSyncEvent(
+  userIds: string[],
+  event: Omit<SyncMessage, "ts"> & { ts?: number },
+): void {
+  const payload: SyncMessage = { ...event, ts: event.ts ?? Date.now() };
+  const uniq = new Set(userIds.filter(Boolean));
+  for (const uid of uniq) {
+    const set = syncListeners.get(uid);
+    if (!set) continue;
+    for (const fn of set) {
+      try {
+        fn(payload);
+      } catch {
+        // ignore listener failure so other subscribers still receive events
+      }
+    }
+  }
+}

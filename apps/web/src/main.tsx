@@ -1,4 +1,4 @@
-import { configureApi, queryClient, useMe } from "@hisab/api-client";
+import { configureApi, queryClient, subscribeRealtimeSync, useMe } from "@hisab/api-client";
 import { hasSavedLanguage, initI18n, setLanguage } from "@hisab/i18n";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode, Suspense, lazy, useEffect } from "react";
@@ -38,10 +38,16 @@ function RequireAuth() {
   const me = useMe();
   const location = useLocation();
   const lang = me.data?.lang;
+  const uid = me.data?.id;
 
   useEffect(() => {
     if (lang && !hasSavedLanguage()) setLanguage(lang);
   }, [lang]);
+
+  useEffect(() => {
+    if (!uid) return;
+    return subscribeRealtimeSync();
+  }, [uid]);
 
   if (me.isPending) return <Loading className="min-h-dvh items-center" />;
   if (me.isError) return <LoadError error={me.error} onRetry={() => void me.refetch()} />;

@@ -550,10 +550,12 @@ export const collections = pgTable(
       .notNull()
       .references(() => users.id),
     title: text("title").notNull(),
+    description: text("description"),
     mode: text("mode").$type<CollectionMode>().notNull().default("per_head"),
     currency: text("currency").notNull(),
     targetAmount: bigint("target_amount", { mode: "number" }),
     perHeadAmount: bigint("per_head_amount", { mode: "number" }),
+    startDate: text("start_date"),
     deadline: text("deadline"),
     status: text("status").$type<"open" | "closed">().notNull().default("open"),
     tokenHash: text("token_hash"),

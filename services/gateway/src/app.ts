@@ -3,11 +3,12 @@ import { createAuthApp, resolveSessionUser } from "@hisab/auth-svc";
 import { createDiscoveryApp } from "@hisab/discovery-svc";
 import { createLedgerApp } from "@hisab/ledger-svc";
 import { createNotifyApp } from "@hisab/notify-svc";
-import { ApiError, attachErrorHandler, type ServiceEnv } from "@hisab/service-kit";
 import { createTripApp } from "@hisab/trip-svc";
+import { ApiError, attachErrorHandler, subscribeSyncEvents, type ServiceEnv } from "@hisab/service-kit";
 import { Hono } from "hono";
 import { getCookie } from "hono/cookie";
 import { cors } from "hono/cors";
+import { streamSSE } from "hono/streaming";
 
 const PUBLIC_PATHS = new Set([
   "/api/health",
@@ -117,6 +118,31 @@ export function createGatewayApp() {
   });
 
   app.get("/api/health", (c) => c.json({ ok: true, service: "gateway" }));
+
+  app.get("/api/events/stream", (c) => {
+    const userId = c.get("userId");
+    if (!userId) return c.json({ error: "not_signed_in" }, 401);
+    return streamSSE(c, async (stream) => {
+      let alive = true;
+      const send = (event: string, data: unknown) => {
+        if (!alive) return;
+        void stream.writeSSE({ event, data: JSON.stringify(data) }).catch(() => {
+          alive = false;
+        });
+      };
+      send("ready", { ts: Date.now() });
+      const unsubscribe = subscribeSyncEvents(userId, (ev) => send("sync", ev));
+      const heartbeat = setInterval(() => send("ping", { ts: Date.now() }), 25_000);
+      await new Promise<void>((resolve) => {
+        stream.onAbort(() => {
+          alive = false;
+          resolve();
+        });
+      });
+      clearInterval(heartbeat);
+      unsubscribe();
+    });
+  });
 
   const authApp = createAuthApp();
   const tripApp = createTripApp();

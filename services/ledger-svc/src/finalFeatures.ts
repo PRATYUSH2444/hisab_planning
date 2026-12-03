@@ -19,6 +19,7 @@ import {
   type PaymentRail,
   type PublicClaimDetail,
   type PublicCollectionDetail,
+  type PublicCollectionEntry,
   type UserContact,
 } from "@hisab/contracts";
 import {
@@ -48,7 +49,16 @@ import {
   users,
 } from "@hisab/db";
 import { notifyUsersDirect } from "@hisab/notify-svc";
-import { ApiError, newId, readBody, readRawJson, requireUserId, sha256, type ServiceEnv } from "@hisab/service-kit";
+import {
+  ApiError,
+  newId,
+  publishSyncEvent,
+  readBody,
+  readRawJson,
+  requireUserId,
+  sha256,
+  type ServiceEnv,
+} from "@hisab/service-kit";
 import { loadTripForUser, loadTripMembers } from "@hisab/trip-svc";
 import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { Hono } from "hono";
@@ -61,6 +71,62 @@ import {
 } from "./friendMoney";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const todayIso = () => new Date().toISOString().slice(0, 10);
+
+function collectionExpiryMs(deadline: string | null | undefined, now = Date.now()): number {
+  if (deadline && /^\d{4}-\d{2}-\d{2}$/.test(deadline)) {
+    const endOfDayUtc = Date.parse(`${deadline}T23:59:59.999Z`);
+    if (Number.isFinite(endOfDayUtc)) return endOfDayUtc;
+  }
+  return now + 45 * DAY_MS;
+}
+
+function effectiveCollectionStatus(row: { status: "open" | "closed"; deadline: string | null }): "open" | "closed" {
+  if (row.status === "closed") return "closed";
+  if (row.deadline && row.deadline < todayIso()) return "closed";
+  return "open";
+}
+
+async function ensureUserInTrip(
+  db: Awaited<ReturnType<typeof getDb>>,
+  tripId: string,
+  user: { id: string; name: string; email: string },
+) {
+  const existing = await db.select().from(tripMembers).where(eq(tripMembers.tripId, tripId));
+  if (existing.some((m) => m.userId === user.id)) return;
+  const emailMatch = existing.find((m) => m.email?.toLowerCase() === user.email.toLowerCase() && !m.userId);
+  if (emailMatch) {
+    await db.update(tripMembers).set({ userId: user.id, name: user.name }).where(eq(tripMembers.id, emailMatch.id));
+    return;
+  }
+  await db.insert(tripMembers).values({
+    id: newId(),
+    tripId,
+    userId: user.id,
+    name: user.name,
+    email: user.email,
+    createdAt: Date.now(),
+  });
+}
+
+async function collectionAudienceUserIds(
+  db: Awaited<ReturnType<typeof getDb>>,
+  col: { id: string; ownerId: string; tripId: string | null },
+): Promise<string[]> {
+  const [contribUsers, memberUsers] = await Promise.all([
+    db
+      .select({ userId: collectionContributions.contributorUserId })
+      .from(collectionContributions)
+      .where(eq(collectionContributions.collectionId, col.id)),
+    col.tripId
+      ? db.select({ userId: tripMembers.userId }).from(tripMembers).where(eq(tripMembers.tripId, col.tripId))
+      : Promise.resolve([]),
+  ]);
+  const ids = new Set<string>([col.ownerId]);
+  for (const r of contribUsers) if (r.userId) ids.add(r.userId);
+  for (const r of memberUsers) if (r.userId) ids.add(r.userId);
+  return [...ids];
+}
 
 function mapContribution(row: typeof collectionContributions.$inferSelect): CollectionContribution {
   return {
@@ -85,15 +151,19 @@ function summarizeCollection(
   ownerUpiId: string | null,
   ownerPaymentRail: PaymentRail | null,
   contribs: CollectionContribution[],
+  options?: { viewerId?: string | null; tripName?: string | null },
 ): Collection {
   let collectedMinor = 0;
   let pendingMinor = 0;
   let spentMinor = 0;
+  let viewerPaidMinor = 0;
+  const viewerId = options?.viewerId ?? null;
   for (const c of contribs) {
     if (c.isSpend) {
       if (c.status === "confirmed") spentMinor += c.amount;
     } else if (c.status === "confirmed") {
       collectedMinor += c.amount;
+      if (viewerId && c.contributorUserId === viewerId) viewerPaidMinor += c.amount;
     } else if (c.status === "pending") {
       pendingMinor += c.amount;
     }
@@ -101,17 +171,22 @@ function summarizeCollection(
   return {
     id: row.id,
     tripId: row.tripId,
+    tripName: options?.tripName ?? null,
     ownerId: row.ownerId,
     ownerName,
     ownerUpiId,
     ownerPaymentRail,
+    canManage: viewerId ? row.ownerId === viewerId : true,
+    viewerPaidMinor,
     title: row.title,
+    description: row.description ?? null,
     mode: row.mode as CollectionMode,
     currency: row.currency,
     targetAmount: row.targetAmount,
     perHeadAmount: row.perHeadAmount,
+    startDate: row.startDate ?? null,
     deadline: row.deadline,
-    status: row.status,
+    status: effectiveCollectionStatus(row),
     collectedMinor,
     pendingMinor,
     spentMinor,
@@ -157,22 +232,61 @@ export async function loadPublicCollectionDetail(
   linkStatus: "active" | "expired" | "revoked",
   expiresAt: number,
   token?: string,
+  viewerId?: string | null,
 ): Promise<PublicCollectionDetail | null> {
   const db = await getDb();
   const col = (await db.select().from(collections).where(eq(collections.id, targetId)))[0];
   if (!col) return null;
-  const [owner] = await db.select().from(users).where(eq(users.id, col.ownerId));
-  const contribs = await db
-    .select()
-    .from(collectionContributions)
-    .where(eq(collectionContributions.collectionId, col.id));
+  const [[owner], contribs, tripRow, viewerRow, memberRows] = await Promise.all([
+    db.select().from(users).where(eq(users.id, col.ownerId)),
+    db
+      .select()
+      .from(collectionContributions)
+      .where(eq(collectionContributions.collectionId, col.id))
+      .orderBy(desc(collectionContributions.createdAt)),
+    col.tripId ? db.select().from(trips).where(and(eq(trips.id, col.tripId), isNull(trips.deletedAt))) : Promise.resolve([]),
+    viewerId ? db.select().from(users).where(eq(users.id, viewerId)) : Promise.resolve([]),
+    viewerId && col.tripId
+      ? db
+          .select()
+          .from(tripMembers)
+          .where(and(eq(tripMembers.tripId, col.tripId), eq(tripMembers.userId, viewerId)))
+      : Promise.resolve([]),
+  ]);
   const confirmedContribs = contribs.filter((c) => !c.isSpend && c.status === "confirmed");
+  const pendingContribs = contribs.filter((c) => !c.isSpend && c.status === "pending");
+  const confirmedSpends = contribs.filter((c) => c.isSpend && c.status === "confirmed");
   const collectedMinor = confirmedContribs.reduce((s, c) => s + c.amount, 0);
+  const pendingMinor = pendingContribs.reduce((s, c) => s + c.amount, 0);
+  const spentMinor = confirmedSpends.reduce((s, c) => s + c.amount, 0);
+  const remainingMinor = Math.max(0, collectedMinor - spentMinor);
+
+  const entries: PublicCollectionEntry[] = contribs
+    .filter((c) => c.status !== "rejected")
+    .slice(0, 60)
+    .map((c) => ({
+      id: c.id,
+      contributorName: c.contributorName,
+      amount: c.amount,
+      method: c.method as PaymentMethod,
+      note: c.note,
+      isSpend: c.isSpend,
+      status: c.status,
+      createdAt: c.createdAt,
+    }));
+
+  const viewer = viewerRow[0] ?? null;
+  const viewerContributed = Boolean(viewer && contribs.some((c) => c.contributorUserId === viewer.id));
+  const viewerInGroup = memberRows.length > 0;
+  const viewerCanAccessCollection = Boolean(viewer && (col.ownerId === viewer.id || viewerContributed || viewerInGroup));
+
   return {
     kind: "collection",
     status: linkStatus,
-    collectionStatus: col.status,
+    collectionStatus: effectiveCollectionStatus(col),
+    collectionId: col.id,
     title: col.title,
+    description: col.description ?? null,
     organiserName: owner?.name ?? "Organiser",
     organiserUpiId: owner?.upiId ?? null,
     organiserPaymentRail: owner?.paymentRail ?? (owner?.upiId ? "upi" : null),
@@ -182,8 +296,18 @@ export async function loadPublicCollectionDetail(
     targetAmount: col.targetAmount,
     perHeadAmount: col.perHeadAmount,
     collectedMinor,
+    pendingMinor,
+    spentMinor,
+    remainingMinor,
     contributorCount: confirmedContribs.length,
+    startDate: col.startDate ?? null,
     deadline: col.deadline,
+    tripId: tripRow[0]?.id ?? null,
+    tripName: tripRow[0]?.name ?? null,
+    viewerLoggedIn: Boolean(viewer),
+    viewerName: viewer?.name ?? null,
+    viewerCanAccessCollection,
+    entries,
     expiresAt,
   };
 }
@@ -938,21 +1062,56 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
   app.get("/ledger/collections", async (c) => {
     const userId = requireUserId(c);
     const db = await getDb();
+
+    const [ownedRows, contribHits, membershipHits] = await Promise.all([
+      db.select({ id: collections.id }).from(collections).where(eq(collections.ownerId, userId)),
+      db
+        .select({ collectionId: collectionContributions.collectionId })
+        .from(collectionContributions)
+        .where(eq(collectionContributions.contributorUserId, userId)),
+      db.select({ tripId: tripMembers.tripId }).from(tripMembers).where(eq(tripMembers.userId, userId)),
+    ]);
+
+    const memberTripIds = [...new Set(membershipHits.map((m) => m.tripId))];
+    const groupCols =
+      memberTripIds.length > 0
+        ? await db.select({ id: collections.id }).from(collections).where(inArray(collections.tripId, memberTripIds))
+        : [];
+
+    const accessibleIds = [
+      ...new Set([
+        ...ownedRows.map((r) => r.id),
+        ...contribHits.map((r) => r.collectionId),
+        ...groupCols.map((r) => r.id),
+      ]),
+    ];
+    if (accessibleIds.length === 0) return c.json<Collection[]>([]);
+
     const rows = await db
       .select()
       .from(collections)
-      .where(eq(collections.ownerId, userId))
+      .where(inArray(collections.id, accessibleIds))
       .orderBy(desc(collections.createdAt));
 
-    if (rows.length === 0) return c.json<Collection[]>([]);
-    const colIds = rows.map((r) => r.id);
-    const [ownerRow] = await db.select().from(users).where(eq(users.id, userId));
-    const contribRows = await db
-      .select()
-      .from(collectionContributions)
-      .where(inArray(collectionContributions.collectionId, colIds))
-      .orderBy(desc(collectionContributions.createdAt));
+    const ownerIds = [...new Set(rows.map((r) => r.ownerId))];
+    const tripIds = [...new Set(rows.map((r) => r.tripId).filter((t): t is string => Boolean(t)))];
+    const [ownerRows, tripRows, contribRows] = await Promise.all([
+      db.select().from(users).where(inArray(users.id, ownerIds)),
+      tripIds.length > 0
+        ? db
+            .select({ id: trips.id, name: trips.name })
+            .from(trips)
+            .where(and(inArray(trips.id, tripIds), isNull(trips.deletedAt)))
+        : Promise.resolve([]),
+      db
+        .select()
+        .from(collectionContributions)
+        .where(inArray(collectionContributions.collectionId, accessibleIds))
+        .orderBy(desc(collectionContributions.createdAt)),
+    ]);
 
+    const ownerMap = new Map(ownerRows.map((u) => [u.id, u]));
+    const tripMap = new Map(tripRows.map((t) => [t.id, t.name]));
     const byCol = new Map<string, CollectionContribution[]>();
     for (const r of contribRows) {
       const arr = byCol.get(r.collectionId) ?? [];
@@ -961,32 +1120,39 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     }
 
     return c.json<Collection[]>(
-      rows.map((r) =>
-        summarizeCollection(
+      rows.map((r) => {
+        const owner = ownerMap.get(r.ownerId);
+        return summarizeCollection(
           r,
-          ownerRow?.name ?? "Organiser",
-          ownerRow?.upiId ?? null,
-          ownerRow?.paymentRail ?? (ownerRow?.upiId ? "upi" : null),
+          owner?.name ?? "Organiser",
+          owner?.upiId ?? null,
+          owner?.paymentRail ?? (owner?.upiId ? "upi" : null),
           byCol.get(r.id) ?? [],
-        ),
-      ),
+          { viewerId: userId, tripName: r.tripId ? (tripMap.get(r.tripId) ?? null) : null },
+        );
+      }),
     );
   });
 
   app.post("/ledger/collections", async (c) => {
     const userId = requireUserId(c);
     const body = await readBody(c, createCollectionInputSchema);
+    if (body.startDate && body.deadline && body.deadline < body.startDate) {
+      throw new ApiError(400, "invalid_date_range");
+    }
     const idem = await runWithIdempotency(body.idempotencyKey, userId, "create_collection", async () => {
       const db = await getDb();
+      let tripName: string | null = null;
       if (body.tripId) {
-        await loadTripForUser(body.tripId, userId);
+        const trip = await loadTripForUser(body.tripId, userId);
+        tripName = trip.name;
       }
       const owner = (await db.select().from(users).where(eq(users.id, userId)))[0];
       const id = newId();
       const rawToken = newId();
       const tokenHash = await sha256(rawToken);
       const now = Date.now();
-      const expiresAt = now + 45 * DAY_MS;
+      const expiresAt = collectionExpiryMs(body.deadline, now);
 
       await db.transaction(async (tx) => {
         await tx.insert(collections).values({
@@ -994,10 +1160,12 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
           tripId: body.tripId ?? null,
           ownerId: userId,
           title: body.title,
+          description: body.description ?? null,
           mode: body.mode,
           currency: body.currency,
           targetAmount: body.targetAmount ?? null,
           perHeadAmount: body.perHeadAmount ?? null,
+          startDate: body.startDate ?? null,
           deadline: body.deadline ?? null,
           status: "open",
           tokenHash,
@@ -1025,8 +1193,10 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
         owner?.upiId ?? null,
         owner?.paymentRail ?? (owner?.upiId ? "upi" : null),
         [],
+        { viewerId: userId, tripName },
       );
       col.publicTokenUrl = `/c/${rawToken}`;
+      publishSyncEvent([userId], { kind: "collection", resourceId: id, action: "created" });
       return { status: 201, body: { collection: col, token: rawToken, url: `/c/${rawToken}`, expiresAt } };
     });
 
@@ -1038,13 +1208,25 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     const id = c.req.param("id");
     const db = await getDb();
     const row = (await db.select().from(collections).where(eq(collections.id, id)))[0];
-    if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
-    const [owner] = await db.select().from(users).where(eq(users.id, row.ownerId));
+    if (!row) throw new ApiError(404, "not_found");
+
     const contribs = await db
       .select()
       .from(collectionContributions)
       .where(eq(collectionContributions.collectionId, row.id))
       .orderBy(desc(collectionContributions.createdAt));
+
+    const isOwner = row.ownerId === userId;
+    const isContributor = contribs.some((ct) => ct.contributorUserId === userId);
+    const isMember = row.tripId
+      ? (await db.select().from(tripMembers).where(and(eq(tripMembers.tripId, row.tripId), eq(tripMembers.userId, userId)))).length > 0
+      : false;
+    if (!isOwner && !isContributor && !isMember) throw new ApiError(404, "not_found");
+
+    const [[owner], tripRow] = await Promise.all([
+      db.select().from(users).where(eq(users.id, row.ownerId)),
+      row.tripId ? db.select().from(trips).where(and(eq(trips.id, row.tripId), isNull(trips.deletedAt))) : Promise.resolve([]),
+    ]);
 
     return c.json<Collection>(
       summarizeCollection(
@@ -1053,6 +1235,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
         owner?.upiId ?? null,
         owner?.paymentRail ?? (owner?.upiId ? "upi" : null),
         contribs.map(mapContribution),
+        { viewerId: userId, tripName: tripRow[0]?.name ?? null },
       ),
     );
   });
@@ -1067,7 +1250,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     const rawToken = newId();
     const tokenHash = await sha256(rawToken);
     const now = Date.now();
-    const expiresAt = now + 45 * DAY_MS;
+    const expiresAt = collectionExpiryMs(row.deadline, now);
 
     await db.transaction(async (tx) => {
       await tx.insert(publicLinks).values({
@@ -1088,6 +1271,93 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     return c.json({ token: rawToken, url: `/c/${rawToken}`, expiresAt }, 201);
   });
 
+  app.post("/ledger/collections/:id/create-group", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const row = (await db.select().from(collections).where(eq(collections.id, id)))[0];
+    if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
+
+    const [owner] = await db.select().from(users).where(eq(users.id, userId));
+    if (!owner) throw new ApiError(401, "not_signed_in");
+
+    const contribs = await db.select().from(collectionContributions).where(eq(collectionContributions.collectionId, row.id));
+    const contribUserIds = [...new Set(contribs.map((ct) => ct.contributorUserId).filter((uid): uid is string => Boolean(uid && uid !== userId)))];
+    const contribUsers = contribUserIds.length > 0 ? await db.select().from(users).where(inArray(users.id, contribUserIds)) : [];
+
+    if (row.tripId) {
+      const existingTrip = (await db.select().from(trips).where(and(eq(trips.id, row.tripId), isNull(trips.deletedAt))))[0];
+      if (existingTrip) {
+        for (const u of contribUsers) {
+          await ensureUserInTrip(db, existingTrip.id, u);
+        }
+        const audience = await collectionAudienceUserIds(db, row);
+        publishSyncEvent(audience, { kind: "collection", resourceId: row.id, action: "group_synced" });
+        publishSyncEvent(audience, { kind: "trip", resourceId: existingTrip.id, action: "updated" });
+        return c.json({ tripId: existingTrip.id, created: false });
+      }
+    }
+
+    const tripId = newId();
+    const now = Date.now();
+    await db.transaction(async (tx) => {
+      await tx.insert(trips).values({
+        id: tripId,
+        name: row.title,
+        type: "other",
+        destination: null,
+        currency: row.currency,
+        budgetMinor: row.targetAmount ?? null,
+        inviteToken: newId(),
+        startDate: row.startDate ?? null,
+        endDate: row.deadline ?? null,
+        createdBy: userId,
+        createdAt: now,
+      });
+      await tx.insert(tripMembers).values({
+        id: newId(),
+        tripId,
+        userId: owner.id,
+        name: owner.name,
+        email: owner.email,
+        createdAt: now,
+      });
+      for (const u of contribUsers) {
+        await tx.insert(tripMembers).values({
+          id: newId(),
+          tripId,
+          userId: u.id,
+          name: u.name,
+          email: u.email,
+          createdAt: now,
+        });
+      }
+      await tx.insert(activity).values({
+        id: newId(),
+        tripId,
+        actorId: userId,
+        type: "group_created",
+        data: { name: row.title },
+        createdAt: now,
+      });
+      await tx.update(collections).set({ tripId }).where(eq(collections.id, row.id));
+    });
+
+    const audience = [userId, ...contribUserIds];
+    publishSyncEvent(audience, { kind: "collection", resourceId: row.id, action: "group_created" });
+    publishSyncEvent(audience, { kind: "trip", resourceId: tripId, action: "created" });
+    if (contribUserIds.length > 0) {
+      void notifyUsersDirect({
+        recipientUserIds: contribUserIds,
+        channel: "group",
+        title: `Group created: ${row.title}`,
+        body: `${owner.name} linked a shared group for "${row.title}" so you can track expenses and split bills together.`,
+        url: `/trips/${tripId}`,
+      });
+    }
+    return c.json({ tripId, created: true }, 201);
+  });
+
   app.patch("/ledger/collections/:id", async (c) => {
     const userId = requireUserId(c);
     const id = c.req.param("id");
@@ -1097,12 +1367,27 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
 
     const body = await readRawJson(c);
     const title = typeof body.title === "string" && body.title.trim() ? body.title.trim().slice(0, 100) : row.title;
+    const description =
+      body.description === undefined
+        ? row.description
+        : body.description === null || String(body.description).trim() === ""
+          ? null
+          : String(body.description).trim().slice(0, 300);
+    const startDate =
+      body.startDate === undefined
+        ? row.startDate
+        : body.startDate === null || body.startDate === ""
+          ? null
+          : isoDateSchema.parse(String(body.startDate).slice(0, 10));
     const deadline =
       body.deadline === undefined
         ? row.deadline
         : body.deadline === null || body.deadline === ""
           ? null
           : isoDateSchema.parse(String(body.deadline).slice(0, 10));
+    if (startDate && deadline && deadline < startDate) {
+      throw new ApiError(400, "invalid_date_range");
+    }
     const targetAmount =
       body.targetAmount === undefined
         ? row.targetAmount
@@ -1115,8 +1400,30 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
         : body.perHeadAmount === null
           ? null
           : minorAmountSchema.parse(body.perHeadAmount);
+    let tripId = row.tripId;
+    if (body.tripId !== undefined) {
+      if (body.tripId === null || body.tripId === "") {
+        tripId = null;
+      } else {
+        await loadTripForUser(String(body.tripId), userId);
+        tripId = String(body.tripId);
+      }
+    }
 
-    await db.update(collections).set({ title, deadline, targetAmount, perHeadAmount }).where(eq(collections.id, id));
+    await db.transaction(async (tx) => {
+      await tx
+        .update(collections)
+        .set({ title, description, startDate, deadline, targetAmount, perHeadAmount, tripId })
+        .where(eq(collections.id, id));
+      if (row.tokenHash && body.deadline !== undefined) {
+        await tx
+          .update(publicLinks)
+          .set({ expiresAt: collectionExpiryMs(deadline) })
+          .where(eq(publicLinks.tokenHash, row.tokenHash));
+      }
+    });
+    const audience = await collectionAudienceUserIds(db, { ...row, tripId });
+    publishSyncEvent(audience, { kind: "collection", resourceId: row.id, action: "updated" });
     return c.json({ ok: true });
   });
 
@@ -1144,10 +1451,11 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     const db = await getDb();
     const row = (await db.select().from(collections).where(eq(collections.id, id)))[0];
     if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
-    if (row.status === "closed") throw new ApiError(400, "collection_closed");
+    if (effectiveCollectionStatus(row) === "closed") throw new ApiError(400, "collection_closed");
 
     const cid = newId();
     const now = Date.now();
+    const isSpend = body.isSpend === true;
     await db.insert(collectionContributions).values({
       id: cid,
       collectionId: row.id,
@@ -1157,11 +1465,26 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       method: body.method,
       reference: body.reference ?? null,
       note: body.note ?? null,
-      isSpend: body.isSpend === true,
+      isSpend,
       status: "confirmed",
       createdAt: now,
       resolvedAt: now,
     });
+
+    const audience = await collectionAudienceUserIds(db, row);
+    publishSyncEvent(audience, { kind: "collection", resourceId: row.id, action: isSpend ? "spend_logged" : "contrib_logged" });
+    if (isSpend) {
+      const recipients = audience.filter((uid) => uid !== userId);
+      if (recipients.length > 0) {
+        void notifyUsersDirect({
+          recipientUserIds: recipients,
+          channel: "expense",
+          title: `Pot spent in ${row.title}`,
+          body: `${amountToText(body.amount, row.currency)} spent for "${body.note || body.contributorName}" in ${row.title}.`,
+          url: `/collections/${row.id}`,
+        });
+      }
+    }
 
     return c.json({ id: cid, status: "confirmed" }, 201);
   });
@@ -1185,6 +1508,19 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       .update(collectionContributions)
       .set({ status: "confirmed", resolvedAt: Date.now() })
       .where(eq(collectionContributions.id, contribId));
+
+    const audience = await collectionAudienceUserIds(db, row);
+    publishSyncEvent(audience, { kind: "collection", resourceId: row.id, action: "contrib_confirmed" });
+    publishSyncEvent([row.ownerId], { kind: "today", resourceId: row.id, action: "contrib_confirmed" });
+    if (contrib.contributorUserId) {
+      void notifyUsersDirect({
+        recipientUserIds: [contrib.contributorUserId],
+        channel: "payment",
+        title: `Payment confirmed · ${row.title}`,
+        body: `Your ${amountToText(contrib.amount, row.currency)} payment for ${row.title} was confirmed.`,
+        url: `/collections/${row.id}`,
+      });
+    }
     return c.json({ ok: true, status: "confirmed" });
   });
 
@@ -1206,6 +1542,19 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       .update(collectionContributions)
       .set({ status: "rejected", resolvedAt: Date.now() })
       .where(and(eq(collectionContributions.id, contribId), eq(collectionContributions.collectionId, row.id)));
+
+    const audience = await collectionAudienceUserIds(db, row);
+    publishSyncEvent(audience, { kind: "collection", resourceId: row.id, action: "contrib_rejected" });
+    publishSyncEvent([row.ownerId], { kind: "today", resourceId: row.id, action: "contrib_rejected" });
+    if (contrib.contributorUserId) {
+      void notifyUsersDirect({
+        recipientUserIds: [contrib.contributorUserId],
+        channel: "payment",
+        title: `Payment not received · ${row.title}`,
+        body: `Your ${amountToText(contrib.amount, row.currency)} claim for ${row.title} was declined by the organiser.`,
+        url: `/collections/${row.id}`,
+      });
+    }
     return c.json({ ok: true, status: "rejected" });
   });
 
@@ -1221,6 +1570,8 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       .where(and(eq(collectionContributions.id, contribId), eq(collectionContributions.collectionId, row.id)))
       .returning();
     if (deleted.length === 0) throw new ApiError(404, "not_found");
+    const audience = await collectionAudienceUserIds(db, row);
+    publishSyncEvent(audience, { kind: "collection", resourceId: row.id, action: "contrib_deleted" });
     return c.json({ ok: true });
   });
 
@@ -1235,6 +1586,8 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       .update(collections)
       .set({ status: "closed", closedAt: Date.now() })
       .where(eq(collections.id, row.id));
+    const audience = await collectionAudienceUserIds(db, row);
+    publishSyncEvent(audience, { kind: "collection", resourceId: row.id, action: "closed" });
     return c.json({ ok: true, status: "closed" });
   });
 
@@ -1250,9 +1603,18 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     if (link.revokedAt || link.expiresAt < Date.now()) throw new ApiError(400, "link_inactive");
 
     const col = (await db.select().from(collections).where(eq(collections.id, link.targetId)))[0];
-    if (!col || col.status === "closed") throw new ApiError(400, "collection_closed");
+    if (!col || effectiveCollectionStatus(col) === "closed") throw new ApiError(400, "collection_closed");
 
     const raw = await readBody(c, collectionContribInputSchema);
+    if (col.mode === "per_head" && col.perHeadAmount && col.perHeadAmount > 0) {
+      const qty = raw.quantity ?? (raw.amount % col.perHeadAmount === 0 ? raw.amount / col.perHeadAmount : 0);
+      if (!Number.isInteger(qty) || qty < 1 || qty > 20 || raw.amount !== col.perHeadAmount * qty) {
+        throw new ApiError(400, "exact_per_head_required");
+      }
+    }
+
+    const viewerId = c.get("userId") ?? null;
+    const viewer = viewerId ? (await db.select().from(users).where(eq(users.id, viewerId)))[0] ?? null : null;
 
     const result = await runWithIdempotency(raw.idempotencyKey, `pub:${tokenHash}`, "public_collection_pay", async () => {
       const id = newId();
@@ -1260,7 +1622,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       await db.insert(collectionContributions).values({
         id,
         collectionId: col.id,
-        contributorUserId: null,
+        contributorUserId: viewer?.id ?? null,
         contributorName: raw.contributorName,
         amount: raw.amount,
         method: raw.method,
@@ -1271,17 +1633,30 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
         createdAt: now,
         resolvedAt: null,
       });
+      if (viewer && col.tripId) {
+        await ensureUserInTrip(db, col.tripId, viewer);
+      }
       return {
         status: 201,
-        body: { id, status: "pending", amountText: amountToText(raw.amount, col.currency) },
+        body: {
+          id,
+          status: "pending",
+          amountText: amountToText(raw.amount, col.currency),
+          attachedToAccount: Boolean(viewer),
+          tripId: col.tripId,
+        },
       };
     });
 
     if (result.status === 201) {
+      const audience = await collectionAudienceUserIds(db, col);
+      publishSyncEvent(audience, { kind: "collection", resourceId: col.id, action: "payment_marked" });
+      publishSyncEvent([col.ownerId], { kind: "today", resourceId: col.id, action: "payment_marked" });
       void notifyUsersDirect({
         recipientUserIds: [col.ownerId],
         title: `Payment for ${col.title}`,
         body: `${raw.contributorName} marked ${amountToText(raw.amount, col.currency)} paid. Open Collections to confirm.`,
+        url: `/collections/${col.id}`,
       });
     }
 

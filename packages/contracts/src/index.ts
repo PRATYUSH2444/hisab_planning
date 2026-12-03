@@ -798,10 +798,12 @@ export type CollectionMode = (typeof COLLECTION_MODES)[number];
 
 export const createCollectionInputSchema = z.object({
   title: z.string().trim().min(1).max(100),
+  description: z.string().trim().max(300).nullable().optional(),
   mode: z.enum(COLLECTION_MODES).default("per_head"),
   currency: currencySchema,
   targetAmount: minorAmountSchema.nullable().optional(),
   perHeadAmount: minorAmountSchema.nullable().optional(),
+  startDate: isoDateSchema.nullable().optional(),
   deadline: isoDateSchema.nullable().optional(),
   tripId: z.string().max(60).nullable().optional(),
   expectedCount: z.number().int().min(1).max(100).optional(),
@@ -812,6 +814,7 @@ export type CreateCollectionInput = z.infer<typeof createCollectionInputSchema>;
 export const collectionContribInputSchema = z.object({
   contributorName: z.string().trim().min(1).max(80),
   amount: minorAmountSchema,
+  quantity: z.number().int().min(1).max(20).optional(),
   method: z.enum(PAYMENT_METHODS).default("upi"),
   reference: z.string().trim().max(80).nullable().optional(),
   note: z.string().trim().max(200).nullable().optional(),
@@ -838,15 +841,20 @@ export interface CollectionContribution {
 export interface Collection {
   id: string;
   tripId: string | null;
+  tripName?: string | null;
   ownerId: string;
   ownerName: string;
   ownerUpiId: string | null;
   ownerPaymentRail?: PaymentRail | null;
+  canManage?: boolean;
+  viewerPaidMinor?: number;
   title: string;
+  description: string | null;
   mode: CollectionMode;
   currency: string;
   targetAmount: number | null;
   perHeadAmount: number | null;
+  startDate: string | null;
   deadline: string | null;
   status: "open" | "closed";
   collectedMinor: number;
@@ -858,11 +866,24 @@ export interface Collection {
   closedAt: number | null;
 }
 
+export interface PublicCollectionEntry {
+  id: string;
+  contributorName: string;
+  amount: number;
+  method: PaymentMethod;
+  note: string | null;
+  isSpend: boolean;
+  status: "confirmed" | "pending" | "rejected";
+  createdAt: number;
+}
+
 export interface PublicCollectionDetail {
   kind: "collection";
   status: "active" | "expired" | "revoked";
   collectionStatus: "open" | "closed";
+  collectionId: string;
   title: string;
+  description: string | null;
   organiserName: string;
   organiserUpiId: string | null;
   organiserPaymentRail?: PaymentRail | null;
@@ -872,9 +893,26 @@ export interface PublicCollectionDetail {
   targetAmount: number | null;
   perHeadAmount: number | null;
   collectedMinor: number;
+  pendingMinor: number;
+  spentMinor: number;
+  remainingMinor: number;
   contributorCount: number;
+  startDate: string | null;
   deadline: string | null;
+  tripId: string | null;
+  tripName: string | null;
+  viewerLoggedIn?: boolean;
+  viewerName?: string | null;
+  viewerCanAccessCollection?: boolean;
+  entries: PublicCollectionEntry[];
   expiresAt: number;
+}
+
+export interface SyncEventPayload {
+  kind: "collection" | "trip" | "friend" | "notification" | "today";
+  resourceId?: string;
+  action: string;
+  ts: number;
 }
 
 export const createClaimLinkInputSchema = z.object({

@@ -42,6 +42,7 @@ import type {
   RepaymentInput,
   SettlementInput,
   SplitPreset,
+  SyncEventPayload,
   TodayItem,
   TripDetail,
   TripSummary,
@@ -698,6 +699,7 @@ export function usePublicLink(token: string | undefined) {
         `/public/${encodeURIComponent(token!)}`,
       ),
     enabled: Boolean(token),
+    refetchInterval: 8_000,
     retry: 2,
   });
 }
@@ -1088,12 +1090,120 @@ export function useCloseCollection(collectionId: string) {
   });
 }
 
-export function useUpdateCollection(collectionId: string) {
+export function useCreateCollectionGroup() {
   return useMutation({
-    mutationFn: (patch: { title?: string; deadline?: string | null; targetAmount?: number | null; perHeadAmount?: number | null }) =>
-      api<{ ok: boolean }>("PATCH", `/ledger/collections/${collectionId}`, patch),
+    mutationFn: (collectionId: string) =>
+      api<{ tripId: string; created: boolean }>("POST", `/ledger/collections/${collectionId}/create-group`),
     onSuccess: () => refresh(),
   });
+}
+
+export function useUpdateCollection(collectionId: string) {
+  return useMutation({
+    mutationFn: (patch: {
+      title?: string;
+      description?: string | null;
+      startDate?: string | null;
+      deadline?: string | null;
+      targetAmount?: number | null;
+      perHeadAmount?: number | null;
+      tripId?: string | null;
+    }) => api<{ ok: boolean }>("PATCH", `/ledger/collections/${collectionId}`, patch),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function subscribeRealtimeSync(onEvent?: (ev: SyncEventPayload) => void): () => void {
+  if (typeof window === "undefined" || typeof AbortController === "undefined") {
+    return () => {};
+  }
+  let closed = false;
+  let controller: AbortController | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let backoffMs = 2000;
+
+  const invalidateForEvent = (ev: SyncEventPayload) => {
+    void queryClient.invalidateQueries({ queryKey: ["today"] });
+    if (ev.kind === "collection") {
+      void queryClient.invalidateQueries({ queryKey: ["collections"] });
+      if (ev.resourceId) void queryClient.invalidateQueries({ queryKey: ["collection", ev.resourceId] });
+    } else if (ev.kind === "trip") {
+      void queryClient.invalidateQueries({ queryKey: ["trips"] });
+      if (ev.resourceId) void queryClient.invalidateQueries({ queryKey: ["trip", ev.resourceId] });
+      void queryClient.invalidateQueries({ queryKey: ["activity"] });
+    } else if (ev.kind === "friend") {
+      void queryClient.invalidateQueries({ queryKey: ["friendLedgers"] });
+      void queryClient.invalidateQueries({ queryKey: ["friendDetail"] });
+      void queryClient.invalidateQueries({ queryKey: ["loans"] });
+    } else if (ev.kind === "notification") {
+      void queryClient.invalidateQueries({ queryKey: ["collections"] });
+      void queryClient.invalidateQueries({ queryKey: ["trips"] });
+      void queryClient.invalidateQueries({ queryKey: ["friendLedgers"] });
+      void queryClient.invalidateQueries({ queryKey: ["activity"] });
+    }
+    onEvent?.(ev);
+  };
+
+  const connect = async () => {
+    if (closed) return;
+    controller = new AbortController();
+    try {
+      const headers: Record<string, string> = { Accept: "text/event-stream" };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const res = await fetch(`${apiBase}/events/stream`, {
+        headers,
+        credentials: "include",
+        signal: controller.signal,
+      });
+      if (!res.ok || !res.body) {
+        throw new Error(`SSE status ${res.status}`);
+      }
+      backoffMs = 2000;
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      let eventName = "message";
+      while (!closed) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let nl = buf.indexOf("\n");
+        while (nl !== -1) {
+          const line = buf.slice(0, nl).replace(/\r$/, "");
+          buf = buf.slice(nl + 1);
+          if (line.startsWith("event:")) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith("data:") && eventName === "sync") {
+            try {
+              const payload = JSON.parse(line.slice(5).trim()) as SyncEventPayload;
+              invalidateForEvent(payload);
+            } catch {
+              // ignore malformed chunk
+            }
+          } else if (line === "") {
+            eventName = "message";
+          }
+          nl = buf.indexOf("\n");
+        }
+      }
+    } catch {
+      // reconnect with exponential backoff
+    }
+    if (!closed) {
+      const delay = backoffMs;
+      backoffMs = Math.min(backoffMs * 2, 20_000);
+      retryTimer = setTimeout(() => {
+        void connect();
+      }, delay);
+    }
+  };
+
+  void connect();
+  return () => {
+    closed = true;
+    if (retryTimer) clearTimeout(retryTimer);
+    controller?.abort();
+  };
 }
 
 export function useDeleteCollection() {

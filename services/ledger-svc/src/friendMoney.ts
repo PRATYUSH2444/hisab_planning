@@ -49,7 +49,16 @@ import {
   users,
 } from "@hisab/db";
 import { notifyUsersDirect } from "@hisab/notify-svc";
-import { ApiError, cacheIncr, newId, readBody, requireUserId, sha256, type ServiceEnv } from "@hisab/service-kit";
+import {
+  ApiError,
+  cacheIncr,
+  newId,
+  publishSyncEvent,
+  readBody,
+  requireUserId,
+  sha256,
+  type ServiceEnv,
+} from "@hisab/service-kit";
 import { and, desc, eq, inArray, isNull, lte, or } from "drizzle-orm";
 import type { Hono } from "hono";
 import { loadPublicClaimDetail, loadPublicCollectionDetail } from "./finalFeatures";
@@ -834,6 +843,19 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
         .where(eq(payClaims.id, claim.id));
     });
 
+    const syncUsers = [claim.toUserId, ...(claim.fromUserId ? [claim.fromUserId] : [])];
+    publishSyncEvent(syncUsers, { kind: "today", resourceId: claim.id, action: "pay_claim_confirmed" });
+    publishSyncEvent(syncUsers, { kind: "friend", resourceId: claim.friendKey, action: "pay_claim_confirmed" });
+    if (claim.fromUserId) {
+      void notifyUsersDirect({
+        recipientUserIds: [claim.fromUserId],
+        channel: "payment",
+        title: `Payment confirmed · ${formatMoney(claim.amount, claim.currency, "en")}`,
+        body: `${ctx.viewer.name} confirmed receiving ${formatMoney(claim.amount, claim.currency, "en")}.`,
+        url: `/friends`,
+      });
+    }
+
     return c.json({
       ok: true,
       id: claim.id,
@@ -855,6 +877,19 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
       .update(payClaims)
       .set({ status: "rejected", resolvedAt: Date.now(), resolvedBy: userId })
       .where(eq(payClaims.id, id));
+    const syncUsers = [claim.toUserId, ...(claim.fromUserId ? [claim.fromUserId] : [])];
+    publishSyncEvent(syncUsers, { kind: "today", resourceId: claim.id, action: "pay_claim_rejected" });
+    publishSyncEvent(syncUsers, { kind: "friend", resourceId: claim.friendKey, action: "pay_claim_rejected" });
+    if (claim.fromUserId) {
+      const [viewer] = await db.select().from(users).where(eq(users.id, userId));
+      void notifyUsersDirect({
+        recipientUserIds: [claim.fromUserId],
+        channel: "payment",
+        title: `Payment declined · ${formatMoney(claim.amount, claim.currency, "en")}`,
+        body: `${viewer?.name ?? "Recipient"} marked your ${formatMoney(claim.amount, claim.currency, "en")} claim as not received.`,
+        url: `/friends`,
+      });
+    }
     return c.json({ ok: true, id, status: "rejected" });
   });
 
@@ -1907,7 +1942,8 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
     }
 
     if (link.kind === "collection") {
-      const detail = await loadPublicCollectionDetail(link.targetId, linkStatus, link.expiresAt, token);
+      const viewerId = c.get("userId") ?? null;
+      const detail = await loadPublicCollectionDetail(link.targetId, linkStatus, link.expiresAt, token, viewerId);
       if (!detail) throw new ApiError(404, "not_found");
       return c.json(detail);
     }

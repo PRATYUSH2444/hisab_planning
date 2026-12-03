@@ -1032,4 +1032,134 @@ describe("Hisab Microservices E2E", () => {
     expect(cleaned.body.revokedCount).toBeGreaterThanOrEqual(1);
     expect(u1.id).toBeTruthy();
   }, 30_000);
+
+  it("collections enforce fixed per_head shares, support startDate/endDate expiry, optional-auth group sync, spend transparency & SSE stream", async () => {
+    const tag = Date.now();
+    const O = makeClient();
+    const C = makeClient();
+    const PUB = makeClient();
+
+    await login(O, `organiser-${tag}@test.hisab`);
+    const cUser = await login(C, `contrib-${tag}@test.hisab`);
+    await O("PATCH", "/me", { name: "Pratyush" });
+    await C("PATCH", "/me", { name: "Prabhat" });
+
+    // 1. Invalid timeline (endDate before startDate) is rejected
+    const badDates = await O("POST", "/ledger/collections", {
+      title: "Bad Dates",
+      mode: "per_head",
+      currency: "INR",
+      perHeadAmount: 50000,
+      startDate: "2027-05-10",
+      deadline: "2027-05-01",
+    });
+    expect(badDates.status).toBe(400);
+    expect(badDates.body.error).toBe("invalid_date_range");
+
+    // 2. Create fixed ₹500 per-head collection with startDate, deadline, description
+    const createCol = await O("POST", "/ledger/collections", {
+      title: "Jijaji Birthday",
+      description: "Cake, snacks and collective gift",
+      mode: "per_head",
+      currency: "INR",
+      perHeadAmount: 50000,
+      startDate: "2026-12-01",
+      deadline: "2027-12-31",
+    });
+    expect(createCol.status).toBe(201);
+    const colId = createCol.body.collection.id;
+    const token = createCol.body.token;
+    expect(createCol.body.expiresAt).toBe(Date.parse("2027-12-31T23:59:59.999Z"));
+
+    // 3. Wrong amount on fixed per-head pot is rejected strictly
+    const underpay = await PUB("POST", `/public/${token}/collection-pay`, {
+      contributorName: "Guest",
+      amount: 40000,
+      method: "upi",
+    });
+    expect(underpay.status).toBe(400);
+    expect(underpay.body.error).toBe("exact_per_head_required");
+
+    // 4. Signed-in contributor pays 2x ₹500 = ₹1000 via optional-auth public route
+    const authPay = await C("POST", `/public/${token}/collection-pay`, {
+      contributorName: "Prabhat",
+      amount: 100000,
+      quantity: 2,
+      method: "upi",
+      reference: "UTR998877",
+    });
+    expect(authPay.status).toBe(201);
+    expect(authPay.body.attachedToAccount).toBe(true);
+
+    // 5. Organiser confirms contribution and logs a transparent spend (Cake ₹350)
+    const confirmRes = await O("POST", `/ledger/collections/${colId}/contributions/${authPay.body.id}/confirm`);
+    expect(confirmRes.status).toBe(200);
+
+    const spendRes = await O("POST", `/ledger/collections/${colId}/contributions`, {
+      contributorName: "Birthday Cake",
+      amount: 35000,
+      method: "upi",
+      note: "Dark chocolate truffle 1kg",
+      isSpend: true,
+    });
+    expect(spendRes.status).toBe(201);
+
+    // 6. Contributor C sees collection with transparent spend + canManage: false even before group link
+    const cList = await C("GET", "/ledger/collections");
+    expect(cList.status).toBe(200);
+    const cCol = cList.body.find((x: any) => x.id === colId);
+    expect(cCol).toBeTruthy();
+    expect(cCol.canManage).toBe(false);
+    expect(cCol.viewerPaidMinor).toBe(100000);
+    expect(cCol.spentMinor).toBe(35000);
+
+    const pubView = await C("GET", `/public/${token}`);
+    expect(pubView.status).toBe(200);
+    expect(pubView.body.viewerLoggedIn).toBe(true);
+    expect(pubView.body.viewerCanAccessCollection).toBe(true);
+    expect(pubView.body.collectedMinor).toBe(100000);
+    expect(pubView.body.spentMinor).toBe(35000);
+    expect(pubView.body.remainingMinor).toBe(65000);
+    expect(pubView.body.entries.some((e: any) => e.isSpend && e.contributorName === "Birthday Cake")).toBe(true);
+
+    // 7. 1-tap Create Shared Group links collection & adds existing signed-in contributors
+    const mkGroup = await O("POST", `/ledger/collections/${colId}/create-group`);
+    expect(mkGroup.status).toBe(201);
+    const linkedTripId = mkGroup.body.tripId;
+    const cTrip = await C("GET", `/trips/${linkedTripId}`);
+    expect(cTrip.status).toBe(200);
+    expect(cTrip.body.members.some((m: any) => m.userId === cUser.id)).toBe(true);
+
+    // 8. Real-time SSE stream endpoint rejects unauthenticated & accepts signed-in user
+    const unauthSse = await app.request("/api/events/stream");
+    expect(unauthSse.status).toBe(401);
+
+    const D = makeClient();
+    const demoAuth = await D("POST", "/auth/demo", {});
+    const sseAbort = new AbortController();
+    const sseRes = await app.request("/api/events/stream", {
+      headers: { authorization: `Bearer ${demoAuth.body.token}` },
+      signal: sseAbort.signal,
+    });
+    expect(sseRes.status).toBe(200);
+    expect(sseRes.headers.get("content-type")).toContain("text/event-stream");
+    const reader = sseRes.body!.getReader();
+    const firstChunk = await reader.read();
+    expect(new TextDecoder().decode(firstChunk.value)).toContain("event: ready");
+    sseAbort.abort();
+
+    // 9. Setting endDate to the past expires link and closes collection
+    const expirePatch = await O("PATCH", `/ledger/collections/${colId}`, {
+      startDate: "2019-12-01",
+      deadline: "2020-01-01",
+    });
+    expect(expirePatch.status).toBe(200);
+    const latePay = await PUB("POST", `/public/${token}/collection-pay`, {
+      contributorName: "Late Friend",
+      amount: 50000,
+      method: "cash",
+    });
+    expect(latePay.status).toBe(400);
+    expect(latePay.body.error).toBe("link_inactive");
+  }, 30_000);
 });

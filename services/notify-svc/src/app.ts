@@ -18,7 +18,14 @@ import {
   trips,
   users,
 } from "@hisab/db";
-import { attachErrorHandler, escapeHtml, newId, readRawJson, type ServiceEnv } from "@hisab/service-kit";
+import {
+  attachErrorHandler,
+  escapeHtml,
+  newId,
+  publishSyncEvent,
+  readRawJson,
+  type ServiceEnv,
+} from "@hisab/service-kit";
 import { and, desc, eq, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { sendNotification, setVapidDetails, type PushSubscription } from "web-push";
@@ -26,6 +33,21 @@ import { sendNotification, setVapidDetails, type PushSubscription } from "web-pu
 const NOTIFY_DAILY_LIMIT = 80;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const today = () => new Date().toISOString().slice(0, 10);
+
+function appBaseUrl(): string {
+  const raw = process.env.APP_URL || process.env.WEB_URL || process.env.CORS_ORIGIN?.split(",")[0] || "https://hisabplanning.vercel.app";
+  return raw.trim().replace(/\/+$/, "");
+}
+
+function buildActionEmailHtml(title: string, body: string, url?: string): string {
+  const target = url ? (url.startsWith("http") ? url : `${appBaseUrl()}${url.startsWith("/") ? url : `/${url}`}`) : appBaseUrl();
+  return `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e4e4e7;border-radius:12px">
+    <p style="font-weight:800;font-size:18px;margin:0 0 10px;color:#111827">hisab.</p>
+    <p style="font-weight:700;font-size:15px;margin:0 0 6px;color:#111827">${escapeHtml(title)}</p>
+    <p style="margin:0 0 16px;color:#3f3f46;line-height:1.5">${escapeHtml(body)}</p>
+    <a href="${escapeHtml(target)}" style="display:inline-block;background:#111827;color:#ffffff;text-decoration:none;font-weight:700;font-size:13px;padding:10px 16px;border-radius:8px">Open in Hisab</a>
+  </div>`;
+}
 
 let vapidConfigured = false;
 function ensureWebPushConfigured(): boolean {
@@ -181,6 +203,8 @@ export interface NotifyEventPayload {
 export async function processNotificationEvent(ev: NotifyEventPayload) {
   const targets = [...new Set(ev.recipientUserIds.filter((id) => id && id !== ev.actorId))];
   if (targets.length === 0) return;
+  publishSyncEvent(targets, { kind: "trip", resourceId: ev.tripId, action: ev.type });
+  publishSyncEvent(targets, { kind: "notification", resourceId: ev.tripId, action: ev.type });
   const db = await getDb();
   const rows = (await db.select().from(users).where(inArray(users.id, targets))).filter((u) =>
     userAllowsEvent(u, ev.type),
@@ -190,7 +214,8 @@ export async function processNotificationEvent(ev: NotifyEventPayload) {
   const amountDefault =
     ev.data.amount && ev.data.currency ? formatMoney(ev.data.amount, ev.data.currency, rows[0]?.lang ?? "en") : "";
   const pushSummary = `${ev.actorName} updated ${ev.tripName}${amountDefault ? ` (${amountDefault})` : ""}`;
-  await dispatchPushToUsers(rows, "Hisab", pushSummary, `/trips/${ev.tripId}`);
+  const tripUrl = `/trips/${ev.tripId}`;
+  await dispatchPushToUsers(rows, "Hisab", pushSummary, tripUrl);
 
   if (!emailConfigured()) return;
   const now = Date.now();
@@ -205,8 +230,8 @@ export async function processNotificationEvent(ev: NotifyEventPayload) {
       const summary = `${ev.actorName} updated ${ev.tripName}${amt ? ` (${amt})` : ""}`;
       const ok = await sendEmail(u.email, {
         subject: summary,
-        html: `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px"><p style="font-weight:800;font-size:18px;margin:0 0 8px">hisab.</p><p style="margin:0;color:#27272a">${escapeHtml(summary)}</p></div>`,
-        text: summary,
+        html: buildActionEmailHtml(ev.tripName, summary, tripUrl),
+        text: `${summary}\n\nOpen: ${appBaseUrl()}${tripUrl}`,
       });
       if (ok) {
         sentCount += 1;
@@ -226,6 +251,7 @@ export async function notifyUsersDirect(params: {
 }) {
   const targets = [...new Set(params.recipientUserIds.filter(Boolean))];
   if (targets.length === 0) return;
+  publishSyncEvent(targets, { kind: "notification", resourceId: params.url, action: params.channel ?? "payment" });
   const db = await getDb();
   const channel = params.channel ?? "payment";
   const rows = (await db.select().from(users).where(inArray(users.id, targets))).filter((u) => {
@@ -245,8 +271,14 @@ export async function notifyUsersDirect(params: {
   for (const u of rows) {
     if (sentCount >= NOTIFY_DAILY_LIMIT) break;
     const subject = params.emailSubject ?? params.title;
-    const html = `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px"><p style="font-weight:800;font-size:18px;margin:0 0 8px">hisab.</p><p style="margin:0;color:#27272a">${escapeHtml(params.body)}</p></div>`;
-    const ok = await sendEmail(u.email, { subject, html, text: params.body });
+    const fullLink = params.url
+      ? (params.url.startsWith("http") ? params.url : `${appBaseUrl()}${params.url.startsWith("/") ? params.url : `/${params.url}`}`)
+      : appBaseUrl();
+    const ok = await sendEmail(u.email, {
+      subject,
+      html: buildActionEmailHtml(params.title, params.body, params.url),
+      text: `${params.title}\n${params.body}\n\nOpen: ${fullLink}`,
+    });
     if (ok) sentCount += 1;
   }
 }
