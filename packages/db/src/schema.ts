@@ -551,6 +551,9 @@ export const collections = pgTable(
       .references(() => users.id),
     title: text("title").notNull(),
     description: text("description"),
+    occasion: text("occasion").notNull().default("other"),
+    emoji: text("emoji").notNull().default("🎯"),
+    surprise: boolean("surprise").notNull().default(false),
     mode: text("mode").$type<CollectionMode>().notNull().default("per_head"),
     currency: text("currency").notNull(),
     targetAmount: bigint("target_amount", { mode: "number" }),
@@ -561,8 +564,46 @@ export const collections = pgTable(
     tokenHash: text("token_hash"),
     createdAt: bigint("created_at", { mode: "number" }).notNull(),
     closedAt: bigint("closed_at", { mode: "number" }),
+    reopenUntil: bigint("reopen_until", { mode: "number" }),
+    deletedAt: bigint("deleted_at", { mode: "number" }),
   },
   (t) => [index("collections_owner_idx").on(t.ownerId, t.createdAt)],
+);
+
+export const collectionInvitees = pgTable(
+  "collection_invitees",
+  {
+    id: text("id").primaryKey(),
+    collectionId: text("collection_id")
+      .notNull()
+      .references(() => collections.id),
+    name: text("name").notNull(),
+    phone: text("phone"),
+    email: text("email"),
+    userId: text("user_id"),
+    status: text("status").$type<"invited" | "pledged" | "paid">().notNull().default("invited"),
+    pledgeDate: text("pledge_date"),
+    lastRemindedAt: bigint("last_reminded_at", { mode: "number" }),
+    reminderCount: integer("reminder_count").notNull().default(0),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+  },
+  (t) => [index("col_invitees_col_idx").on(t.collectionId, t.createdAt)],
+);
+
+export const collectionMembers = pgTable(
+  "collection_members",
+  {
+    id: text("id").primaryKey(),
+    collectionId: text("collection_id")
+      .notNull()
+      .references(() => collections.id),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id),
+    role: text("role").$type<"organiser" | "treasurer">().notNull().default("treasurer"),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+  },
+  (t) => [index("col_members_col_idx").on(t.collectionId, t.userId)],
 );
 
 export const collectionContributions = pgTable(
@@ -578,10 +619,13 @@ export const collectionContributions = pgTable(
     method: text("method").$type<PaymentMethod>().notNull().default("upi"),
     reference: text("reference"),
     note: text("note"),
+    receiptKey: text("receipt_key"),
+    inviteeId: text("invitee_id"),
     isSpend: boolean("is_spend").notNull().default(false),
     status: text("status").$type<"confirmed" | "pending" | "rejected">().notNull().default("confirmed"),
     createdAt: bigint("created_at", { mode: "number" }).notNull(),
     resolvedAt: bigint("resolved_at", { mode: "number" }),
+    deletedAt: bigint("deleted_at", { mode: "number" }),
   },
   (t) => [index("collection_contribs_col_idx").on(t.collectionId, t.createdAt)],
 );

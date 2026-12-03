@@ -12,7 +12,7 @@
   --color-surface: #ffffff;
   --color-line: #e4e4e7;
   --color-ink: #09090b;
-  --color-muted: #71717a;
+  --color-muted: #52525b;
 
   /* Monochrome Graphite / Obsidian scale */
   --color-brand-50: #f4f4f5;
@@ -40,8 +40,8 @@
   --color-owe-300: #fca5a5;
   --color-owe-600: #dc2626;
 
-  /* Minimal architectural corner radius */
-  --radius-card: 0.5rem;
+  /* Design-system card corner radius (20px) */
+  --radius-card: 1.25rem;
   --shadow-card: 0 1px 2px rgb(9 9 11 / 0.04), 0 1px 1px rgb(9 9 11 / 0.03);
   --shadow-float: 0 12px 28px -8px rgb(9 9 11 / 0.25);
 }

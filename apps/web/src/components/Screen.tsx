@@ -33,12 +33,16 @@ export function Screen({
   tabs = false,
   addExpenseFor,
   action,
+  detailTitle,
+  headerRight,
 }: {
   children: ReactNode;
   back?: string;
   tabs?: boolean;
   addExpenseFor?: string | true;
   action?: ReactNode;
+  detailTitle?: string;
+  headerRight?: ReactNode;
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -56,6 +60,7 @@ export function Screen({
       item.kind === "repayment_confirm_needed" ||
       item.kind === "recurring_due",
   ).length;
+  const isDetail = detailTitle !== undefined;
 
   return (
     <div className="min-h-dvh">
@@ -66,40 +71,51 @@ export function Screen({
               type="button"
               onClick={() => (history.length > 1 ? navigate(-1) : navigate(back))}
               aria-label={t("nav.back")}
-              className="-ml-2 inline-flex size-9 items-center justify-center rounded-md text-ink transition hover:bg-surface"
+              className="-ml-2 inline-flex size-11 shrink-0 items-center justify-center rounded-[14px] text-ink transition hover:bg-surface"
             >
-              <ArrowLeftIcon size={20} weight="bold" />
+              <ArrowLeftIcon size={isDetail ? 24 : 20} weight={isDetail ? "regular" : "bold"} />
             </button>
           ) : (
             <LogoMark size={30} />
           )}
-          <p className="flex-1 text-base font-extrabold tracking-tight text-ink">
-            {t("app.name").toLowerCase()}
-            <span className="text-saffron-400">.</span>
-          </p>
-          <button
-            type="button"
-            onClick={() => setSearchOpen(true)}
-            aria-label={t("finalSpec.chrome.searchTitle")}
-            className="inline-flex size-9 items-center justify-center rounded-md border border-line bg-surface text-ink transition hover:border-ink/40"
-          >
-            <MagnifyingGlassIcon size={17} weight="bold" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setNotifOpen(true)}
-            aria-label={t("finalSpec.chrome.notificationsTitle")}
-            className="relative inline-flex size-9 items-center justify-center rounded-md border border-line bg-surface text-ink transition hover:border-ink/40"
-          >
-            <BellIcon size={17} weight="bold" />
-            {notifCount > 0 && (
-              <span className="absolute -right-1 -top-1 inline-flex min-w-4 items-center justify-center rounded-full bg-saffron-400 px-1 text-[10px] font-extrabold text-zinc-950">
-                {notifCount}
-              </span>
-            )}
-          </button>
-          <ThemeToggle />
-          <LanguageToggle />
+          {isDetail ? (
+            <>
+              <h1 className="min-w-0 flex-1 truncate text-[22px] font-bold leading-7 tracking-tight text-ink">
+                {detailTitle}
+              </h1>
+              {headerRight}
+            </>
+          ) : (
+            <>
+              <p className="flex-1 text-base font-extrabold tracking-tight text-ink">
+                {t("app.name").toLowerCase()}
+                <span className="text-saffron-400">.</span>
+              </p>
+              <button
+                type="button"
+                onClick={() => setSearchOpen(true)}
+                aria-label={t("finalSpec.chrome.searchTitle")}
+                className="inline-flex size-9 items-center justify-center rounded-md border border-line bg-surface text-ink transition hover:border-ink/40"
+              >
+                <MagnifyingGlassIcon size={17} weight="bold" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setNotifOpen(true)}
+                aria-label={t("finalSpec.chrome.notificationsTitle")}
+                className="relative inline-flex size-9 items-center justify-center rounded-md border border-line bg-surface text-ink transition hover:border-ink/40"
+              >
+                <BellIcon size={17} weight="bold" />
+                {notifCount > 0 && (
+                  <span className="absolute -right-1 -top-1 inline-flex min-w-4 items-center justify-center rounded-full bg-saffron-400 px-1 text-[10px] font-extrabold text-zinc-950">
+                    {notifCount}
+                  </span>
+                )}
+              </button>
+              <ThemeToggle />
+              <LanguageToggle />
+            </>
+          )}
         </div>
       </header>
 

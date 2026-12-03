@@ -394,6 +394,36 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS payment_rail TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS payment_qr_key TEXT;
 ALTER TABLE collections ADD COLUMN IF NOT EXISTS start_date TEXT;
 ALTER TABLE collections ADD COLUMN IF NOT EXISTS description TEXT;
+ALTER TABLE collections ADD COLUMN IF NOT EXISTS occasion TEXT NOT NULL DEFAULT 'other';
+ALTER TABLE collections ADD COLUMN IF NOT EXISTS emoji TEXT NOT NULL DEFAULT '🎯';
+ALTER TABLE collections ADD COLUMN IF NOT EXISTS surprise BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE collections ADD COLUMN IF NOT EXISTS reopen_until BIGINT;
+ALTER TABLE collections ADD COLUMN IF NOT EXISTS deleted_at BIGINT;
+ALTER TABLE collection_contributions ADD COLUMN IF NOT EXISTS receipt_key TEXT;
+ALTER TABLE collection_contributions ADD COLUMN IF NOT EXISTS invitee_id TEXT;
+ALTER TABLE collection_contributions ADD COLUMN IF NOT EXISTS deleted_at BIGINT;
+CREATE TABLE IF NOT EXISTS collection_invitees (
+  id TEXT PRIMARY KEY,
+  collection_id TEXT NOT NULL REFERENCES collections(id),
+  name TEXT NOT NULL,
+  phone TEXT,
+  email TEXT,
+  user_id TEXT,
+  status TEXT NOT NULL DEFAULT 'invited',
+  pledge_date TEXT,
+  last_reminded_at BIGINT,
+  reminder_count INTEGER NOT NULL DEFAULT 0,
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS col_invitees_col_idx ON collection_invitees(collection_id, created_at);
+CREATE TABLE IF NOT EXISTS collection_members (
+  id TEXT PRIMARY KEY,
+  collection_id TEXT NOT NULL REFERENCES collections(id),
+  user_id TEXT NOT NULL REFERENCES users(id),
+  role TEXT NOT NULL DEFAULT 'treasurer',
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS col_members_col_idx ON collection_members(collection_id, user_id);
 CREATE INDEX IF NOT EXISTS trip_members_user_idx ON trip_members(user_id);
 CREATE INDEX IF NOT EXISTS col_contrib_user_idx ON collection_contributions(contributor_user_id);
 CREATE INDEX IF NOT EXISTS collections_trip_idx ON collections(trip_id);

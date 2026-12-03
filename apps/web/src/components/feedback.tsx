@@ -186,7 +186,7 @@ export function Sheet({ open, onClose, label, children }: { open: boolean; onClo
           transform: dragY > 0 ? `translateY(${dragY}px)` : undefined,
           transition: dragging ? "none" : "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)",
         }}
-        className="relative z-10 flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-line bg-canvas text-ink shadow-float sm:max-w-lg sm:rounded-2xl"
+        className="relative z-10 flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-t-[24px] border border-line bg-canvas text-ink shadow-float sm:max-w-lg sm:rounded-[24px]"
       >
         {/* Drag-to-dismiss handle */}
         <div
@@ -250,13 +250,158 @@ export function ConfirmSheet({
               onClose();
             }}
             className={cn(
-              "flex-1 rounded-md py-3 font-bold transition hover:opacity-90",
+              "flex-1 rounded-[14px] py-3 font-bold transition hover:opacity-90",
               danger ? "bg-owe-600 text-white" : "bg-ink text-canvas",
             )}
           >
             {confirmLabel ?? t("common.delete")}
           </button>
         </div>
+      </div>
+    </Sheet>
+  );
+}
+
+type GlobalToastPayload = { id: number; message: string; undoLabel?: string; onUndo?: () => void };
+type ToastListener = (toast: GlobalToastPayload | null) => void;
+const toastListeners = new Set<ToastListener>();
+let toastSeq = 0;
+
+export function showSnackbar(payload: { message: string; undoLabel?: string; onUndo?: () => void }) {
+  const item: GlobalToastPayload = { ...payload, id: ++toastSeq };
+  for (const fn of toastListeners) fn(item);
+}
+
+export function GlobalSnackbarHost() {
+  const [toast, setToast] = useState<GlobalToastPayload | null>(null);
+  useEffect(() => {
+    const fn: ToastListener = (t) => setToast(t);
+    toastListeners.add(fn);
+    return () => {
+      toastListeners.delete(fn);
+    };
+  }, []);
+  return (
+    <Snackbar
+      open={Boolean(toast)}
+      message={toast?.message ?? ""}
+      undoLabel={toast?.undoLabel}
+      onUndo={toast?.onUndo}
+      onClose={() => setToast(null)}
+    />
+  );
+}
+
+export function Snackbar({
+  open,
+  message,
+  undoLabel,
+  onUndo,
+  onClose,
+}: {
+  open: boolean;
+  message: string;
+  undoLabel?: string;
+  onUndo?: () => void;
+  onClose: () => void;
+}) {
+  useEffect(() => {
+    if (!open) return;
+    const id = setTimeout(onClose, 5000);
+    return () => clearTimeout(id);
+  }, [open, message, onClose]);
+
+  if (!open || typeof document === "undefined") return null;
+
+  return createPortal(
+    <div
+      role="status"
+      aria-live="polite"
+      className="fixed inset-x-0 bottom-[calc(1rem+env(safe-area-inset-bottom))] z-[110] flex justify-center px-4 pointer-events-none"
+    >
+      <div className="pointer-events-auto flex w-full max-w-md items-center justify-between gap-3 rounded-[14px] border border-line bg-ink px-4 py-3 text-sm font-semibold text-canvas shadow-float">
+        <span className="min-w-0 truncate">{message}</span>
+        {onUndo && undoLabel && (
+          <button
+            type="button"
+            onClick={() => {
+              onUndo();
+              onClose();
+            }}
+            className="shrink-0 whitespace-nowrap rounded-md bg-saffron-400 px-3 py-1.5 text-xs font-extrabold text-zinc-950 transition hover:opacity-90"
+          >
+            {undoLabel}
+          </button>
+        )}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+export interface OverflowAction {
+  id: string;
+  label: string;
+  icon?: ReactNode;
+  danger?: boolean;
+  disabled?: boolean;
+  onSelect: () => void;
+}
+
+export function OverflowMenu({
+  open,
+  onClose,
+  title,
+  actions,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  actions: OverflowAction[];
+}) {
+  const normal = actions.filter((a) => !a.danger);
+  const danger = actions.filter((a) => a.danger);
+
+  return (
+    <Sheet open={open} onClose={onClose} label={title}>
+      <div className="space-y-3">
+        <p className="px-1 text-xs font-semibold uppercase tracking-[0.06em] text-muted">{title}</p>
+        <div className="divide-y divide-line overflow-hidden rounded-[20px] border border-line bg-surface">
+          {normal.map((act) => (
+            <button
+              key={act.id}
+              type="button"
+              disabled={act.disabled}
+              onClick={() => {
+                onClose();
+                act.onSelect();
+              }}
+              className="flex min-h-12 w-full items-center gap-3 px-4 py-3 text-left text-sm font-semibold text-ink transition hover:bg-canvas/70 disabled:opacity-45"
+            >
+              {act.icon && <span className="shrink-0 text-muted">{act.icon}</span>}
+              <span className="truncate">{act.label}</span>
+            </button>
+          ))}
+        </div>
+        {danger.length > 0 && (
+          <div className="divide-y divide-line overflow-hidden rounded-[20px] border border-owe-300/40 bg-surface">
+            {danger.map((act) => (
+              <button
+                key={act.id}
+                type="button"
+                disabled={act.disabled}
+                onClick={() => {
+                  onClose();
+                  act.onSelect();
+                }}
+                className="flex min-h-12 w-full items-center gap-3 px-4 py-3 text-left text-sm font-semibold text-owe-600 transition hover:bg-owe-50 disabled:opacity-45"
+              >
+                {act.icon && <span className="shrink-0 text-owe-600">{act.icon}</span>}
+                <span className="truncate">{act.label}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     </Sheet>
   );

@@ -1,25 +1,35 @@
 import {
+  COLLECTION_OCCASIONS,
   collectionContribInputSchema,
+  collectionInviteeInputSchema,
   commentInputSchema,
   contactInputSchema,
   createClaimLinkInputSchema,
   createCollectionInputSchema,
   dishClaimSelectInputSchema,
   isoDateSchema,
+  LEFTOVER_STRATEGIES,
   minorAmountSchema,
   PAYMENT_METHODS,
+  REMINDER_TONES,
   type Collection,
   type CollectionContribution,
+  type CollectionInvitee,
+  type CollectionMember,
   type CollectionMode,
+  type CollectionOccasion,
+  type CollectionRole,
   type DishClaimSelection,
   type DishClaimSession,
   type ExpenseComment,
+  type LeftoverStrategy,
   type MySpendSummary,
   type PaymentMethod,
   type PaymentRail,
   type PublicClaimDetail,
   type PublicCollectionDetail,
   type PublicCollectionEntry,
+  type ReminderTone,
   type UserContact,
 } from "@hisab/contracts";
 import {
@@ -31,6 +41,8 @@ import {
 import {
   activity,
   collectionContributions,
+  collectionInvitees,
+  collectionMembers,
   collections,
   dishClaimSessions,
   expenseComments,
@@ -73,6 +85,38 @@ import {
 const DAY_MS = 24 * 60 * 60 * 1000;
 const todayIso = () => new Date().toISOString().slice(0, 10);
 
+const OCCASION_EMOJI: Record<CollectionOccasion, string> = {
+  birthday: "🎂",
+  gift: "🎁",
+  farewell: "💐",
+  trip: "✈️",
+  fest: "🎉",
+  shagun: "🧧",
+  flat: "🏠",
+  other: "🎯",
+};
+
+function resolveOccasionEmoji(occasion: string | undefined, customEmoji?: string | null): string {
+  if (customEmoji && customEmoji.trim()) return customEmoji.trim().slice(0, 8);
+  return OCCASION_EMOJI[(occasion as CollectionOccasion) ?? "other"] ?? "🎯";
+}
+
+function mapInvitee(row: typeof collectionInvitees.$inferSelect): CollectionInvitee {
+  return {
+    id: row.id,
+    collectionId: row.collectionId,
+    name: row.name,
+    phone: row.phone,
+    email: row.email,
+    userId: row.userId,
+    status: row.status,
+    pledgeDate: row.pledgeDate,
+    lastRemindedAt: row.lastRemindedAt,
+    reminderCount: row.reminderCount,
+    createdAt: row.createdAt,
+  };
+}
+
 function collectionExpiryMs(deadline: string | null | undefined, now = Date.now()): number {
   if (deadline && /^\d{4}-\d{2}-\d{2}$/.test(deadline)) {
     const endOfDayUtc = Date.parse(`${deadline}T23:59:59.999Z`);
@@ -113,18 +157,20 @@ async function collectionAudienceUserIds(
   db: Awaited<ReturnType<typeof getDb>>,
   col: { id: string; ownerId: string; tripId: string | null },
 ): Promise<string[]> {
-  const [contribUsers, memberUsers] = await Promise.all([
+  const [contribUsers, memberUsers, roleUsers] = await Promise.all([
     db
       .select({ userId: collectionContributions.contributorUserId })
       .from(collectionContributions)
-      .where(eq(collectionContributions.collectionId, col.id)),
+      .where(and(eq(collectionContributions.collectionId, col.id), isNull(collectionContributions.deletedAt))),
     col.tripId
       ? db.select({ userId: tripMembers.userId }).from(tripMembers).where(eq(tripMembers.tripId, col.tripId))
       : Promise.resolve([]),
+    db.select({ userId: collectionMembers.userId }).from(collectionMembers).where(eq(collectionMembers.collectionId, col.id)),
   ]);
   const ids = new Set<string>([col.ownerId]);
   for (const r of contribUsers) if (r.userId) ids.add(r.userId);
   for (const r of memberUsers) if (r.userId) ids.add(r.userId);
+  for (const r of roleUsers) if (r.userId) ids.add(r.userId);
   return [...ids];
 }
 
@@ -138,10 +184,13 @@ function mapContribution(row: typeof collectionContributions.$inferSelect): Coll
     method: row.method as PaymentMethod,
     reference: row.reference,
     note: row.note,
+    receiptKey: row.receiptKey ?? null,
+    inviteeId: row.inviteeId ?? null,
     isSpend: row.isSpend,
     status: row.status,
     createdAt: row.createdAt,
     resolvedAt: row.resolvedAt,
+    deletedAt: row.deletedAt ?? null,
   };
 }
 
@@ -151,14 +200,24 @@ function summarizeCollection(
   ownerUpiId: string | null,
   ownerPaymentRail: PaymentRail | null,
   contribs: CollectionContribution[],
-  options?: { viewerId?: string | null; tripName?: string | null },
+  options?: {
+    viewerId?: string | null;
+    tripName?: string | null;
+    invitees?: CollectionInvitee[];
+    members?: CollectionMember[];
+    role?: CollectionRole;
+  },
 ): Collection {
   let collectedMinor = 0;
   let pendingMinor = 0;
   let spentMinor = 0;
   let viewerPaidMinor = 0;
   const viewerId = options?.viewerId ?? null;
+  const role: CollectionRole = options?.role ?? (viewerId ? (row.ownerId === viewerId ? "organiser" : "contributor") : "organiser");
+  const canManage = role === "organiser" || role === "treasurer";
+
   for (const c of contribs) {
+    if (c.deletedAt) continue;
     if (c.isSpend) {
       if (c.status === "confirmed") spentMinor += c.amount;
     } else if (c.status === "confirmed") {
@@ -168,6 +227,12 @@ function summarizeCollection(
       pendingMinor += c.amount;
     }
   }
+
+  const maskSurprise = row.surprise && !canManage;
+  const visibleContribs = maskSurprise
+    ? contribs.filter((c) => !c.deletedAt && viewerId && c.contributorUserId === viewerId)
+    : contribs.filter((c) => !c.deletedAt);
+
   return {
     id: row.id,
     tripId: row.tripId,
@@ -176,10 +241,14 @@ function summarizeCollection(
     ownerName,
     ownerUpiId,
     ownerPaymentRail,
-    canManage: viewerId ? row.ownerId === viewerId : true,
+    canManage,
+    role,
     viewerPaidMinor,
     title: row.title,
     description: row.description ?? null,
+    occasion: (row.occasion as CollectionOccasion) || "other",
+    emoji: row.emoji || resolveOccasionEmoji(row.occasion),
+    surprise: Boolean(row.surprise),
     mode: row.mode as CollectionMode,
     currency: row.currency,
     targetAmount: row.targetAmount,
@@ -187,12 +256,18 @@ function summarizeCollection(
     startDate: row.startDate ?? null,
     deadline: row.deadline,
     status: effectiveCollectionStatus(row),
-    collectedMinor,
-    pendingMinor,
-    spentMinor,
-    contributions: contribs,
+    collectedMinor: maskSurprise ? 0 : collectedMinor,
+    pendingMinor: maskSurprise ? 0 : pendingMinor,
+    spentMinor: maskSurprise ? 0 : spentMinor,
+    potMinor: maskSurprise ? 0 : collectedMinor - spentMinor,
+    overSpentMinor: maskSurprise ? 0 : Math.max(0, spentMinor - collectedMinor),
+    contributions: visibleContribs,
+    invitees: maskSurprise ? [] : (options?.invitees ?? []),
+    members: options?.members ?? [],
     createdAt: row.createdAt,
     closedAt: row.closedAt,
+    reopenUntil: row.reopenUntil ?? null,
+    deletedAt: row.deletedAt ?? null,
   };
 }
 
@@ -235,14 +310,14 @@ export async function loadPublicCollectionDetail(
   viewerId?: string | null,
 ): Promise<PublicCollectionDetail | null> {
   const db = await getDb();
-  const col = (await db.select().from(collections).where(eq(collections.id, targetId)))[0];
+  const col = (await db.select().from(collections).where(and(eq(collections.id, targetId), isNull(collections.deletedAt))))[0];
   if (!col) return null;
-  const [[owner], contribs, tripRow, viewerRow, memberRows] = await Promise.all([
+  const [[owner], contribs, tripRow, viewerRow, memberRows, colMemberRows] = await Promise.all([
     db.select().from(users).where(eq(users.id, col.ownerId)),
     db
       .select()
       .from(collectionContributions)
-      .where(eq(collectionContributions.collectionId, col.id))
+      .where(and(eq(collectionContributions.collectionId, col.id), isNull(collectionContributions.deletedAt)))
       .orderBy(desc(collectionContributions.createdAt)),
     col.tripId ? db.select().from(trips).where(and(eq(trips.id, col.tripId), isNull(trips.deletedAt))) : Promise.resolve([]),
     viewerId ? db.select().from(users).where(eq(users.id, viewerId)) : Promise.resolve([]),
@@ -251,6 +326,12 @@ export async function loadPublicCollectionDetail(
           .select()
           .from(tripMembers)
           .where(and(eq(tripMembers.tripId, col.tripId), eq(tripMembers.userId, viewerId)))
+      : Promise.resolve([]),
+    viewerId
+      ? db
+          .select()
+          .from(collectionMembers)
+          .where(and(eq(collectionMembers.collectionId, col.id), eq(collectionMembers.userId, viewerId)))
       : Promise.resolve([]),
   ]);
   const confirmedContribs = contribs.filter((c) => !c.isSpend && c.status === "confirmed");
@@ -261,24 +342,29 @@ export async function loadPublicCollectionDetail(
   const spentMinor = confirmedSpends.reduce((s, c) => s + c.amount, 0);
   const remainingMinor = Math.max(0, collectedMinor - spentMinor);
 
-  const entries: PublicCollectionEntry[] = contribs
-    .filter((c) => c.status !== "rejected")
-    .slice(0, 60)
-    .map((c) => ({
-      id: c.id,
-      contributorName: c.contributorName,
-      amount: c.amount,
-      method: c.method as PaymentMethod,
-      note: c.note,
-      isSpend: c.isSpend,
-      status: c.status,
-      createdAt: c.createdAt,
-    }));
+  const isManager = Boolean(viewerId && (col.ownerId === viewerId || colMemberRows.length > 0));
+  const hideSurprise = Boolean(col.surprise && !isManager);
+
+  const entries: PublicCollectionEntry[] = hideSurprise
+    ? []
+    : contribs
+        .filter((c) => c.status !== "rejected")
+        .slice(0, 60)
+        .map((c) => ({
+          id: c.id,
+          contributorName: c.contributorName,
+          amount: c.amount,
+          method: c.method as PaymentMethod,
+          note: c.note,
+          isSpend: c.isSpend,
+          status: c.status,
+          createdAt: c.createdAt,
+        }));
 
   const viewer = viewerRow[0] ?? null;
   const viewerContributed = Boolean(viewer && contribs.some((c) => c.contributorUserId === viewer.id));
   const viewerInGroup = memberRows.length > 0;
-  const viewerCanAccessCollection = Boolean(viewer && (col.ownerId === viewer.id || viewerContributed || viewerInGroup));
+  const viewerCanAccessCollection = Boolean(viewer && (isManager || viewerContributed || viewerInGroup));
 
   return {
     kind: "collection",
@@ -287,19 +373,22 @@ export async function loadPublicCollectionDetail(
     collectionId: col.id,
     title: col.title,
     description: col.description ?? null,
+    occasion: (col.occasion as CollectionOccasion) || "other",
+    emoji: col.emoji || resolveOccasionEmoji(col.occasion),
+    surprise: Boolean(col.surprise),
     organiserName: owner?.name ?? "Organiser",
     organiserUpiId: owner?.upiId ?? null,
     organiserPaymentRail: owner?.paymentRail ?? (owner?.upiId ? "upi" : null),
     organiserQrUrl: owner?.paymentQrKey && token ? `/api/public/${encodeURIComponent(token)}/qr` : null,
     mode: col.mode as CollectionMode,
     currency: col.currency,
-    targetAmount: col.targetAmount,
+    targetAmount: hideSurprise ? null : col.targetAmount,
     perHeadAmount: col.perHeadAmount,
-    collectedMinor,
-    pendingMinor,
-    spentMinor,
-    remainingMinor,
-    contributorCount: confirmedContribs.length,
+    collectedMinor: hideSurprise ? 0 : collectedMinor,
+    pendingMinor: hideSurprise ? 0 : pendingMinor,
+    spentMinor: hideSurprise ? 0 : spentMinor,
+    remainingMinor: hideSurprise ? 0 : remainingMinor,
+    contributorCount: hideSurprise ? 0 : confirmedContribs.length,
     startDate: col.startDate ?? null,
     deadline: col.deadline,
     tripId: tripRow[0]?.id ?? null,
@@ -1059,23 +1148,104 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
   // -------------------------------------------------------------------------
   // Collections (Money Pots for events, gifts, parties)
   // -------------------------------------------------------------------------
+  function buildReminderText(
+    col: typeof collections.$inferSelect,
+    inviteeName: string,
+    tone: ReminderTone,
+    lang: "en" | "hi",
+    shareUrl: string,
+  ): string {
+    const amt = col.perHeadAmount ? amountToText(col.perHeadAmount, col.currency) : "";
+    const cur = col.currency === "INR" ? "₹" : `${col.currency} `;
+    const amtStr = amt ? `${cur}${amt}` : "";
+    if (lang === "hi") {
+      if (tone === "funny") {
+        return `अरे ${inviteeName}! ${col.emoji} ${col.title}${amtStr ? ` (${amtStr})` : ""} का हिस्सा बाकी है — जल्दी भर दो, नहीं तो पार्टी के समोसे गए! ${shareUrl}`;
+      }
+      if (tone === "firm") {
+        return `नमस्ते ${inviteeName}, कृपया ${col.title}${amtStr ? ` के ${amtStr}` : ""} का भुगतान जल्द कर दें${col.deadline ? ` (अंतिम तिथि ${col.deadline})` : ""}: ${shareUrl}`;
+      }
+      return `हाय ${inviteeName}! ${col.emoji} ${col.title} के लिए छोटा सा रिमाइंडर${amtStr ? ` (${amtStr})` : ""}: ${shareUrl}`;
+    }
+    if (tone === "funny") {
+      return `Hey ${inviteeName}! ${col.emoji} Your share${amtStr ? ` (${amtStr})` : ""} for "${col.title}" is still waiting — chip in before snacks run out! ${shareUrl}`;
+    }
+    if (tone === "firm") {
+      return `Hi ${inviteeName}, quick reminder to send ${amtStr || "your share"} for "${col.title}"${col.deadline ? ` before ${col.deadline}` : ""}: ${shareUrl}`;
+    }
+    return `Hey ${inviteeName}! Gentle reminder to chip in${amtStr ? ` ${amtStr}` : ""} for ${col.emoji} ${col.title}: ${shareUrl}`;
+  }
+
+  async function resolveRole(
+    db: Awaited<ReturnType<typeof getDb>>,
+    col: typeof collections.$inferSelect,
+    userId: string,
+  ): Promise<{ role: CollectionRole | null; memberRows: CollectionMember[] }> {
+    const rawMembers = await db
+      .select()
+      .from(collectionMembers)
+      .where(eq(collectionMembers.collectionId, col.id));
+    const userIds = rawMembers.map((m) => m.userId);
+    const memberUsers = userIds.length > 0 ? await db.select().from(users).where(inArray(users.id, userIds)) : [];
+    const nameMap = new Map(memberUsers.map((u) => [u.id, u.name]));
+    const memberRows: CollectionMember[] = rawMembers.map((m) => ({
+      id: m.id,
+      collectionId: m.collectionId,
+      userId: m.userId,
+      name: nameMap.get(m.userId) ?? "Treasurer",
+      role: m.role,
+      createdAt: m.createdAt,
+    }));
+
+    if (col.ownerId === userId) return { role: "organiser", memberRows };
+    const foundRole = memberRows.find((m) => m.userId === userId);
+    if (foundRole) return { role: foundRole.role, memberRows };
+
+    const [contribHit, tripHit] = await Promise.all([
+      db
+        .select({ id: collectionContributions.id })
+        .from(collectionContributions)
+        .where(
+          and(
+            eq(collectionContributions.collectionId, col.id),
+            eq(collectionContributions.contributorUserId, userId),
+            isNull(collectionContributions.deletedAt),
+          ),
+        )
+        .limit(1),
+      col.tripId
+        ? db
+            .select({ id: tripMembers.id })
+            .from(tripMembers)
+            .where(and(eq(tripMembers.tripId, col.tripId), eq(tripMembers.userId, userId)))
+            .limit(1)
+        : Promise.resolve([]),
+    ]);
+    if (contribHit.length > 0 || tripHit.length > 0) return { role: "contributor", memberRows };
+    return { role: null, memberRows };
+  }
+
   app.get("/ledger/collections", async (c) => {
     const userId = requireUserId(c);
     const db = await getDb();
 
-    const [ownedRows, contribHits, membershipHits] = await Promise.all([
-      db.select({ id: collections.id }).from(collections).where(eq(collections.ownerId, userId)),
+    const [ownedRows, contribHits, membershipHits, roleHits] = await Promise.all([
+      db.select({ id: collections.id }).from(collections).where(and(eq(collections.ownerId, userId), isNull(collections.deletedAt))),
       db
         .select({ collectionId: collectionContributions.collectionId })
         .from(collectionContributions)
-        .where(eq(collectionContributions.contributorUserId, userId)),
+        .where(and(eq(collectionContributions.contributorUserId, userId), isNull(collectionContributions.deletedAt))),
       db.select({ tripId: tripMembers.tripId }).from(tripMembers).where(eq(tripMembers.userId, userId)),
+      db.select({ collectionId: collectionMembers.collectionId }).from(collectionMembers).where(eq(collectionMembers.userId, userId)),
     ]);
 
     const memberTripIds = [...new Set(membershipHits.map((m) => m.tripId))];
     const groupCols =
       memberTripIds.length > 0
-        ? await db.select({ id: collections.id }).from(collections).where(inArray(collections.tripId, memberTripIds))
+        ? await db
+            .select({ id: collections.id })
+            .from(collections)
+            .where(and(inArray(collections.tripId, memberTripIds), isNull(collections.deletedAt)))
         : [];
 
     const accessibleIds = [
@@ -1083,6 +1253,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
         ...ownedRows.map((r) => r.id),
         ...contribHits.map((r) => r.collectionId),
         ...groupCols.map((r) => r.id),
+        ...roleHits.map((r) => r.collectionId),
       ]),
     ];
     if (accessibleIds.length === 0) return c.json<Collection[]>([]);
@@ -1090,12 +1261,14 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     const rows = await db
       .select()
       .from(collections)
-      .where(inArray(collections.id, accessibleIds))
+      .where(and(inArray(collections.id, accessibleIds), isNull(collections.deletedAt)))
       .orderBy(desc(collections.createdAt));
 
+    if (rows.length === 0) return c.json<Collection[]>([]);
+    const activeIds = rows.map((r) => r.id);
     const ownerIds = [...new Set(rows.map((r) => r.ownerId))];
     const tripIds = [...new Set(rows.map((r) => r.tripId).filter((t): t is string => Boolean(t)))];
-    const [ownerRows, tripRows, contribRows] = await Promise.all([
+    const [ownerRows, tripRows, contribRows, inviteeRows, memberRows] = await Promise.all([
       db.select().from(users).where(inArray(users.id, ownerIds)),
       tripIds.length > 0
         ? db
@@ -1106,9 +1279,19 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       db
         .select()
         .from(collectionContributions)
-        .where(inArray(collectionContributions.collectionId, accessibleIds))
+        .where(and(inArray(collectionContributions.collectionId, activeIds), isNull(collectionContributions.deletedAt)))
         .orderBy(desc(collectionContributions.createdAt)),
+      db
+        .select()
+        .from(collectionInvitees)
+        .where(inArray(collectionInvitees.collectionId, activeIds))
+        .orderBy(asc(collectionInvitees.createdAt)),
+      db.select().from(collectionMembers).where(inArray(collectionMembers.collectionId, activeIds)),
     ]);
+
+    const roleMemberUids = [...new Set(memberRows.map((m) => m.userId))];
+    const roleUsers = roleMemberUids.length > 0 ? await db.select().from(users).where(inArray(users.id, roleMemberUids)) : [];
+    const userNameMap = new Map(roleUsers.map((u) => [u.id, u.name]));
 
     const ownerMap = new Map(ownerRows.map((u) => [u.id, u]));
     const tripMap = new Map(tripRows.map((t) => [t.id, t.name]));
@@ -1118,17 +1301,49 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       arr.push(mapContribution(r));
       byCol.set(r.collectionId, arr);
     }
+    const invByCol = new Map<string, CollectionInvitee[]>();
+    for (const r of inviteeRows) {
+      const arr = invByCol.get(r.collectionId) ?? [];
+      arr.push(mapInvitee(r));
+      invByCol.set(r.collectionId, arr);
+    }
+    const memByCol = new Map<string, CollectionMember[]>();
+    for (const r of memberRows) {
+      const arr = memByCol.get(r.collectionId) ?? [];
+      arr.push({
+        id: r.id,
+        collectionId: r.collectionId,
+        userId: r.userId,
+        name: userNameMap.get(r.userId) ?? "Treasurer",
+        role: r.role,
+        createdAt: r.createdAt,
+      });
+      memByCol.set(r.collectionId, arr);
+    }
 
     return c.json<Collection[]>(
       rows.map((r) => {
         const owner = ownerMap.get(r.ownerId);
+        const colMembers = memByCol.get(r.id) ?? [];
+        const myRole: CollectionRole =
+          r.ownerId === userId
+            ? "organiser"
+            : colMembers.some((m) => m.userId === userId)
+              ? colMembers.find((m) => m.userId === userId)!.role
+              : "contributor";
         return summarizeCollection(
           r,
           owner?.name ?? "Organiser",
           owner?.upiId ?? null,
           owner?.paymentRail ?? (owner?.upiId ? "upi" : null),
           byCol.get(r.id) ?? [],
-          { viewerId: userId, tripName: r.tripId ? (tripMap.get(r.tripId) ?? null) : null },
+          {
+            viewerId: userId,
+            tripName: r.tripId ? (tripMap.get(r.tripId) ?? null) : null,
+            invitees: invByCol.get(r.id) ?? [],
+            members: colMembers,
+            role: myRole,
+          },
         );
       }),
     );
@@ -1153,6 +1368,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       const tokenHash = await sha256(rawToken);
       const now = Date.now();
       const expiresAt = collectionExpiryMs(body.deadline, now);
+      const emoji = resolveOccasionEmoji(body.occasion, body.emoji);
 
       await db.transaction(async (tx) => {
         await tx.insert(collections).values({
@@ -1161,6 +1377,9 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
           ownerId: userId,
           title: body.title,
           description: body.description ?? null,
+          occasion: body.occasion ?? "other",
+          emoji,
+          surprise: body.surprise === true,
           mode: body.mode,
           currency: body.currency,
           targetAmount: body.targetAmount ?? null,
@@ -1171,6 +1390,8 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
           tokenHash,
           createdAt: now,
           closedAt: null,
+          reopenUntil: null,
+          deletedAt: null,
         });
         await tx.insert(publicLinks).values({
           tokenHash,
@@ -1184,16 +1405,34 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
           createdAt: now,
           lastAccessedAt: null,
         });
+        if (body.invitees && body.invitees.length > 0) {
+          for (const inv of body.invitees) {
+            await tx.insert(collectionInvitees).values({
+              id: newId(),
+              collectionId: id,
+              name: inv.name,
+              phone: inv.phone ?? null,
+              email: inv.email ?? null,
+              userId: null,
+              status: "invited",
+              pledgeDate: null,
+              lastRemindedAt: null,
+              reminderCount: 0,
+              createdAt: now,
+            });
+          }
+        }
       });
 
-      const createdRow = (await db.select().from(collections).where(eq(collections.id, id)))[0]!;
+      const [createdRow] = await db.select().from(collections).where(eq(collections.id, id));
+      const invRows = await db.select().from(collectionInvitees).where(eq(collectionInvitees.collectionId, id));
       const col = summarizeCollection(
-        createdRow,
+        createdRow!,
         owner?.name ?? "Organiser",
         owner?.upiId ?? null,
         owner?.paymentRail ?? (owner?.upiId ? "upi" : null),
         [],
-        { viewerId: userId, tripName },
+        { viewerId: userId, tripName, invitees: invRows.map(mapInvitee), members: [], role: "organiser" },
       );
       col.publicTokenUrl = `/c/${rawToken}`;
       publishSyncEvent([userId], { kind: "collection", resourceId: id, action: "created" });
@@ -1207,24 +1446,24 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     const userId = requireUserId(c);
     const id = c.req.param("id");
     const db = await getDb();
-    const row = (await db.select().from(collections).where(eq(collections.id, id)))[0];
+    const row = (await db.select().from(collections).where(and(eq(collections.id, id), isNull(collections.deletedAt))))[0];
     if (!row) throw new ApiError(404, "not_found");
 
-    const contribs = await db
-      .select()
-      .from(collectionContributions)
-      .where(eq(collectionContributions.collectionId, row.id))
-      .orderBy(desc(collectionContributions.createdAt));
+    const { role, memberRows } = await resolveRole(db, row, userId);
+    if (!role) throw new ApiError(404, "not_found");
 
-    const isOwner = row.ownerId === userId;
-    const isContributor = contribs.some((ct) => ct.contributorUserId === userId);
-    const isMember = row.tripId
-      ? (await db.select().from(tripMembers).where(and(eq(tripMembers.tripId, row.tripId), eq(tripMembers.userId, userId)))).length > 0
-      : false;
-    if (!isOwner && !isContributor && !isMember) throw new ApiError(404, "not_found");
-
-    const [[owner], tripRow] = await Promise.all([
+    const [[owner], contribs, inviteeRows, tripRow] = await Promise.all([
       db.select().from(users).where(eq(users.id, row.ownerId)),
+      db
+        .select()
+        .from(collectionContributions)
+        .where(and(eq(collectionContributions.collectionId, row.id), isNull(collectionContributions.deletedAt)))
+        .orderBy(desc(collectionContributions.createdAt)),
+      db
+        .select()
+        .from(collectionInvitees)
+        .where(eq(collectionInvitees.collectionId, row.id))
+        .orderBy(asc(collectionInvitees.createdAt)),
       row.tripId ? db.select().from(trips).where(and(eq(trips.id, row.tripId), isNull(trips.deletedAt))) : Promise.resolve([]),
     ]);
 
@@ -1235,9 +1474,70 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
         owner?.upiId ?? null,
         owner?.paymentRail ?? (owner?.upiId ? "upi" : null),
         contribs.map(mapContribution),
-        { viewerId: userId, tripName: tripRow[0]?.name ?? null },
+        {
+          viewerId: userId,
+          tripName: tripRow[0]?.name ?? null,
+          invitees: inviteeRows.map(mapInvitee),
+          members: memberRows,
+          role,
+        },
       ),
     );
+  });
+
+  app.get("/ledger/collections/:id/items", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const tab = (c.req.query("tab") ?? "all") as "all" | "paid" | "pending" | "spent";
+    const cursor = Number(c.req.query("cursor") ?? "0") || 0;
+    const limit = Math.min(50, Math.max(1, Number(c.req.query("limit") ?? "25") || 25));
+    const db = await getDb();
+    const row = (await db.select().from(collections).where(and(eq(collections.id, id), isNull(collections.deletedAt))))[0];
+    if (!row) throw new ApiError(404, "not_found");
+
+    const { role } = await resolveRole(db, row, userId);
+    if (!role) throw new ApiError(404, "not_found");
+
+    const canManage = role === "organiser" || role === "treasurer";
+    const hideSurprise = row.surprise && !canManage;
+
+    if (tab === "pending") {
+      const inviteeRows = hideSurprise
+        ? []
+        : await db
+            .select()
+            .from(collectionInvitees)
+            .where(eq(collectionInvitees.collectionId, row.id))
+            .orderBy(asc(collectionInvitees.createdAt));
+      const pendingInv = inviteeRows.filter((i) => i.status !== "paid").map(mapInvitee);
+      const slice = pendingInv.slice(cursor, cursor + limit);
+      return c.json({
+        tab,
+        items: slice,
+        nextCursor: cursor + slice.length < pendingInv.length ? String(cursor + slice.length) : null,
+      });
+    }
+
+    const contribs = await db
+      .select()
+      .from(collectionContributions)
+      .where(and(eq(collectionContributions.collectionId, row.id), isNull(collectionContributions.deletedAt)))
+      .orderBy(desc(collectionContributions.createdAt));
+
+    const visible = contribs
+      .filter((ct) => !hideSurprise || ct.contributorUserId === userId)
+      .filter((ct) => {
+        if (tab === "paid") return !ct.isSpend;
+        if (tab === "spent") return ct.isSpend;
+        return true;
+      })
+      .map(mapContribution);
+    const slice = visible.slice(cursor, cursor + limit);
+    return c.json({
+      tab,
+      items: slice,
+      nextCursor: cursor + slice.length < visible.length ? String(cursor + slice.length) : null,
+    });
   });
 
   app.post("/ledger/collections/:id/share-link", async (c) => {
@@ -1358,11 +1658,31 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     return c.json({ tripId, created: true }, 201);
   });
 
+  async function markInviteePaid(
+    db: Awaited<ReturnType<typeof getDb>>,
+    collectionId: string,
+    inviteeId: string | null | undefined,
+    contributorName: string,
+    userId: string | null,
+  ) {
+    const invs = await db.select().from(collectionInvitees).where(eq(collectionInvitees.collectionId, collectionId));
+    const match =
+      (inviteeId ? invs.find((i) => i.id === inviteeId) : undefined) ??
+      (userId ? invs.find((i) => i.userId === userId) : undefined) ??
+      invs.find((i) => i.name.trim().toLowerCase() === contributorName.trim().toLowerCase());
+    if (match && match.status !== "paid") {
+      await db
+        .update(collectionInvitees)
+        .set({ status: "paid", ...(userId && !match.userId ? { userId } : {}) })
+        .where(eq(collectionInvitees.id, match.id));
+    }
+  }
+
   app.patch("/ledger/collections/:id", async (c) => {
     const userId = requireUserId(c);
     const id = c.req.param("id");
     const db = await getDb();
-    const row = (await db.select().from(collections).where(eq(collections.id, id)))[0];
+    const row = (await db.select().from(collections).where(and(eq(collections.id, id), isNull(collections.deletedAt))))[0];
     if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
 
     const body = await readRawJson(c);
@@ -1373,6 +1693,17 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
         : body.description === null || String(body.description).trim() === ""
           ? null
           : String(body.description).trim().slice(0, 300);
+    const occasion =
+      typeof body.occasion === "string" && COLLECTION_OCCASIONS.includes(body.occasion as CollectionOccasion)
+        ? (body.occasion as CollectionOccasion)
+        : (row.occasion as CollectionOccasion);
+    const emoji =
+      body.emoji !== undefined
+        ? resolveOccasionEmoji(occasion, typeof body.emoji === "string" ? body.emoji : null)
+        : body.occasion !== undefined
+          ? resolveOccasionEmoji(occasion)
+          : row.emoji;
+    const surprise = typeof body.surprise === "boolean" ? body.surprise : row.surprise;
     const startDate =
       body.startDate === undefined
         ? row.startDate
@@ -1413,7 +1744,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     await db.transaction(async (tx) => {
       await tx
         .update(collections)
-        .set({ title, description, startDate, deadline, targetAmount, perHeadAmount, tripId })
+        .set({ title, description, occasion, emoji, surprise, startDate, deadline, targetAmount, perHeadAmount, tripId })
         .where(eq(collections.id, id));
       if (row.tokenHash && body.deadline !== undefined) {
         await tx
@@ -1431,16 +1762,36 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     const userId = requireUserId(c);
     const id = c.req.param("id");
     const db = await getDb();
-    const row = (await db.select().from(collections).where(eq(collections.id, id)))[0];
+    const row = (await db.select().from(collections).where(and(eq(collections.id, id), isNull(collections.deletedAt))))[0];
     if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
 
+    const now = Date.now();
     await db.transaction(async (tx) => {
       if (row.tokenHash) {
-        await tx.update(publicLinks).set({ revokedAt: Date.now() }).where(eq(publicLinks.tokenHash, row.tokenHash));
+        await tx.update(publicLinks).set({ revokedAt: now }).where(eq(publicLinks.tokenHash, row.tokenHash));
       }
-      await tx.delete(collectionContributions).where(eq(collectionContributions.collectionId, row.id));
-      await tx.delete(collections).where(eq(collections.id, row.id));
+      await tx.update(collections).set({ deletedAt: now }).where(eq(collections.id, row.id));
     });
+    const audience = await collectionAudienceUserIds(db, row);
+    publishSyncEvent(audience, { kind: "collection", resourceId: row.id, action: "deleted" });
+    return c.json({ ok: true, undoUntil: now + 15_000 });
+  });
+
+  app.post("/ledger/collections/:id/restore", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const row = (await db.select().from(collections).where(eq(collections.id, id)))[0];
+    if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
+    if (!row.deletedAt) return c.json({ ok: true });
+
+    await db.transaction(async (tx) => {
+      await tx.update(collections).set({ deletedAt: null }).where(eq(collections.id, row.id));
+      if (row.tokenHash) {
+        await tx.update(publicLinks).set({ revokedAt: null }).where(eq(publicLinks.tokenHash, row.tokenHash));
+      }
+    });
+    publishSyncEvent([userId], { kind: "collection", resourceId: row.id, action: "restored" });
     return c.json({ ok: true });
   });
 
@@ -1449,8 +1800,10 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     const id = c.req.param("id");
     const body = await readBody(c, collectionContribInputSchema);
     const db = await getDb();
-    const row = (await db.select().from(collections).where(eq(collections.id, id)))[0];
-    if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
+    const row = (await db.select().from(collections).where(and(eq(collections.id, id), isNull(collections.deletedAt))))[0];
+    if (!row) throw new ApiError(404, "not_found");
+    const { role } = await resolveRole(db, row, userId);
+    if (role !== "organiser" && role !== "treasurer") throw new ApiError(403, "organiser_only");
     if (effectiveCollectionStatus(row) === "closed") throw new ApiError(400, "collection_closed");
 
     const cid = newId();
@@ -1465,11 +1818,17 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       method: body.method,
       reference: body.reference ?? null,
       note: body.note ?? null,
+      receiptKey: body.receiptKey ?? null,
+      inviteeId: body.inviteeId ?? null,
       isSpend,
       status: "confirmed",
       createdAt: now,
       resolvedAt: now,
+      deletedAt: null,
     });
+    if (!isSpend) {
+      await markInviteePaid(db, row.id, body.inviteeId, body.contributorName, null);
+    }
 
     const audience = await collectionAudienceUserIds(db, row);
     publishSyncEvent(audience, { kind: "collection", resourceId: row.id, action: isSpend ? "spend_logged" : "contrib_logged" });
@@ -1489,17 +1848,65 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     return c.json({ id: cid, status: "confirmed" }, 201);
   });
 
+  app.patch("/ledger/collections/:id/contributions/:contribId", async (c) => {
+    const userId = requireUserId(c);
+    const { id, contribId } = c.req.param();
+    const db = await getDb();
+    const row = (await db.select().from(collections).where(and(eq(collections.id, id), isNull(collections.deletedAt))))[0];
+    if (!row) throw new ApiError(404, "not_found");
+    const { role } = await resolveRole(db, row, userId);
+    if (role !== "organiser" && role !== "treasurer") throw new ApiError(403, "organiser_only");
+
+    const contrib = (
+      await db
+        .select()
+        .from(collectionContributions)
+        .where(and(eq(collectionContributions.id, contribId), eq(collectionContributions.collectionId, row.id), isNull(collectionContributions.deletedAt)))
+    )[0];
+    if (!contrib) throw new ApiError(404, "not_found");
+
+    const body = await readRawJson(c);
+    const contributorName =
+      typeof body.contributorName === "string" && body.contributorName.trim()
+        ? body.contributorName.trim().slice(0, 80)
+        : contrib.contributorName;
+    const amount = body.amount !== undefined ? minorAmountSchema.parse(body.amount) : contrib.amount;
+    const method =
+      typeof body.method === "string" && PAYMENT_METHODS.includes(body.method as PaymentMethod)
+        ? (body.method as PaymentMethod)
+        : (contrib.method as PaymentMethod);
+    const note =
+      body.note === undefined ? contrib.note : body.note === null || String(body.note).trim() === "" ? null : String(body.note).trim().slice(0, 200);
+    const reference =
+      body.reference === undefined
+        ? contrib.reference
+        : body.reference === null || String(body.reference).trim() === ""
+          ? null
+          : String(body.reference).trim().slice(0, 80);
+
+    await db
+      .update(collectionContributions)
+      .set({ contributorName, amount, method, note, reference })
+      .where(eq(collectionContributions.id, contribId));
+
+    const audience = await collectionAudienceUserIds(db, row);
+    publishSyncEvent(audience, { kind: "collection", resourceId: row.id, action: "contrib_updated" });
+    return c.json({ ok: true });
+  });
+
   app.post("/ledger/collections/:id/contributions/:contribId/confirm", async (c) => {
     const userId = requireUserId(c);
     const { id, contribId } = c.req.param();
     const db = await getDb();
-    const row = (await db.select().from(collections).where(eq(collections.id, id)))[0];
-    if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
+    const row = (await db.select().from(collections).where(and(eq(collections.id, id), isNull(collections.deletedAt))))[0];
+    if (!row) throw new ApiError(404, "not_found");
+    const { role } = await resolveRole(db, row, userId);
+    if (role !== "organiser" && role !== "treasurer") throw new ApiError(403, "organiser_only");
 
     const contrib = (await db
       .select()
       .from(collectionContributions)
-      .where(and(eq(collectionContributions.id, contribId), eq(collectionContributions.collectionId, row.id))))[0];
+      .where(and(eq(collectionContributions.id, contribId), eq(collectionContributions.collectionId, row.id), isNull(collectionContributions.deletedAt))))[0];
     if (!contrib) throw new ApiError(404, "not_found");
     if (contrib.status === "confirmed") return c.json({ ok: true, status: "confirmed" });
     if (contrib.status !== "pending") throw new ApiError(409, "already_resolved");
@@ -1508,6 +1915,9 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       .update(collectionContributions)
       .set({ status: "confirmed", resolvedAt: Date.now() })
       .where(eq(collectionContributions.id, contribId));
+    if (!contrib.isSpend) {
+      await markInviteePaid(db, row.id, contrib.inviteeId, contrib.contributorName, contrib.contributorUserId);
+    }
 
     const audience = await collectionAudienceUserIds(db, row);
     publishSyncEvent(audience, { kind: "collection", resourceId: row.id, action: "contrib_confirmed" });
@@ -1528,13 +1938,15 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     const userId = requireUserId(c);
     const { id, contribId } = c.req.param();
     const db = await getDb();
-    const row = (await db.select().from(collections).where(eq(collections.id, id)))[0];
-    if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
+    const row = (await db.select().from(collections).where(and(eq(collections.id, id), isNull(collections.deletedAt))))[0];
+    if (!row) throw new ApiError(404, "not_found");
+    const { role } = await resolveRole(db, row, userId);
+    if (role !== "organiser" && role !== "treasurer") throw new ApiError(403, "organiser_only");
 
     const contrib = (await db
       .select()
       .from(collectionContributions)
-      .where(and(eq(collectionContributions.id, contribId), eq(collectionContributions.collectionId, row.id))))[0];
+      .where(and(eq(collectionContributions.id, contribId), eq(collectionContributions.collectionId, row.id), isNull(collectionContributions.deletedAt))))[0];
     if (!contrib) throw new ApiError(404, "not_found");
     if (contrib.status !== "pending") throw new ApiError(409, "already_resolved");
 
@@ -1558,20 +1970,69 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     return c.json({ ok: true, status: "rejected" });
   });
 
+  app.post("/ledger/collections/:id/contributions/:contribId/thank", async (c) => {
+    const userId = requireUserId(c);
+    const { id, contribId } = c.req.param();
+    const db = await getDb();
+    const row = (await db.select().from(collections).where(and(eq(collections.id, id), isNull(collections.deletedAt))))[0];
+    if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
+    const contrib = (
+      await db
+        .select()
+        .from(collectionContributions)
+        .where(and(eq(collectionContributions.id, contribId), eq(collectionContributions.collectionId, row.id), isNull(collectionContributions.deletedAt)))
+    )[0];
+    if (!contrib) throw new ApiError(404, "not_found");
+    if (contrib.contributorUserId) {
+      void notifyUsersDirect({
+        recipientUserIds: [contrib.contributorUserId],
+        channel: "payment",
+        title: `❤️ Thanks for chipping in!`,
+        body: `The organiser thanked you for contributing to ${row.emoji} ${row.title}.`,
+        url: `/collections/${row.id}`,
+      });
+    }
+    return c.json({ ok: true, sent: Boolean(contrib.contributorUserId) });
+  });
+
   app.delete("/ledger/collections/:id/contributions/:contribId", async (c) => {
     const userId = requireUserId(c);
     const { id, contribId } = c.req.param();
     const db = await getDb();
-    const row = (await db.select().from(collections).where(eq(collections.id, id)))[0];
-    if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
+    const row = (await db.select().from(collections).where(and(eq(collections.id, id), isNull(collections.deletedAt))))[0];
+    if (!row) throw new ApiError(404, "not_found");
+    const { role } = await resolveRole(db, row, userId);
+    if (role !== "organiser" && role !== "treasurer") throw new ApiError(403, "organiser_only");
 
+    const now = Date.now();
     const deleted = await db
-      .delete(collectionContributions)
-      .where(and(eq(collectionContributions.id, contribId), eq(collectionContributions.collectionId, row.id)))
+      .update(collectionContributions)
+      .set({ deletedAt: now })
+      .where(and(eq(collectionContributions.id, contribId), eq(collectionContributions.collectionId, row.id), isNull(collectionContributions.deletedAt)))
       .returning();
     if (deleted.length === 0) throw new ApiError(404, "not_found");
     const audience = await collectionAudienceUserIds(db, row);
     publishSyncEvent(audience, { kind: "collection", resourceId: row.id, action: "contrib_deleted" });
+    return c.json({ ok: true, undoUntil: now + 10_000 });
+  });
+
+  app.post("/ledger/collections/:id/contributions/:contribId/restore", async (c) => {
+    const userId = requireUserId(c);
+    const { id, contribId } = c.req.param();
+    const db = await getDb();
+    const row = (await db.select().from(collections).where(and(eq(collections.id, id), isNull(collections.deletedAt))))[0];
+    if (!row) throw new ApiError(404, "not_found");
+    const { role } = await resolveRole(db, row, userId);
+    if (role !== "organiser" && role !== "treasurer") throw new ApiError(403, "organiser_only");
+
+    const restored = await db
+      .update(collectionContributions)
+      .set({ deletedAt: null })
+      .where(and(eq(collectionContributions.id, contribId), eq(collectionContributions.collectionId, row.id)))
+      .returning();
+    if (restored.length === 0) throw new ApiError(404, "not_found");
+    const audience = await collectionAudienceUserIds(db, row);
+    publishSyncEvent(audience, { kind: "collection", resourceId: row.id, action: "contrib_restored" });
     return c.json({ ok: true });
   });
 
@@ -1579,16 +2040,492 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     const userId = requireUserId(c);
     const id = c.req.param("id");
     const db = await getDb();
-    const row = (await db.select().from(collections).where(eq(collections.id, id)))[0];
+    const row = (await db.select().from(collections).where(and(eq(collections.id, id), isNull(collections.deletedAt))))[0];
     if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
 
+    const now = Date.now();
+    const reopenUntil = now + DAY_MS;
     await db
       .update(collections)
-      .set({ status: "closed", closedAt: Date.now() })
+      .set({ status: "closed", closedAt: now, reopenUntil })
       .where(eq(collections.id, row.id));
     const audience = await collectionAudienceUserIds(db, row);
     publishSyncEvent(audience, { kind: "collection", resourceId: row.id, action: "closed" });
-    return c.json({ ok: true, status: "closed" });
+    return c.json({ ok: true, status: "closed", reopenUntil });
+  });
+
+  app.post("/ledger/collections/:id/reopen", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const row = (await db.select().from(collections).where(and(eq(collections.id, id), isNull(collections.deletedAt))))[0];
+    if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
+    if (row.status !== "closed") return c.json({ ok: true, status: "open" });
+    if (row.reopenUntil && row.reopenUntil < Date.now()) {
+      throw new ApiError(400, "reopen_window_expired");
+    }
+    const now = Date.now();
+    const nextDeadline = row.deadline && row.deadline < todayIso() ? todayIso() : row.deadline;
+    await db.transaction(async (tx) => {
+      await tx
+        .update(collections)
+        .set({ status: "open", closedAt: null, reopenUntil: null, deadline: nextDeadline })
+        .where(eq(collections.id, row.id));
+      if (row.tokenHash) {
+        await tx
+          .update(publicLinks)
+          .set({ expiresAt: collectionExpiryMs(nextDeadline, now), revokedAt: null })
+          .where(eq(publicLinks.tokenHash, row.tokenHash));
+      }
+    });
+    const audience = await collectionAudienceUserIds(db, row);
+    publishSyncEvent(audience, { kind: "collection", resourceId: row.id, action: "reopened" });
+    return c.json({ ok: true, status: "open" });
+  });
+
+  app.post("/ledger/collections/:id/duplicate", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const row = (await db.select().from(collections).where(and(eq(collections.id, id), isNull(collections.deletedAt))))[0];
+    if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
+
+    const newColId = newId();
+    const rawToken = newId();
+    const tokenHash = await sha256(rawToken);
+    const now = Date.now();
+    const expiresAt = collectionExpiryMs(row.deadline, now);
+    const existingInvitees = await db.select().from(collectionInvitees).where(eq(collectionInvitees.collectionId, row.id));
+
+    await db.transaction(async (tx) => {
+      await tx.insert(collections).values({
+        id: newColId,
+        tripId: row.tripId,
+        ownerId: userId,
+        title: `${row.title} (Copy)`.slice(0, 100),
+        description: row.description,
+        occasion: row.occasion,
+        emoji: row.emoji,
+        surprise: row.surprise,
+        mode: row.mode,
+        currency: row.currency,
+        targetAmount: row.targetAmount,
+        perHeadAmount: row.perHeadAmount,
+        startDate: todayIso(),
+        deadline: row.deadline && row.deadline >= todayIso() ? row.deadline : null,
+        status: "open",
+        tokenHash,
+        createdAt: now,
+        closedAt: null,
+        reopenUntil: null,
+        deletedAt: null,
+      });
+      await tx.insert(publicLinks).values({
+        tokenHash,
+        kind: "collection",
+        ownerId: userId,
+        targetType: "collection",
+        targetId: newColId,
+        meta: { title: `${row.title} (Copy)`, currency: row.currency },
+        expiresAt,
+        revokedAt: null,
+        createdAt: now,
+        lastAccessedAt: null,
+      });
+      for (const inv of existingInvitees) {
+        await tx.insert(collectionInvitees).values({
+          id: newId(),
+          collectionId: newColId,
+          name: inv.name,
+          phone: inv.phone,
+          email: inv.email,
+          userId: inv.userId,
+          status: "invited",
+          pledgeDate: null,
+          lastRemindedAt: null,
+          reminderCount: 0,
+          createdAt: now,
+        });
+      }
+    });
+    publishSyncEvent([userId], { kind: "collection", resourceId: newColId, action: "duplicated" });
+    return c.json({ id: newColId, url: `/c/${rawToken}` }, 201);
+  });
+
+  app.post("/ledger/collections/:id/invitees", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const row = (await db.select().from(collections).where(and(eq(collections.id, id), isNull(collections.deletedAt))))[0];
+    if (!row) throw new ApiError(404, "not_found");
+    const { role } = await resolveRole(db, row, userId);
+    if (role !== "organiser" && role !== "treasurer") throw new ApiError(403, "organiser_only");
+
+    const raw = await readRawJson(c);
+    const list = Array.isArray(raw.invitees) ? raw.invitees : [raw];
+    const parsed = list.map((item) => collectionInviteeInputSchema.parse(item));
+    const now = Date.now();
+    const created: CollectionInvitee[] = [];
+    for (const inv of parsed) {
+      const iid = newId();
+      await db.insert(collectionInvitees).values({
+        id: iid,
+        collectionId: row.id,
+        name: inv.name,
+        phone: inv.phone ?? null,
+        email: inv.email ?? null,
+        userId: null,
+        status: "invited",
+        pledgeDate: null,
+        lastRemindedAt: null,
+        reminderCount: 0,
+        createdAt: now,
+      });
+      created.push({
+        id: iid,
+        collectionId: row.id,
+        name: inv.name,
+        phone: inv.phone ?? null,
+        email: inv.email ?? null,
+        userId: null,
+        status: "invited",
+        pledgeDate: null,
+        lastRemindedAt: null,
+        reminderCount: 0,
+        createdAt: now,
+      });
+    }
+    const audience = await collectionAudienceUserIds(db, row);
+    publishSyncEvent(audience, { kind: "collection", resourceId: row.id, action: "invitees_added" });
+    return c.json({ invitees: created }, 201);
+  });
+
+  app.patch("/ledger/collections/:id/invitees/:inviteeId", async (c) => {
+    const userId = requireUserId(c);
+    const { id, inviteeId } = c.req.param();
+    const db = await getDb();
+    const row = (await db.select().from(collections).where(and(eq(collections.id, id), isNull(collections.deletedAt))))[0];
+    if (!row) throw new ApiError(404, "not_found");
+    const { role } = await resolveRole(db, row, userId);
+    if (role !== "organiser" && role !== "treasurer") throw new ApiError(403, "organiser_only");
+
+    const inv = (
+      await db
+        .select()
+        .from(collectionInvitees)
+        .where(and(eq(collectionInvitees.id, inviteeId), eq(collectionInvitees.collectionId, row.id)))
+    )[0];
+    if (!inv) throw new ApiError(404, "not_found");
+    const raw = await readRawJson(c);
+    const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim().slice(0, 80) : inv.name;
+    const status =
+      raw.status === "invited" || raw.status === "pledged" || raw.status === "paid" ? raw.status : inv.status;
+    const pledgeDate =
+      raw.pledgeDate === undefined
+        ? inv.pledgeDate
+        : raw.pledgeDate === null || raw.pledgeDate === ""
+          ? null
+          : isoDateSchema.parse(String(raw.pledgeDate).slice(0, 10));
+
+    await db
+      .update(collectionInvitees)
+      .set({ name, status, pledgeDate })
+      .where(eq(collectionInvitees.id, inviteeId));
+    const audience = await collectionAudienceUserIds(db, row);
+    publishSyncEvent(audience, { kind: "collection", resourceId: row.id, action: "invitee_updated" });
+    return c.json({ ok: true });
+  });
+
+  app.delete("/ledger/collections/:id/invitees/:inviteeId", async (c) => {
+    const userId = requireUserId(c);
+    const { id, inviteeId } = c.req.param();
+    const db = await getDb();
+    const row = (await db.select().from(collections).where(and(eq(collections.id, id), isNull(collections.deletedAt))))[0];
+    if (!row) throw new ApiError(404, "not_found");
+    const { role } = await resolveRole(db, row, userId);
+    if (role !== "organiser" && role !== "treasurer") throw new ApiError(403, "organiser_only");
+    await db
+      .delete(collectionInvitees)
+      .where(and(eq(collectionInvitees.id, inviteeId), eq(collectionInvitees.collectionId, row.id)));
+    const audience = await collectionAudienceUserIds(db, row);
+    publishSyncEvent(audience, { kind: "collection", resourceId: row.id, action: "invitee_deleted" });
+    return c.json({ ok: true });
+  });
+
+  app.post("/ledger/collections/:id/remind", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const row = (await db.select().from(collections).where(and(eq(collections.id, id), isNull(collections.deletedAt))))[0];
+    if (!row) throw new ApiError(404, "not_found");
+    const { role } = await resolveRole(db, row, userId);
+    if (role !== "organiser" && role !== "treasurer") throw new ApiError(403, "organiser_only");
+
+    const raw = await readRawJson(c);
+    const tone: ReminderTone =
+      typeof raw.tone === "string" && REMINDER_TONES.includes(raw.tone as ReminderTone)
+        ? (raw.tone as ReminderTone)
+        : "polite";
+    const shareUrl = typeof raw.shareUrl === "string" && raw.shareUrl ? raw.shareUrl : `/collections/${row.id}`;
+    const lang: "en" | "hi" = raw.lang === "hi" ? "hi" : "en";
+    const inviteeIds: string[] | null = Array.isArray(raw.inviteeIds)
+      ? raw.inviteeIds.filter((x): x is string => typeof x === "string")
+      : null;
+
+    const allInvitees = await db.select().from(collectionInvitees).where(eq(collectionInvitees.collectionId, row.id));
+    const pendingInvitees = allInvitees.filter(
+      (i) => i.status !== "paid" && (!inviteeIds || inviteeIds.includes(i.id)),
+    );
+
+    const now = Date.now();
+    const items: { inviteeId: string; name: string; text: string; whatsappUrl: string }[] = [];
+    let skippedCapped = 0;
+
+    for (const inv of pendingInvitees) {
+      if (inv.reminderCount >= 3) {
+        skippedCapped += 1;
+        continue;
+      }
+      const nextCount = inv.reminderCount + 1;
+      await db
+        .update(collectionInvitees)
+        .set({ reminderCount: nextCount, lastRemindedAt: now })
+        .where(eq(collectionInvitees.id, inv.id));
+
+      const text = buildReminderText(row, inv.name, tone, lang, shareUrl);
+      const digits = (inv.phone ?? "").replace(/\D/g, "");
+      const whatsappUrl = digits
+        ? `https://wa.me/${digits}?text=${encodeURIComponent(text)}`
+        : `https://wa.me/?text=${encodeURIComponent(text)}`;
+      items.push({ inviteeId: inv.id, name: inv.name, text, whatsappUrl });
+
+      if (inv.userId) {
+        void notifyUsersDirect({
+          recipientUserIds: [inv.userId],
+          channel: "payment",
+          title: `Reminder · ${row.title}`,
+          body: text,
+          url: `/collections/${row.id}`,
+        });
+      }
+    }
+
+    const audience = await collectionAudienceUserIds(db, row);
+    publishSyncEvent(audience, { kind: "collection", resourceId: row.id, action: "reminded" });
+    return c.json({ sentCount: items.length, skippedCapped, items });
+  });
+
+  app.post("/ledger/collections/:id/members", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const row = (await db.select().from(collections).where(and(eq(collections.id, id), isNull(collections.deletedAt))))[0];
+    if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
+
+    const raw = await readRawJson(c);
+    const email = typeof raw.email === "string" ? raw.email.trim().toLowerCase() : "";
+    const targetUid = typeof raw.userId === "string" ? raw.userId.trim() : "";
+    const targetUser = targetUid
+      ? (await db.select().from(users).where(eq(users.id, targetUid)))[0]
+      : email
+        ? (await db.select().from(users).where(eq(users.email, email)))[0]
+        : undefined;
+    if (!targetUser) throw new ApiError(404, "not_found");
+    if (targetUser.id === row.ownerId) return c.json({ ok: true });
+
+    const existing = await db
+      .select()
+      .from(collectionMembers)
+      .where(and(eq(collectionMembers.collectionId, row.id), eq(collectionMembers.userId, targetUser.id)));
+    if (existing.length === 0) {
+      await db.insert(collectionMembers).values({
+        id: newId(),
+        collectionId: row.id,
+        userId: targetUser.id,
+        role: "treasurer",
+        createdAt: Date.now(),
+      });
+    }
+    publishSyncEvent([userId, targetUser.id], { kind: "collection", resourceId: row.id, action: "treasurer_added" });
+    void notifyUsersDirect({
+      recipientUserIds: [targetUser.id],
+      channel: "group",
+      title: `Co-organiser · ${row.title}`,
+      body: `You were added as a Treasurer on ${row.emoji} ${row.title}. You can log cash & spends.`,
+      url: `/collections/${row.id}`,
+    });
+    return c.json({ ok: true, userId: targetUser.id, name: targetUser.name }, 201);
+  });
+
+  app.delete("/ledger/collections/:id/members/:memberId", async (c) => {
+    const userId = requireUserId(c);
+    const { id, memberId } = c.req.param();
+    const db = await getDb();
+    const row = (await db.select().from(collections).where(and(eq(collections.id, id), isNull(collections.deletedAt))))[0];
+    if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
+    await db
+      .delete(collectionMembers)
+      .where(and(eq(collectionMembers.id, memberId), eq(collectionMembers.collectionId, row.id)));
+    const audience = await collectionAudienceUserIds(db, row);
+    publishSyncEvent(audience, { kind: "collection", resourceId: row.id, action: "treasurer_removed" });
+    return c.json({ ok: true });
+  });
+
+  app.post("/ledger/collections/:id/settle-leftover", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const row = (await db.select().from(collections).where(and(eq(collections.id, id), isNull(collections.deletedAt))))[0];
+    if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
+
+    const raw = await readRawJson(c);
+    const strategy = String(raw.strategy ?? "refund_equal") as LeftoverStrategy;
+    if (!LEFTOVER_STRATEGIES.includes(strategy)) throw new ApiError(400, "invalid_input");
+
+    const contribs = await db
+      .select()
+      .from(collectionContributions)
+      .where(and(eq(collectionContributions.collectionId, row.id), isNull(collectionContributions.deletedAt)));
+    const confirmedContribs = contribs.filter((ct) => !ct.isSpend && ct.status === "confirmed");
+    const confirmedSpends = contribs.filter((ct) => ct.isSpend && ct.status === "confirmed");
+    const collected = confirmedContribs.reduce((s, ct) => s + ct.amount, 0);
+    const spent = confirmedSpends.reduce((s, ct) => s + ct.amount, 0);
+    const pot = collected - spent;
+    const now = Date.now();
+
+    if (strategy === "refund_equal") {
+      if (pot <= 0) throw new ApiError(400, "no_surplus");
+      const uniquePayers = [...new Set(confirmedContribs.map((ct) => ct.contributorName.trim()).filter(Boolean))];
+      const names = uniquePayers.length > 0 ? uniquePayers : ["Contributors"];
+      const shares = splitByWeights(pot, names.map(() => 1));
+      await db.transaction(async (tx) => {
+        for (let i = 0; i < names.length; i++) {
+          const share = shares[i] ?? 0;
+          if (share <= 0) continue;
+          await tx.insert(collectionContributions).values({
+            id: newId(),
+            collectionId: row.id,
+            contributorUserId: null,
+            contributorName: `Refund: ${names[i]}`,
+            amount: share,
+            method: "upi",
+            reference: null,
+            note: "Equal surplus refund",
+            receiptKey: null,
+            inviteeId: null,
+            isSpend: true,
+            status: "confirmed",
+            createdAt: now,
+            resolvedAt: now,
+            deletedAt: null,
+          });
+        }
+        await tx
+          .update(collections)
+          .set({ status: "closed", closedAt: row.closedAt ?? now, reopenUntil: now + DAY_MS })
+          .where(eq(collections.id, row.id));
+      });
+      const audience = await collectionAudienceUserIds(db, row);
+      publishSyncEvent(audience, { kind: "collection", resourceId: row.id, action: "leftover_settled" });
+      return c.json({ ok: true, strategy, distributedMinor: pot });
+    }
+
+    if (strategy === "carry_over") {
+      if (pot <= 0) throw new ApiError(400, "no_surplus");
+      const nextColId = newId();
+      const rawToken = newId();
+      const tokenHash = await sha256(rawToken);
+      await db.transaction(async (tx) => {
+        await tx.insert(collectionContributions).values({
+          id: newId(),
+          collectionId: row.id,
+          contributorUserId: null,
+          contributorName: "Carryover transfer",
+          amount: pot,
+          method: "other",
+          reference: nextColId,
+          note: "Carried into follow-up collection",
+          receiptKey: null,
+          inviteeId: null,
+          isSpend: true,
+          status: "confirmed",
+          createdAt: now,
+          resolvedAt: now,
+          deletedAt: null,
+        });
+        await tx
+          .update(collections)
+          .set({ status: "closed", closedAt: row.closedAt ?? now, reopenUntil: now + DAY_MS })
+          .where(eq(collections.id, row.id));
+        await tx.insert(collections).values({
+          id: nextColId,
+          tripId: row.tripId,
+          ownerId: userId,
+          title: `Carryover · ${row.title}`.slice(0, 100),
+          description: `Opening balance carried from ${row.title}`,
+          occasion: row.occasion,
+          emoji: row.emoji,
+          surprise: row.surprise,
+          mode: "open",
+          currency: row.currency,
+          targetAmount: null,
+          perHeadAmount: null,
+          startDate: todayIso(),
+          deadline: null,
+          status: "open",
+          tokenHash,
+          createdAt: now,
+          closedAt: null,
+          reopenUntil: null,
+          deletedAt: null,
+        });
+        await tx.insert(publicLinks).values({
+          tokenHash,
+          kind: "collection",
+          ownerId: userId,
+          targetType: "collection",
+          targetId: nextColId,
+          meta: { title: `Carryover · ${row.title}`, currency: row.currency },
+          expiresAt: collectionExpiryMs(null, now),
+          revokedAt: null,
+          createdAt: now,
+          lastAccessedAt: null,
+        });
+        await tx.insert(collectionContributions).values({
+          id: newId(),
+          collectionId: nextColId,
+          contributorUserId: userId,
+          contributorName: "Opening carryover",
+          amount: pot,
+          method: "other",
+          reference: row.id,
+          note: `From ${row.title}`,
+          receiptKey: null,
+          inviteeId: null,
+          isSpend: false,
+          status: "confirmed",
+          createdAt: now,
+          resolvedAt: now,
+          deletedAt: null,
+        });
+      });
+      const audience = await collectionAudienceUserIds(db, row);
+      publishSyncEvent(audience, { kind: "collection", resourceId: row.id, action: "leftover_carried" });
+      return c.json({ ok: true, strategy, nextCollectionId: nextColId });
+    }
+
+    // ask_more for deficit (spent > collected)
+    const shortage = Math.max(0, spent - collected);
+    if (shortage <= 0) throw new ApiError(400, "no_shortage");
+    const payerCount = Math.max(1, new Set(confirmedContribs.map((ct) => ct.contributorName.trim())).size);
+    const askEach = Math.ceil(shortage / payerCount);
+    await db
+      .update(collections)
+      .set({ status: "open", closedAt: null, reopenUntil: null, targetAmount: spent })
+      .where(eq(collections.id, row.id));
+    const audience = await collectionAudienceUserIds(db, row);
+    publishSyncEvent(audience, { kind: "collection", resourceId: row.id, action: "shortage_opened" });
+    return c.json({ ok: true, strategy, shortageMinor: shortage, askEachMinor: askEach });
   });
 
   app.post("/public/:token/collection-pay", async (c) => {
@@ -1602,7 +2539,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     if (!link || link.kind !== "collection") throw new ApiError(404, "not_found");
     if (link.revokedAt || link.expiresAt < Date.now()) throw new ApiError(400, "link_inactive");
 
-    const col = (await db.select().from(collections).where(eq(collections.id, link.targetId)))[0];
+    const col = (await db.select().from(collections).where(and(eq(collections.id, link.targetId), isNull(collections.deletedAt))))[0];
     if (!col || effectiveCollectionStatus(col) === "closed") throw new ApiError(400, "collection_closed");
 
     const raw = await readBody(c, collectionContribInputSchema);
@@ -1628,11 +2565,34 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
         method: raw.method,
         reference: raw.reference ?? null,
         note: raw.note ?? null,
+        receiptKey: raw.receiptKey ?? null,
+        inviteeId: raw.inviteeId ?? null,
         isSpend: false,
         status: "pending",
         createdAt: now,
         resolvedAt: null,
+        deletedAt: null,
       });
+      // Auto-register contributor in invitees list if not already tracked
+      const invs = await db.select().from(collectionInvitees).where(eq(collectionInvitees.collectionId, col.id));
+      const existingInv = invs.find(
+        (i) => (viewer && i.userId === viewer.id) || i.name.trim().toLowerCase() === raw.contributorName.trim().toLowerCase(),
+      );
+      if (!existingInv) {
+        await db.insert(collectionInvitees).values({
+          id: newId(),
+          collectionId: col.id,
+          name: raw.contributorName,
+          phone: null,
+          email: viewer?.email ?? null,
+          userId: viewer?.id ?? null,
+          status: "invited",
+          pledgeDate: null,
+          lastRemindedAt: null,
+          reminderCount: 0,
+          createdAt: now,
+        });
+      }
       if (viewer && col.tripId) {
         await ensureUserInTrip(db, col.tripId, viewer);
       }
@@ -1661,6 +2621,57 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     }
 
     return c.json(result.body, result.status as 201);
+  });
+
+  app.post("/public/:token/collection-pledge", async (c) => {
+    setNoIndexHeaders(c);
+    await checkPublicRateLimit(clientIpFromReq(c), "collection_pledge", 20);
+
+    const token = c.req.param("token");
+    const tokenHash = await sha256(token);
+    const db = await getDb();
+    const link = (await db.select().from(publicLinks).where(eq(publicLinks.tokenHash, tokenHash)))[0];
+    if (!link || link.kind !== "collection") throw new ApiError(404, "not_found");
+    if (link.revokedAt || link.expiresAt < Date.now()) throw new ApiError(400, "link_inactive");
+
+    const col = (await db.select().from(collections).where(and(eq(collections.id, link.targetId), isNull(collections.deletedAt))))[0];
+    if (!col || effectiveCollectionStatus(col) === "closed") throw new ApiError(400, "collection_closed");
+
+    const raw = await readRawJson(c);
+    const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim().slice(0, 80) : "";
+    if (!name) throw new ApiError(400, "invalid_input");
+    const pledgeDate = raw.pledgeDate ? isoDateSchema.parse(String(raw.pledgeDate).slice(0, 10)) : null;
+
+    const viewerId = c.get("userId") ?? null;
+    const invs = await db.select().from(collectionInvitees).where(eq(collectionInvitees.collectionId, col.id));
+    const existing = invs.find(
+      (i) => (viewerId && i.userId === viewerId) || i.name.trim().toLowerCase() === name.toLowerCase(),
+    );
+    const now = Date.now();
+    let iid = existing?.id ?? newId();
+    if (existing) {
+      await db
+        .update(collectionInvitees)
+        .set({ status: existing.status === "paid" ? "paid" : "pledged", pledgeDate, ...(viewerId && !existing.userId ? { userId: viewerId } : {}) })
+        .where(eq(collectionInvitees.id, existing.id));
+    } else {
+      await db.insert(collectionInvitees).values({
+        id: iid,
+        collectionId: col.id,
+        name,
+        phone: null,
+        email: null,
+        userId: viewerId,
+        status: "pledged",
+        pledgeDate,
+        lastRemindedAt: null,
+        reminderCount: 0,
+        createdAt: now,
+      });
+    }
+    const audience = await collectionAudienceUserIds(db, col);
+    publishSyncEvent(audience, { kind: "collection", resourceId: col.id, action: "pledged" });
+    return c.json({ ok: true, id: iid, status: "pledged", pledgeDate }, 201);
   });
 
   // -------------------------------------------------------------------------

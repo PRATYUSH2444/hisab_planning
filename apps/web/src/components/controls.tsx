@@ -1,5 +1,219 @@
 import type { ReactNode } from "react";
 import { cn } from "../lib/format";
+import { Avatar } from "./Avatar";
+
+export function Button({
+  variant = "primary",
+  danger = false,
+  icon,
+  children,
+  className,
+  disabled,
+  onClick,
+  type = "button",
+}: {
+  variant?: "primary" | "secondary" | "ghost";
+  danger?: boolean;
+  icon?: ReactNode;
+  children: ReactNode;
+  className?: string;
+  disabled?: boolean;
+  onClick?: () => void;
+  type?: "button" | "submit";
+}) {
+  return (
+    <button
+      type={type}
+      disabled={disabled}
+      onClick={onClick}
+      className={cn(
+        "inline-flex min-h-12 items-center justify-center gap-2 whitespace-nowrap rounded-[14px] px-4 text-sm font-bold transition duration-150 ease-out active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 motion-reduce:active:scale-100",
+        variant === "primary" && "bg-ink text-canvas hover:opacity-90",
+        variant === "secondary" && "border border-line bg-surface text-ink hover:border-ink/40",
+        variant === "ghost" && (danger ? "text-owe-600 hover:bg-owe-50" : "text-ink hover:bg-surface"),
+        className,
+      )}
+    >
+      {icon}
+      <span className="truncate">{children}</span>
+    </button>
+  );
+}
+
+export function IconButton({
+  ariaLabel,
+  variant = "secondary",
+  children,
+  onClick,
+  disabled,
+  className,
+}: {
+  ariaLabel: string;
+  variant?: "primary" | "secondary" | "ghost";
+  children: ReactNode;
+  onClick?: () => void;
+  disabled?: boolean;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={ariaLabel}
+      disabled={disabled}
+      onClick={onClick}
+      className={cn(
+        "inline-flex size-12 min-h-11 min-w-11 shrink-0 items-center justify-center rounded-[14px] transition duration-150 ease-out active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-45",
+        variant === "primary" && "bg-ink text-canvas hover:opacity-90",
+        variant === "secondary" && "border border-line bg-surface text-ink hover:border-ink/40",
+        variant === "ghost" && "text-ink hover:bg-surface",
+        className,
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+
+export function MetaChip({
+  children,
+  tone = "neutral",
+  className,
+}: {
+  children: ReactNode;
+  tone?: "neutral" | "amber" | "coral" | "teal";
+  className?: string;
+}) {
+  return (
+    <span
+      className={cn(
+        "inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-xs font-semibold",
+        tone === "neutral" && "border-line bg-canvas text-ink",
+        tone === "amber" && "border-saffron-400/40 bg-saffron-100 text-saffron-700",
+        tone === "coral" && "border-owe-300/40 bg-owe-50 text-owe-600",
+        tone === "teal" && "border-owed-300/40 bg-owed-50 text-owed-700",
+        className,
+      )}
+    >
+      {children}
+    </span>
+  );
+}
+
+export function ProgressBar({
+  value,
+  tone = "teal",
+  className,
+}: {
+  value: number;
+  tone?: "teal" | "amber" | "coral";
+  className?: string;
+}) {
+  const clamped = Math.max(0, Math.min(100, value));
+  return (
+    <div className={cn("h-2 w-full overflow-hidden rounded-full bg-canvas", className)}>
+      <div
+        style={{ width: `${clamped}%` }}
+        className={cn(
+          "h-full rounded-full transition-all duration-200 ease-out motion-reduce:transition-none",
+          tone === "teal" && "bg-owed-700",
+          tone === "amber" && "bg-saffron-400",
+          tone === "coral" && "bg-owe-600",
+        )}
+      />
+    </div>
+  );
+}
+
+export function SegmentedControl<T extends string>({
+  value,
+  options,
+  onChange,
+  label,
+}: {
+  value: T;
+  options: { value: T; label: string; count?: number }[];
+  onChange: (v: T) => void;
+  label: string;
+}) {
+  return (
+    <div
+      role="tablist"
+      aria-label={label}
+      className="grid w-full grid-flow-col auto-cols-fr rounded-[14px] border border-line bg-surface p-1"
+    >
+      {options.map((o) => {
+        const active = value === o.value;
+        return (
+          <button
+            key={o.value}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            onClick={() => onChange(o.value)}
+            className={cn(
+              "inline-flex min-h-10 items-center justify-center gap-1 whitespace-nowrap rounded-[10px] px-1.5 text-xs font-bold transition duration-150",
+              active ? "bg-ink text-canvas shadow-card" : "text-muted hover:text-ink",
+            )}
+          >
+            <span className="truncate">{o.label}</span>
+            {o.count !== undefined && (
+              <span className={cn("num text-[11px]", active ? "text-canvas/80" : "text-muted")}>
+                {o.count}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export function ListRow({
+  avatarId,
+  avatarName,
+  title,
+  meta,
+  right,
+  onClick,
+  ariaLabel,
+  className,
+}: {
+  avatarId: string;
+  avatarName: string;
+  title: ReactNode;
+  meta: ReactNode;
+  right: ReactNode;
+  onClick?: () => void;
+  ariaLabel?: string;
+  className?: string;
+}) {
+  const inner = (
+    <>
+      <Avatar id={avatarId} name={avatarName} size="md" />
+      <div className="min-w-0 flex-1 text-left">
+        <p className="truncate text-[15px] font-semibold leading-[22px] text-ink">{title}</p>
+        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[13px] font-medium leading-[18px] text-muted">
+          {meta}
+        </div>
+      </div>
+      <div className="shrink-0 text-right">{right}</div>
+    </>
+  );
+
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        aria-label={ariaLabel}
+        className={cn("flex min-h-16 w-full items-center gap-3 px-4 py-3 transition hover:bg-canvas/60", className)}
+      >
+        {inner}
+      </button>
+    );
+  }
+  return <div className={cn("flex min-h-16 items-center gap-3 px-4 py-3", className)}>{inner}</div>;
+}
 
 export function Segmented<T extends string>({
   value,

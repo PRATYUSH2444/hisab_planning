@@ -4,7 +4,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode, Suspense, lazy, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from "react-router";
-import { ErrorBoundary, LoadError, Loading } from "./components/feedback";
+import { ErrorBoundary, GlobalSnackbarHost, LoadError, Loading } from "./components/feedback";
 import "./index.css";
 import { Account } from "./screens/Account";
 import { Activity } from "./screens/Activity";
@@ -122,6 +122,7 @@ createRoot(document.getElementById("root")!).render(
             </Route>
           </Routes>
         </BrowserRouter>
+        <GlobalSnackbarHost />
       </QueryClientProvider>
     </ErrorBoundary>
   </StrictMode>,

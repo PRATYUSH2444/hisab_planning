@@ -100,3 +100,65 @@ export function methodsForCurrency(currency: string): PaymentMethod[] {
 export function buildWhatsAppShareUrl(text: string): string {
   return `https://wa.me/?text=${encodeURIComponent(text)}`;
 }
+
+export function formatRelativeClose(
+  isoDate: string | null | undefined,
+  lang: string,
+): { label: string; urgency: "normal" | "soon" | "overdue" } | null {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return null;
+  const [y, m, d] = isoDate.split("-").map(Number);
+  const targetMidnight = new Date(y!, m! - 1, d!).getTime();
+  const now = new Date();
+  const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const diffDays = Math.round((targetMidnight - todayMidnight) / (24 * 60 * 60 * 1000));
+  const dateShort = new Intl.DateTimeFormat(numberLocale(lang), { day: "numeric", month: "short" }).format(
+    new Date(targetMidnight),
+  );
+  const hi = lang === "hi";
+  if (diffDays < 0) {
+    return {
+      label: hi ? `${dateShort} को समाप्त` : `Closed ${dateShort}`,
+      urgency: "overdue",
+    };
+  }
+  if (diffDays === 0) {
+    return {
+      label: hi ? `आज बंद (${dateShort})` : `Closes today · ${dateShort}`,
+      urgency: "soon",
+    };
+  }
+  if (diffDays === 1) {
+    return {
+      label: hi ? `${dateShort} को बंद · कल` : `Closes ${dateShort} · tomorrow`,
+      urgency: "soon",
+    };
+  }
+  if (diffDays <= 2) {
+    return {
+      label: hi ? `${dateShort} को बंद · ${diffDays} दिन` : `Closes ${dateShort} · ${diffDays} days left`,
+      urgency: "soon",
+    };
+  }
+  return {
+    label: hi ? `${dateShort} को बंद` : `Closes ${dateShort} · ${diffDays}d left`,
+    urgency: "normal",
+  };
+}
+
+export function formatRowTime(ms: number, lang: string): string {
+  const dt = new Date(ms);
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfTarget = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate()).getTime();
+  const diffDays = Math.round((startOfToday - startOfTarget) / (24 * 60 * 60 * 1000));
+  const timeStr = new Intl.DateTimeFormat(numberLocale(lang), {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(dt);
+  const hi = lang === "hi";
+  if (diffDays === 0) return `${hi ? "आज" : "Today"}, ${timeStr}`;
+  if (diffDays === 1) return `${hi ? "कल" : "Yesterday"}, ${timeStr}`;
+  const dateShort = new Intl.DateTimeFormat(numberLocale(lang), { day: "numeric", month: "short" }).format(dt);
+  return `${dateShort}, ${timeStr}`;
+}

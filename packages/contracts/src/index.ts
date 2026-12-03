@@ -796,17 +796,48 @@ export interface ExpenseComment {
 export const COLLECTION_MODES = ["per_head", "target_split", "open"] as const;
 export type CollectionMode = (typeof COLLECTION_MODES)[number];
 
+export const COLLECTION_OCCASIONS = [
+  "birthday",
+  "gift",
+  "farewell",
+  "trip",
+  "fest",
+  "shagun",
+  "flat",
+  "other",
+] as const;
+export type CollectionOccasion = (typeof COLLECTION_OCCASIONS)[number];
+
+export const REMINDER_TONES = ["polite", "funny", "firm"] as const;
+export type ReminderTone = (typeof REMINDER_TONES)[number];
+
+export const LEFTOVER_STRATEGIES = ["refund_equal", "carry_over", "ask_more"] as const;
+export type LeftoverStrategy = (typeof LEFTOVER_STRATEGIES)[number];
+
+export type CollectionRole = "organiser" | "treasurer" | "contributor";
+
+export const collectionInviteeInputSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  phone: z.string().trim().max(30).nullable().optional(),
+  email: z.string().trim().email().max(120).nullable().optional(),
+});
+export type CollectionInviteeInput = z.infer<typeof collectionInviteeInputSchema>;
+
 export const createCollectionInputSchema = z.object({
   title: z.string().trim().min(1).max(100),
   description: z.string().trim().max(300).nullable().optional(),
+  occasion: z.enum(COLLECTION_OCCASIONS).default("other"),
+  emoji: z.string().trim().max(12).nullable().optional(),
   mode: z.enum(COLLECTION_MODES).default("per_head"),
   currency: currencySchema,
   targetAmount: minorAmountSchema.nullable().optional(),
   perHeadAmount: minorAmountSchema.nullable().optional(),
   startDate: isoDateSchema.nullable().optional(),
   deadline: isoDateSchema.nullable().optional(),
+  surprise: z.boolean().optional(),
   tripId: z.string().max(60).nullable().optional(),
   expectedCount: z.number().int().min(1).max(100).optional(),
+  invitees: z.array(collectionInviteeInputSchema).max(100).optional(),
   idempotencyKey: z.string().min(6).max(120).optional(),
 });
 export type CreateCollectionInput = z.infer<typeof createCollectionInputSchema>;
@@ -818,10 +849,35 @@ export const collectionContribInputSchema = z.object({
   method: z.enum(PAYMENT_METHODS).default("upi"),
   reference: z.string().trim().max(80).nullable().optional(),
   note: z.string().trim().max(200).nullable().optional(),
+  receiptKey: z.string().max(255).nullable().optional(),
+  inviteeId: z.string().max(60).nullable().optional(),
   isSpend: z.boolean().optional(),
   idempotencyKey: z.string().min(6).max(120).optional(),
 });
 export type CollectionContribInput = z.infer<typeof collectionContribInputSchema>;
+
+export interface CollectionInvitee {
+  id: string;
+  collectionId: string;
+  name: string;
+  phone: string | null;
+  email: string | null;
+  userId: string | null;
+  status: "invited" | "pledged" | "paid";
+  pledgeDate: string | null;
+  lastRemindedAt: number | null;
+  reminderCount: number;
+  createdAt: number;
+}
+
+export interface CollectionMember {
+  id: string;
+  collectionId: string;
+  userId: string;
+  name: string;
+  role: "organiser" | "treasurer";
+  createdAt: number;
+}
 
 export interface CollectionContribution {
   id: string;
@@ -832,10 +888,13 @@ export interface CollectionContribution {
   method: PaymentMethod;
   reference: string | null;
   note: string | null;
+  receiptKey?: string | null;
+  inviteeId?: string | null;
   isSpend: boolean;
   status: "confirmed" | "pending" | "rejected";
   createdAt: number;
   resolvedAt: number | null;
+  deletedAt?: number | null;
 }
 
 export interface Collection {
@@ -847,9 +906,13 @@ export interface Collection {
   ownerUpiId: string | null;
   ownerPaymentRail?: PaymentRail | null;
   canManage?: boolean;
+  role?: CollectionRole;
   viewerPaidMinor?: number;
   title: string;
   description: string | null;
+  occasion: CollectionOccasion;
+  emoji: string;
+  surprise: boolean;
   mode: CollectionMode;
   currency: string;
   targetAmount: number | null;
@@ -860,10 +923,16 @@ export interface Collection {
   collectedMinor: number;
   pendingMinor: number;
   spentMinor: number;
+  potMinor?: number;
+  overSpentMinor?: number;
   publicTokenUrl?: string | null;
   contributions: CollectionContribution[];
+  invitees: CollectionInvitee[];
+  members?: CollectionMember[];
   createdAt: number;
   closedAt: number | null;
+  reopenUntil?: number | null;
+  deletedAt?: number | null;
 }
 
 export interface PublicCollectionEntry {
@@ -884,6 +953,9 @@ export interface PublicCollectionDetail {
   collectionId: string;
   title: string;
   description: string | null;
+  occasion?: CollectionOccasion;
+  emoji?: string;
+  surprise?: boolean;
   organiserName: string;
   organiserUpiId: string | null;
   organiserPaymentRail?: PaymentRail | null;

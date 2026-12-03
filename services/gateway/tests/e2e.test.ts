@@ -1162,4 +1162,135 @@ describe("Hisab Microservices E2E", () => {
     expect(latePay.status).toBe(400);
     expect(latePay.body.error).toBe("link_inactive");
   }, 30_000);
+
+  it("supports P0/P1 collection redesign APIs: invitees, remind cap, pledge, surprise mode, soft-delete + undo, reopen, treasurer, duplicate & leftover settle", async () => {
+    const tag = Date.now();
+    const ORG = makeClient();
+    const TREAS = makeClient();
+    const CONTRIB = makeClient();
+    const PUB = makeClient();
+
+    await login(ORG, `col-org-${tag}@test.hisab`);
+    const tresUser = await login(TREAS, `col-tres-${tag}@test.hisab`);
+    const contribUser = await login(CONTRIB, `col-ctr-${tag}@test.hisab`);
+
+    // 1. Create birthday pot with occasion, emoji, surprise mode, expected invitees
+    const mk = await ORG("POST", "/ledger/collections", {
+      title: "Priya Surprise Birthday",
+      occasion: "birthday",
+      surprise: true,
+      mode: "per_head",
+      currency: "INR",
+      perHeadAmount: 50000,
+      invitees: [
+        { name: "Aman", phone: "9876543210" },
+        { name: "Riya" },
+      ],
+    });
+    expect(mk.status).toBe(201);
+    const colId = mk.body.collection.id;
+    const token = mk.body.token;
+    expect(mk.body.collection.emoji).toBe("🎂");
+    expect(mk.body.collection.invitees).toHaveLength(2);
+
+    // 2. Surprise mode hides pot total & entries from public viewer while still allowing payment/pledge
+    const pubSurprise = await PUB("GET", `/public/${token}`);
+    expect(pubSurprise.status).toBe(200);
+    expect(pubSurprise.body.surprise).toBe(true);
+    expect(pubSurprise.body.collectedMinor).toBe(0);
+    expect(pubSurprise.body.entries).toEqual([]);
+
+    // 3. Contributor can pledge & then pay -> marks invitee status cleanly
+    const pledgeRes = await PUB("POST", `/public/${token}/collection-pledge`, {
+      name: "Riya",
+      pledgeDate: "2027-12-20",
+    });
+    expect(pledgeRes.status).toBe(201);
+    expect(pledgeRes.body.status).toBe("pledged");
+
+    // 4. Organiser adds Co-organiser (Treasurer) who can add cash & log spend
+    const addTres = await ORG("POST", `/ledger/collections/${colId}/members`, { userId: tresUser.id });
+    expect(addTres.status).toBe(201);
+
+    const cashAdd = await TREAS("POST", `/ledger/collections/${colId}/contributions`, {
+      contributorName: "Aman",
+      amount: 100000,
+      method: "cash",
+    });
+    expect(cashAdd.status).toBe(201);
+
+    const spendAdd = await TREAS("POST", `/ledger/collections/${colId}/contributions`, {
+      contributorName: "Party Cake",
+      amount: 40000,
+      method: "upi",
+      isSpend: true,
+    });
+    expect(spendAdd.status).toBe(201);
+
+    // 5. Cursor-paginated tab items & remind cap (max 3 per invitee)
+    const pendingTab = await ORG("GET", `/ledger/collections/${colId}/items?tab=pending`);
+    expect(pendingTab.status).toBe(200);
+    expect(pendingTab.body.items.some((i: any) => i.name === "Riya" && i.status === "pledged")).toBe(true);
+    const riyaId = pendingTab.body.items.find((i: any) => i.name === "Riya").id;
+
+    for (let r = 0; r < 3; r++) {
+      const rem = await ORG("POST", `/ledger/collections/${colId}/remind`, {
+        inviteeIds: [riyaId],
+        tone: "funny",
+        shareUrl: `https://hisabplanning.vercel.app/c/${token}`,
+      });
+      expect(rem.status).toBe(200);
+      expect(rem.body.sentCount).toBe(1);
+    }
+    const rem4 = await ORG("POST", `/ledger/collections/${colId}/remind`, { inviteeIds: [riyaId] });
+    expect(rem4.status).toBe(200);
+    expect(rem4.body.sentCount).toBe(0);
+    expect(rem4.body.skippedCapped).toBe(1);
+
+    // 6. Edit contribution + Soft-delete entry + Undo restore
+    expect(
+      (await TREAS("PATCH", `/ledger/collections/${colId}/contributions/${spendAdd.body.id}`, { amount: 30000 })).status,
+    ).toBe(200);
+    expect(
+      (await TREAS("DELETE", `/ledger/collections/${colId}/contributions/${spendAdd.body.id}`)).status,
+    ).toBe(200);
+    let afterDel = await ORG("GET", `/ledger/collections/${colId}`);
+    expect(afterDel.body.spentMinor).toBe(0);
+
+    expect(
+      (await TREAS("POST", `/ledger/collections/${colId}/contributions/${spendAdd.body.id}/restore`)).status,
+    ).toBe(200);
+    afterDel = await ORG("GET", `/ledger/collections/${colId}`);
+    expect(afterDel.body.spentMinor).toBe(30000);
+    expect(afterDel.body.potMinor).toBe(70000);
+
+    // 7. Duplicate pot clones settings + invitees, zero money
+    const dupRes = await ORG("POST", `/ledger/collections/${colId}/duplicate`);
+    expect(dupRes.status).toBe(201);
+    const dupCol = await ORG("GET", `/ledger/collections/${dupRes.body.id}`);
+    expect(dupCol.status).toBe(200);
+    expect(dupCol.body.collectedMinor).toBe(0);
+    expect(dupCol.body.invitees.length).toBe(2);
+
+    // 8. Close + Reopen within 24h + Settle leftover refund_equal -> pot reaches ₹0
+    const closeRes = await ORG("POST", `/ledger/collections/${colId}/close`);
+    expect(closeRes.status).toBe(200);
+    expect(closeRes.body.reopenUntil).toBeGreaterThan(Date.now());
+    expect((await ORG("POST", `/ledger/collections/${colId}/reopen`)).status).toBe(200);
+
+    const settleRes = await ORG("POST", `/ledger/collections/${colId}/settle-leftover`, {
+      strategy: "refund_equal",
+    });
+    expect(settleRes.status).toBe(200);
+    const finalCol = await ORG("GET", `/ledger/collections/${colId}`);
+    expect(finalCol.body.potMinor).toBe(0);
+    expect(finalCol.body.status).toBe("closed");
+
+    // 9. Soft-delete collection + Restore undo
+    expect((await ORG("DELETE", `/ledger/collections/${colId}`)).status).toBe(200);
+    expect((await ORG("GET", `/ledger/collections/${colId}`)).status).toBe(404);
+    expect((await ORG("POST", `/ledger/collections/${colId}/restore`)).status).toBe(200);
+    expect((await ORG("GET", `/ledger/collections/${colId}`)).status).toBe(200);
+    expect(contribUser.id).toBeTruthy();
+  }, 30_000);
 });

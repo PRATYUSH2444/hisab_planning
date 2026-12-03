@@ -4,6 +4,8 @@ import type {
   AppConfig,
   Collection,
   CollectionContribInput,
+  CollectionInviteeInput,
+  CollectionOccasion,
   ContactInput,
   CreateClaimLinkInput,
   CreateCollectionInput,
@@ -21,6 +23,7 @@ import type {
   InviteInfo,
   KittyEntryInput,
   KittySummary,
+  LeftoverStrategy,
   Loan,
   LoanInput,
   LoanUpdateInput,
@@ -39,6 +42,7 @@ import type {
   QuickTabInput,
   RecurringBill,
   RecurringBillInput,
+  ReminderTone,
   RepaymentInput,
   SettlementInput,
   SplitPreset,
@@ -1085,8 +1089,136 @@ export function useRejectCollectionContribution(collectionId: string) {
 
 export function useCloseCollection(collectionId: string) {
   return useMutation({
-    mutationFn: () => api<{ ok: boolean }>("POST", `/ledger/collections/${collectionId}/close`),
+    mutationFn: () => api<{ ok: boolean; reopenUntil?: number }>("POST", `/ledger/collections/${collectionId}/close`),
     onSuccess: () => refresh(),
+  });
+}
+
+export function useReopenCollection(collectionId: string) {
+  return useMutation({
+    mutationFn: () => api<{ ok: boolean }>("POST", `/ledger/collections/${collectionId}/reopen`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useDuplicateCollection() {
+  return useMutation({
+    mutationFn: (collectionId: string) =>
+      api<{ id: string; url: string }>("POST", `/ledger/collections/${collectionId}/duplicate`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useRestoreCollection() {
+  return useMutation({
+    mutationFn: (collectionId: string) => api<{ ok: boolean }>("POST", `/ledger/collections/${collectionId}/restore`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useUpdateCollectionContribution(collectionId: string) {
+  return useMutation({
+    mutationFn: (input: {
+      contribId: string;
+      contributorName?: string;
+      amount?: number;
+      method?: PaymentMethod;
+      note?: string | null;
+      reference?: string | null;
+    }) => {
+      const { contribId, ...body } = input;
+      return api<{ ok: boolean }>("PATCH", `/ledger/collections/${collectionId}/contributions/${contribId}`, body);
+    },
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useRestoreCollectionContribution(collectionId: string) {
+  return useMutation({
+    mutationFn: (contribId: string) =>
+      api<{ ok: boolean }>("POST", `/ledger/collections/${collectionId}/contributions/${contribId}/restore`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useThankCollectionContribution(collectionId: string) {
+  return useMutation({
+    mutationFn: (contribId: string) =>
+      api<{ ok: boolean; sent: boolean }>("POST", `/ledger/collections/${collectionId}/contributions/${contribId}/thank`),
+  });
+}
+
+export function useAddCollectionInvitees(collectionId: string) {
+  return useMutation({
+    mutationFn: (invitees: CollectionInviteeInput[]) =>
+      api<{ invitees: unknown[] }>("POST", `/ledger/collections/${collectionId}/invitees`, { invitees }),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useUpdateCollectionInvitee(collectionId: string) {
+  return useMutation({
+    mutationFn: (input: { inviteeId: string; status?: "invited" | "pledged" | "paid"; pledgeDate?: string | null; name?: string }) => {
+      const { inviteeId, ...body } = input;
+      return api<{ ok: boolean }>("PATCH", `/ledger/collections/${collectionId}/invitees/${inviteeId}`, body);
+    },
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useDeleteCollectionInvitee(collectionId: string) {
+  return useMutation({
+    mutationFn: (inviteeId: string) =>
+      api<{ ok: boolean }>("DELETE", `/ledger/collections/${collectionId}/invitees/${inviteeId}`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useRemindCollectionInvitees(collectionId: string) {
+  return useMutation({
+    mutationFn: (input: { inviteeIds?: string[]; tone?: ReminderTone; shareUrl?: string; lang?: "en" | "hi" }) =>
+      api<{ sentCount: number; skippedCapped: number; items: { inviteeId: string; name: string; text: string; whatsappUrl: string }[] }>(
+        "POST",
+        `/ledger/collections/${collectionId}/remind`,
+        input,
+      ),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useSettleCollectionLeftover(collectionId: string) {
+  return useMutation({
+    mutationFn: (strategy: LeftoverStrategy) =>
+      api<{ ok: boolean; strategy: LeftoverStrategy; nextCollectionId?: string; askEachMinor?: number }>(
+        "POST",
+        `/ledger/collections/${collectionId}/settle-leftover`,
+        { strategy },
+      ),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useAddCollectionMember(collectionId: string) {
+  return useMutation({
+    mutationFn: (input: { email?: string; userId?: string }) =>
+      api<{ ok: boolean; userId?: string; name?: string }>("POST", `/ledger/collections/${collectionId}/members`, input),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useRemoveCollectionMember(collectionId: string) {
+  return useMutation({
+    mutationFn: (memberId: string) =>
+      api<{ ok: boolean }>("DELETE", `/ledger/collections/${collectionId}/members/${memberId}`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useSubmitPublicCollectionPledge(token: string) {
+  return useMutation({
+    mutationFn: (input: { name: string; pledgeDate?: string | null }) =>
+      api<{ ok: boolean; id: string; status: string }>("POST", `/public/${encodeURIComponent(token)}/collection-pledge`, input),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["publicLink", token] }),
   });
 }
 
@@ -1103,6 +1235,9 @@ export function useUpdateCollection(collectionId: string) {
     mutationFn: (patch: {
       title?: string;
       description?: string | null;
+      occasion?: CollectionOccasion;
+      emoji?: string;
+      surprise?: boolean;
       startDate?: string | null;
       deadline?: string | null;
       targetAmount?: number | null;
