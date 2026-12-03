@@ -404,10 +404,11 @@ CREATE INDEX IF NOT EXISTS collections_trip_idx ON collections(trip_id);
 CREATE INDEX IF NOT EXISTS email_outbox_activity_idx ON email_outbox(activity_id);
 `;
 
-function sslOptionForUrl(url: string): "require" | undefined {
-  if (url.includes("sslmode=")) return undefined;
-  if (url.includes("localhost") || url.includes("127.0.0.1")) return undefined;
-  return "require";
+function sslOptionsForUrl(url: string): { ssl?: "require" } {
+  // Never pass `{ ssl: undefined }` into postgres.js: `"ssl" in opts` would overwrite URL `?sslmode=require`.
+  if (url.includes("sslmode=")) return {};
+  if (url.includes("localhost") || url.includes("127.0.0.1")) return {};
+  return { ssl: "require" };
 }
 
 let cachedDb: HisabDb | null = null;
@@ -423,7 +424,7 @@ export async function getDb(databaseUrl = process.env.DATABASE_URL): Promise<His
       // and disable named prepared statements when using PgBouncer (-pooler) transaction pooling.
       const unpooledUrl = process.env.DATABASE_URL_UNPOOLED;
       if (unpooledUrl && unpooledUrl.startsWith("postgres")) {
-        const direct = postgres(unpooledUrl, { max: 1, connect_timeout: 15, ssl: sslOptionForUrl(unpooledUrl) });
+        const direct = postgres(unpooledUrl, { max: 1, connect_timeout: 15, ...sslOptionsForUrl(unpooledUrl) });
         try {
           await direct.unsafe(DDL);
         } finally {
@@ -436,7 +437,7 @@ export async function getDb(databaseUrl = process.env.DATABASE_URL): Promise<His
         prepare: !isPooled,
         idle_timeout: 20,
         connect_timeout: 15,
-        ssl: sslOptionForUrl(databaseUrl),
+        ...sslOptionsForUrl(databaseUrl),
       });
       if (!unpooledUrl || !unpooledUrl.startsWith("postgres")) {
         await client.unsafe(DDL);
