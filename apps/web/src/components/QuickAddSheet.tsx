@@ -12,7 +12,7 @@ import {
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
-import { ChaiTabSheet } from "./ChaiTabSheet";
+import { QuickTabSheet } from "./QuickTabSheet";
 import { BillRouletteSheet, OneLineEntrySheet } from "./FinalSpecModals";
 import { Sheet } from "./feedback";
 
@@ -168,7 +168,7 @@ export function QuickAddSheet({
         </button>
       </Sheet>
 
-      <ChaiTabSheet open={chaiOpen} onClose={() => setChaiOpen(false)} />
+      <QuickTabSheet open={chaiOpen} onClose={() => setChaiOpen(false)} source="sheet" />
       <OneLineEntrySheet open={oneLineOpen} onClose={() => setOneLineOpen(false)} tripId={tripId} />
       <BillRouletteSheet open={rouletteOpen} onClose={() => setRouletteOpen(false)} />
     </>

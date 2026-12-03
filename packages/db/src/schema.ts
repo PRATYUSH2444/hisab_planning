@@ -712,3 +712,58 @@ export const dishClaimSessions = pgTable(
   },
   (t) => [index("dish_claim_trip_idx").on(t.tripId, t.createdAt)],
 );
+
+export const quickTabs = pgTable(
+  "quick_tabs",
+  {
+    id: text("id").primaryKey(),
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => users.id),
+    direction: text("direction").$type<"i_paid" | "they_paid">().notNull(),
+    category: text("category").$type<"chai" | "food" | "auto" | "snacks" | "other">().notNull().default("chai"),
+    currency: text("currency").notNull().default("INR"),
+    note: text("note"),
+    totalMinor: bigint("total_minor", { mode: "number" }).notNull(),
+    source: text("source").$type<"sheet" | "friend_detail" | "repeat" | "people" | "legacy">().notNull().default("sheet"),
+    idempotencyKey: text("idempotency_key").notNull(),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
+    deletedAt: bigint("deleted_at", { mode: "number" }),
+  },
+  (t) => [
+    index("quick_tabs_owner_created_idx").on(t.ownerId, t.createdAt),
+    uniqueIndex("quick_tabs_owner_idem_uq").on(t.ownerId, t.idempotencyKey),
+  ],
+);
+
+export const quickTabEntries = pgTable(
+  "quick_tab_entries",
+  {
+    id: text("id").primaryKey(),
+    quickTabId: text("quick_tab_id")
+      .notNull()
+      .references(() => quickTabs.id),
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => users.id),
+    friendId: text("friend_id").notNull(),
+    counterpartyUserId: text("counterparty_user_id"),
+    contactId: text("contact_id"),
+    friendNameSnapshot: text("friend_name_snapshot").notNull(),
+    amountMinor: bigint("amount_minor", { mode: "number" }).notNull(),
+    ledgerEntryId: text("ledger_entry_id")
+      .notNull()
+      .references(() => loans.id),
+    disputeStatus: text("dispute_status").$type<"none" | "disputed" | "resolved">().notNull().default("none"),
+    disputeReason: text("dispute_reason"),
+    disputedAt: bigint("disputed_at", { mode: "number" }),
+    deletedAt: bigint("deleted_at", { mode: "number" }),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+  },
+  (t) => [
+    index("quick_tab_entries_friend_idx").on(t.friendId, t.createdAt),
+    index("quick_tab_entries_tab_idx").on(t.quickTabId),
+    index("quick_tab_entries_ledger_idx").on(t.ledgerEntryId),
+  ],
+);

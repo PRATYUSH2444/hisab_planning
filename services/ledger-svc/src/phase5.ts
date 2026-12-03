@@ -18,6 +18,7 @@ import {
 } from "@hisab/contracts";
 import {
   advanceRecurringDate,
+  canonicalFriendKey,
   formatMoney,
   netBalances,
   pairwiseDebts,
@@ -47,13 +48,14 @@ import { loadTripForUser, loadTripMembers } from "@hisab/trip-svc";
 import { and, asc, desc, eq, inArray, isNull, lte } from "drizzle-orm";
 import type { Hono } from "hono";
 import { runWithIdempotency } from "./friendMoney";
+import { createQuickTabTransactional, normalizeQuickCategory, sanitizeQuickText } from "./quickTabs";
 
 const QUICK_TAB_LABELS: Record<QuickTabTag, string> = {
-  chai: "Chai / Coffee",
-  auto: "Auto / Metro",
-  snacks: "Snacks / Maggi",
-  lunch: "Lunch / Canteen",
-  other: "Quick Tab",
+  chai: "Chai",
+  auto: "Auto",
+  snacks: "Snacks",
+  lunch: "Food",
+  other: "Other",
 };
 
 function todayIso(): string {
@@ -181,13 +183,14 @@ export async function materializeFixedRecurringForTrips(tripIds: string[]): Prom
 
 export function mountPhase5Routes(app: Hono<ServiceEnv>) {
   // -------------------------------------------------------------------------
-  // 4. 3-Second "Chai Tab" (Instant Micro-IOU in Friend Ledger + Udhaar Book)
+  // 4. 3-Second "Quick Tab" (Legacy alias for POST /quick-tabs -> Friend Ledger)
   // -------------------------------------------------------------------------
   app.post("/ledger/quick-tab", async (c) => {
     const userId = requireUserId(c);
     const body = await readBody(c, quickTabInputSchema);
+    const idemKey = body.idempotencyKey ?? newId();
 
-    const res = await runWithIdempotency(body.idempotencyKey, userId, "quick_tab", async () => {
+    const res = await runWithIdempotency(idemKey, userId, "quick_tab", async () => {
       const db = await getDb();
       const actor = (await db.select().from(users).where(eq(users.id, userId)))[0];
       if (!actor) throw new ApiError(401, "not_signed_in");
@@ -208,60 +211,45 @@ export function mountPhase5Routes(app: Hono<ServiceEnv>) {
 
       if (cpUserId === userId) throw new ApiError(400, "cannot_loan_to_self");
 
-      const id = newId();
-      const now = Date.now();
-      const date = todayIso();
       const tag = body.tag ?? "chai";
-      const note = body.note?.trim() || QUICK_TAB_LABELS[tag] || "Chai Tab";
-      const isTheyOwe = body.direction !== "i_owe";
+      const category = normalizeQuickCategory(tag);
+      const note = sanitizeQuickText(body.note, 120);
+      const direction = body.direction !== "i_owe" ? "i_paid" : "they_paid";
+      const friendId = canonicalFriendKey({ userId: cpUserId, email: cpEmail, name: cpName });
 
-      const lenderUserId = isTheyOwe ? userId : cpUserId;
-      const borrowerUserId = isTheyOwe ? cpUserId : userId;
-      const lenderName = isTheyOwe ? actor.name : cpName;
-      const borrowerName = isTheyOwe ? cpName : actor.name;
-      const lenderEmail = isTheyOwe ? actor.email : cpEmail;
-      const borrowerEmail = isTheyOwe ? cpEmail : actor.email;
+      const created = await createQuickTabTransactional({
+        userId,
+        direction,
+        category,
+        currency: body.currency,
+        note,
+        source: "sheet",
+        idempotencyKey: idemKey,
+        actor,
+        resolved: [
+          {
+            friendId,
+            counterpartyUserId: cpUserId,
+            contactId: null,
+            name: cpName,
+            email: cpEmail,
+            phone: null,
+            currentNets: {},
+            amountMinor: body.amount,
+          },
+        ],
+      });
 
-      await db.transaction(async (tx) => {
-        await tx.insert(loans).values({
-          id,
-          lenderUserId,
-          borrowerUserId,
-          lenderName,
-          borrowerName,
-          lenderEmail,
-          borrowerEmail,
-          createdBy: userId,
-          currency: body.currency,
-          principal: body.amount,
-          forgivenMinor: 0,
+      const entry = created.tab.entries[0]!;
+      return {
+        status: 201,
+        body: {
+          id: entry.ledgerEntryId,
+          quickTabId: created.tab.id,
           tag,
-          note,
-          date,
-          dueDate: null,
-          confirmedByCounterparty: true,
-          status: "active",
-          confirmTokenHash: null,
-          createdAt: now,
-          updatedAt: now,
-          deletedAt: null,
-        });
-        await tx.insert(loanEvents).values({
-          id: newId(),
-          loanId: id,
-          actorId: userId,
-          type: "quick_tab_created",
-          data: { tag, amount: body.amount, currency: body.currency, counterpartyName: cpName },
-          createdAt: now,
-        });
-      });
-
-      publishSyncEvent([userId, ...(cpUserId ? [cpUserId] : [])], {
-        kind: "friend",
-        resourceId: cpUserId ? `u:${cpUserId}` : undefined,
-        action: "FRIEND_BALANCE_UPDATED",
-      });
-      return { status: 201, body: { id, tag, note } };
+          note: note ?? QUICK_TAB_LABELS[tag] ?? "Quick Tab",
+        },
+      };
     });
 
     return c.json(res.body, res.status as 201);

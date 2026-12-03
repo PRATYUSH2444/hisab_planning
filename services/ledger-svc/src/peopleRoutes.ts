@@ -45,8 +45,9 @@ import { and, desc, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import type { Hono } from "hono";
 import { DAY_MS, loadLoansForUser, loadViewerFriendContext, runWithIdempotency } from "./friendMoney";
 import { ensureCanonicalPublicLink } from "./publicLinkHelpers";
+import { getQuickTabMetaForFriend, normalizeQuickCategory } from "./quickTabs";
 
-const QUICK_TAG_SET = new Set<string>(QUICK_TAB_TAGS);
+const QUICK_TAG_SET = new Set<string>([...QUICK_TAB_TAGS, "food"]);
 const NUDGE_CAP_7D = 3;
 
 function todayIsoDate(): string {
@@ -170,13 +171,22 @@ function buildBreakdownItems(
     });
   }
 
+  const quickByCurrency = new Map<string, { netMinor: number; count: number; firstLoanId: string }>();
+
   for (const l of friend.loans) {
     if (!l.confirmed || l.status === "rejected" || l.status === "deleted" || l.netMinor === 0) continue;
     const isChai = Boolean(l.tag && QUICK_TAG_SET.has(l.tag));
+    if (isChai) {
+      const cur = quickByCurrency.get(l.currency) ?? { netMinor: 0, count: 0, firstLoanId: l.loanId };
+      cur.netMinor += l.netMinor;
+      cur.count += 1;
+      quickByCurrency.set(l.currency, cur);
+      continue;
+    }
     items.push({
       id: `loan:${l.loanId}`,
-      kind: isChai ? "chai" : "udhaar",
-      title: l.note || (isChai ? "Chai Tab" : "Udhaar"),
+      kind: "udhaar",
+      title: l.note || "Udhaar",
       subtitle: l.dueDate ? `Due ${l.dueDate}` : null,
       currency: l.currency,
       amountMinor: l.netMinor,
@@ -186,6 +196,25 @@ function buildBreakdownItems(
       confirmed: l.confirmed,
       status: l.status,
       tag: l.tag ?? null,
+    });
+  }
+
+  for (const [cur, qt] of quickByCurrency.entries()) {
+    if (qt.count === 0) continue;
+    items.push({
+      id: `quicktabs:${cur}`,
+      kind: "chai",
+      title: "Quick Tabs",
+      subtitle: `${qt.count} ${qt.count === 1 ? "Quick Tab" : "Quick Tabs"}`,
+      currency: cur,
+      amountMinor: qt.netMinor,
+      refId: qt.firstLoanId,
+      linkTo: `/friends/${encodeURIComponent(friend.friendKey)}?tab=quicktabs`,
+      dueDate: null,
+      confirmed: true,
+      status: "active",
+      tag: "chai",
+      count: qt.count,
     });
   }
 
@@ -419,11 +448,22 @@ async function buildPeopleActivity(
       const canDelete = (!row.confirmedByCounterparty && row.createdBy === userId) || remainingMinor === 0;
       const key = `loan:${row.id}`;
       seenKeys.add(key);
+      let qtTitle = row.note || (isChai ? "Quick Tab" : "Udhaar");
+      if (isChai) {
+        const cat = normalizeQuickCategory(row.tag);
+        const actorLabel = row.createdBy === userId ? "You" : friend.name.split(" ")[0] || friend.name;
+        const amtText = formatMoney(row.principal, row.currency, "en");
+        qtTitle = `${actorLabel} logged ${amtText} ${cat}`;
+      }
       items.push({
         id: key,
         type: isChai ? "chai" : "udhaar",
-        title: row.note || (isChai ? "Chai Tab" : "Udhaar"),
-        subtitle: row.confirmedByCounterparty ? null : "Awaiting confirmation",
+        title: qtTitle,
+        subtitle: row.confirmedByCounterparty
+          ? isChai && row.note && row.note.toLowerCase() !== normalizeQuickCategory(row.tag)
+            ? row.note
+            : null
+          : "Awaiting confirmation",
         currency: row.currency,
         amountMinor: isLender ? row.principal : -row.principal,
         createdAt: row.createdAt,
@@ -433,6 +473,7 @@ async function buildPeopleActivity(
         linkTo: `/loans/${row.id}`,
         editable: !row.confirmedByCounterparty || row.status === "active",
         deletable: canDelete,
+        category: isChai ? normalizeQuickCategory(row.tag) : null,
       });
     }
   }
@@ -562,12 +603,6 @@ export function mountPeopleRoutes(app: Hono<ServiceEnv>) {
     const f = ctx.aggregated.find((item) => item.friendKey === key);
     if (!f) throw new ApiError(404, "not_found");
 
-    const [{ link, contact }, activityItems] = await Promise.all([
-      resolveFriendMeta(db, userId, key),
-      buildPeopleActivity(db, userId, f, ctx),
-    ]);
-
-    const breakdown = buildBreakdownItems(f);
     const netEntries = Object.entries(f.nets);
     const primaryEntry =
       netEntries.find(([cur]) => cur === ctx.viewer.currency) ??
@@ -577,8 +612,34 @@ export function mountPeopleRoutes(app: Hono<ServiceEnv>) {
     const primaryAmountMinor = primaryEntry[1];
     const direction = primaryAmountMinor > 0 ? "owed" : primaryAmountMinor < 0 ? "owe" : "settled";
 
+    const [{ link, contact }, activityItems, quickTabMeta] = await Promise.all([
+      resolveFriendMeta(db, userId, key),
+      buildPeopleActivity(db, userId, f, ctx),
+      getQuickTabMetaForFriend({
+        viewerUserId: userId,
+        friendKey: key,
+        primaryCurrency,
+        friendLoans: f.loans,
+      }),
+    ]);
+
+    const breakdown = buildBreakdownItems(f);
+    for (const item of activityItems) {
+      if (item.refType === "loan") {
+        const meta = quickTabMeta.entryMetaByLoanId.get(item.refId);
+        if (meta) {
+          item.quickTabId = meta.quickTabId;
+          item.quickTabEntryId = meta.entryId;
+          item.category = meta.category;
+          item.disputeStatus = meta.disputeStatus;
+          item.disputeReason = meta.disputeReason;
+          item.canDispute = meta.canDispute;
+        }
+      }
+    }
+
     const groupsCount = breakdown.filter((b) => b.kind === "group").length;
-    const chaiCount = breakdown.filter((b) => b.kind === "chai").length;
+    const chaiCount = quickTabMeta.stats.count;
     const udhaarItemsCount = f.loans.filter((l) => !(l.tag && QUICK_TAG_SET.has(l.tag))).length;
     const udhaarActiveCount = breakdown.filter((b) => b.kind === "udhaar").length;
 
@@ -654,6 +715,7 @@ export function mountPeopleRoutes(app: Hono<ServiceEnv>) {
         canRemove: outstandingCount === 0,
         outstandingCount,
       },
+      quickTabStats: quickTabMeta.stats,
     };
     return c.json<PeopleSummary>(summary);
   });
@@ -680,7 +742,28 @@ export function mountPeopleRoutes(app: Hono<ServiceEnv>) {
     const f = ctx.aggregated.find((item) => item.friendKey === key);
     if (!f) throw new ApiError(404, "not_found");
 
-    let list = await buildPeopleActivity(db, userId, f, ctx);
+    let [list, quickTabMeta] = await Promise.all([
+      buildPeopleActivity(db, userId, f, ctx),
+      getQuickTabMetaForFriend({
+        viewerUserId: userId,
+        friendKey: key,
+        primaryCurrency: ctx.viewer.currency,
+        friendLoans: f.loans,
+      }),
+    ]);
+    for (const item of list) {
+      if (item.refType === "loan") {
+        const meta = quickTabMeta.entryMetaByLoanId.get(item.refId);
+        if (meta) {
+          item.quickTabId = meta.quickTabId;
+          item.quickTabEntryId = meta.entryId;
+          item.category = meta.category;
+          item.disputeStatus = meta.disputeStatus;
+          item.disputeReason = meta.disputeReason;
+          item.canDispute = meta.canDispute;
+        }
+      }
+    }
     if (typeFilter && typeFilter !== "all") {
       list = list.filter((it) => it.type === typeFilter);
     }

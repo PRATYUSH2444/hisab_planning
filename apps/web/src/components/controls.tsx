@@ -187,7 +187,7 @@ export function SegmentedControl<T extends string>({
             aria-selected={active}
             onClick={() => onChange(o.value)}
             className={cn(
-              "inline-flex min-h-10 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[10px] px-1.5 text-xs font-bold transition duration-150",
+              "inline-flex min-h-11 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[10px] px-1.5 text-xs font-bold transition duration-150",
               active ? "bg-ink text-canvas shadow-card" : "text-muted hover:text-ink",
             )}
           >
@@ -359,6 +359,70 @@ export function Chip({ selected, onClick, children }: { selected: boolean; onCli
 export const inputBase =
   "rounded-md border border-line bg-surface px-3.5 py-3 text-base text-ink placeholder:text-muted/70 focus:border-ink focus:outline-none focus:ring-2 focus:ring-line";
 export const inputClass = `${inputBase} w-full`;
+
+export function AmountField({
+  id,
+  label,
+  symbol,
+  value,
+  onChange,
+  inputMode = "numeric",
+  autoFocus = false,
+  placeholder = "0",
+  compact = false,
+  ariaLabel,
+}: {
+  id?: string;
+  label?: string;
+  symbol: string;
+  value: string;
+  onChange: (next: string) => void;
+  inputMode?: "numeric" | "decimal";
+  autoFocus?: boolean;
+  placeholder?: string;
+  compact?: boolean;
+  ariaLabel?: string;
+}) {
+  return (
+    <div className="min-w-0">
+      {label && (
+        <label htmlFor={id} className="mb-1 block text-[12px] font-semibold uppercase leading-4 tracking-[0.06em] text-muted">
+          {label}
+        </label>
+      )}
+      <div
+        className={cn(
+          "flex items-baseline gap-2 border-b border-line pb-1.5 focus-within:border-ink transition-colors",
+          compact && "pb-1",
+        )}
+      >
+        <span
+          aria-hidden="true"
+          className={cn(
+            "num shrink-0 font-bold text-muted",
+            compact ? "text-base" : "text-[28px] leading-[34px]",
+          )}
+        >
+          {symbol}
+        </span>
+        <input
+          id={id}
+          type="text"
+          inputMode={inputMode}
+          autoFocus={autoFocus}
+          aria-label={ariaLabel ?? label}
+          placeholder={placeholder}
+          value={value}
+          onChange={(e) => onChange(e.target.value.replace(/[^\d.,]/g, ""))}
+          className={cn(
+            "num min-w-0 w-full bg-transparent text-ink placeholder:text-muted/40 focus:outline-none",
+            compact ? "min-h-11 text-lg font-bold" : "min-h-12 text-[40px] font-extrabold leading-[44px] tracking-tight",
+          )}
+        />
+      </div>
+    </div>
+  );
+}
 
 export function Field({ label, children, htmlFor }: { label: string; children: ReactNode; htmlFor?: string }) {
   return (

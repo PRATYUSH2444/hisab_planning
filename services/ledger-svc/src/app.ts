@@ -16,6 +16,7 @@ import { mountFinalFeaturesRoutes } from "./finalFeatures";
 import { mountFriendMoneyRoutes, runWithIdempotency } from "./friendMoney";
 import { emitFriendBalanceUpdated, mountPeopleRoutes } from "./peopleRoutes";
 import { mountPhase5Routes } from "./phase5";
+import { mountQuickTabRoutes } from "./quickTabs";
 import {
   createSignedReceiptUrl,
   deleteReceiptNow,
@@ -586,6 +587,7 @@ export function createLedgerApp() {
   });
 
   mountFriendMoneyRoutes(app);
+  mountQuickTabRoutes(app);
   mountPeopleRoutes(app);
   mountPhase5Routes(app);
   mountFinalFeaturesRoutes(app);

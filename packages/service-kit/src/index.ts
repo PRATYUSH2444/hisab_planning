@@ -1,6 +1,6 @@
 import type { Context } from "hono";
 import { Hono } from "hono";
-import type { ZodType } from "zod";
+import type { ZodType, ZodTypeDef } from "zod";
 import type { User } from "@hisab/contracts";
 
 export type ServiceEnv = {
@@ -33,7 +33,7 @@ export async function sha256(text: string): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export async function readBody<T>(c: Context, schema: ZodType<T>): Promise<T> {
+export async function readBody<T>(c: Context, schema: ZodType<T, ZodTypeDef, unknown>): Promise<T> {
   const raw: unknown = await c.req.json().catch(() => null);
   const parsed = schema.safeParse(raw);
   if (!parsed.success) throw new ApiError(400, "invalid_input");

@@ -33,6 +33,15 @@ export type PinTag = (typeof PIN_TAGS)[number];
 export const QUICK_TAB_TAGS = ["chai", "auto", "snacks", "lunch", "other"] as const;
 export type QuickTabTag = (typeof QUICK_TAB_TAGS)[number];
 
+export const QUICK_TAB_CATEGORIES = ["chai", "food", "auto", "snacks", "other"] as const;
+export type QuickTabCategory = (typeof QUICK_TAB_CATEGORIES)[number];
+
+export const QUICK_TAB_DIRECTIONS = ["i_paid", "they_paid"] as const;
+export type QuickTabDirection = (typeof QUICK_TAB_DIRECTIONS)[number];
+
+export const QUICK_TAB_SOURCES = ["sheet", "friend_detail", "repeat", "people"] as const;
+export type QuickTabSource = (typeof QUICK_TAB_SOURCES)[number];
+
 export interface SplitPreset {
   id: string;
   name: string;
@@ -1098,6 +1107,7 @@ export interface PeopleBreakdownItem {
   confirmed: boolean;
   status: string;
   tag: string | null;
+  count?: number;
 }
 
 export interface PeopleActivityItem {
@@ -1115,6 +1125,12 @@ export interface PeopleActivityItem {
   linkTo: string | null;
   editable: boolean;
   deletable: boolean;
+  quickTabId?: string | null;
+  quickTabEntryId?: string | null;
+  category?: QuickTabCategory | null;
+  disputeStatus?: "none" | "disputed" | "resolved" | null;
+  disputeReason?: string | null;
+  canDispute?: boolean;
 }
 
 export interface PeopleUdhaarItem {
@@ -1183,6 +1199,14 @@ export interface PeopleSummary {
     canRemove: boolean;
     outstandingCount: number;
   };
+  quickTabStats?: {
+    count: number;
+    count30d: number;
+    theyOweMinor: number;
+    youOweMinor: number;
+    netMinor: number;
+    currency: string;
+  };
 }
 
 export const PEOPLE_SETTLE_MODES = ["single", "net_all", "partial"] as const;
@@ -1229,6 +1253,218 @@ export const peopleBaariApplyInputSchema = z.object({
   idempotencyKey: z.string().min(6).max(120).optional(),
 });
 export type PeopleBaariApplyInput = z.infer<typeof peopleBaariApplyInputSchema>;
+
+// ---------------------------------------------------------------------------
+// Quick Tab (Final Spec) Contracts
+// ---------------------------------------------------------------------------
+
+const emptyToNull = (v: unknown) => (typeof v === "string" && v.trim() === "" ? null : v);
+
+export const quickTabCategorySchema = z
+  .enum(["chai", "food", "auto", "snacks", "other", "lunch"])
+  .transform((v): QuickTabCategory => (v === "lunch" ? "food" : v));
+
+export const quickTabNewFriendSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  phone: z.preprocess(emptyToNull, z.string().trim().max(30).nullable().optional()),
+  email: z.preprocess(emptyToNull, z.string().trim().email().max(160).nullable().optional()),
+});
+
+export const quickTabEntryInputSchema = z
+  .object({
+    entryId: z.string().min(1).max(80).optional(),
+    friendId: z.string().trim().min(1).max(180).optional(),
+    newFriend: quickTabNewFriendSchema.optional(),
+    amountMinor: minorAmountSchema.optional(),
+    amount_minor: minorAmountSchema.optional(),
+  })
+  .transform((val, ctx) => {
+    const amountMinor = val.amountMinor ?? val.amount_minor;
+    if (amountMinor === undefined || amountMinor <= 0) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "invalid_amount" });
+      return z.NEVER;
+    }
+    const hasId = Boolean(val.friendId);
+    const hasNew = Boolean(val.newFriend);
+    if (hasId === hasNew) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "invalid_friend" });
+      return z.NEVER;
+    }
+    return {
+      entryId: val.entryId,
+      friendId: val.friendId,
+      newFriend: val.newFriend,
+      amountMinor,
+    };
+  });
+
+export const quickTabCreateInputSchema = z.object({
+  direction: z.enum(QUICK_TAB_DIRECTIONS),
+  category: quickTabCategorySchema.default("chai"),
+  currency: currencySchema.default("INR"),
+  note: z.preprocess(emptyToNull, z.string().trim().max(120).nullable().optional()),
+  source: z.enum(QUICK_TAB_SOURCES).default("sheet"),
+  entries: z.array(quickTabEntryInputSchema).min(1).max(10),
+  idempotencyKey: z.string().min(6).max(120).optional(),
+});
+
+export const quickTabPreviewInputSchema = z.object({
+  direction: z.enum(QUICK_TAB_DIRECTIONS),
+  category: quickTabCategorySchema.default("chai"),
+  currency: currencySchema.default("INR"),
+  entries: z.array(quickTabEntryInputSchema).min(1).max(10),
+});
+
+export const quickTabPatchInputSchema = z.object({
+  direction: z.enum(QUICK_TAB_DIRECTIONS).optional(),
+  category: quickTabCategorySchema.optional(),
+  note: z.preprocess(emptyToNull, z.string().trim().max(120).nullable().optional()),
+  entries: z.array(quickTabEntryInputSchema).min(1).max(10).optional(),
+});
+
+export const quickTabDisputeInputSchema = z.object({
+  reason: z.preprocess(emptyToNull, z.string().trim().max(160).nullable().optional()),
+});
+
+export interface QuickTabCreatePayload {
+  direction: QuickTabDirection;
+  category: QuickTabCategory;
+  currency?: string;
+  note?: string | null;
+  source?: QuickTabSource;
+  entries: Array<{
+    friendId?: string;
+    newFriend?: { name: string; phone?: string | null; email?: string | null };
+    amountMinor?: number;
+    amount_minor?: number;
+  }>;
+  idempotencyKey?: string;
+}
+
+export interface QuickTabPreviewPayload {
+  direction: QuickTabDirection;
+  category?: QuickTabCategory;
+  currency?: string;
+  entries: Array<{
+    friendId?: string;
+    newFriend?: { name: string; phone?: string | null; email?: string | null };
+    amountMinor?: number;
+    amount_minor?: number;
+  }>;
+}
+
+export interface QuickTabPatchPayload {
+  direction?: QuickTabDirection;
+  category?: QuickTabCategory;
+  note?: string | null;
+  entries?: Array<{
+    entryId?: string;
+    friendId?: string;
+    newFriend?: { name: string; phone?: string | null; email?: string | null };
+    amountMinor?: number;
+    amount_minor?: number;
+  }>;
+}
+
+export interface QuickTabFriendNet {
+  friendId: string;
+  friendName: string;
+  addedMinor: number;
+  currentNetMinor: number;
+  resultingNetMinor: number;
+  currency: string;
+  onHisab: boolean;
+  phone: string | null;
+}
+
+export interface QuickTabPreviewResponse {
+  totalMinor: number;
+  currency: string;
+  direction: QuickTabDirection;
+  friends: QuickTabFriendNet[];
+}
+
+export interface QuickTabEntryDetail {
+  id: string;
+  quickTabId: string;
+  friendId: string;
+  counterpartyUserId: string | null;
+  friendName: string;
+  amountMinor: number;
+  ledgerEntryId: string;
+  disputeStatus: "none" | "disputed" | "resolved";
+  disputeReason: string | null;
+  disputedAt: number | null;
+  canDispute: boolean;
+  remainingMinor: number;
+  settled: boolean;
+  createdAt: number;
+}
+
+export interface QuickTabRecord {
+  id: string;
+  ownerId: string;
+  isOwner: boolean;
+  direction: QuickTabDirection;
+  viewerDirection: QuickTabDirection;
+  category: QuickTabCategory;
+  currency: string;
+  note: string | null;
+  totalMinor: number;
+  source: QuickTabSource | "legacy";
+  createdAt: number;
+  updatedAt: number;
+  deletedAt: number | null;
+  canEdit: boolean;
+  canDelete: boolean;
+  isLegacy?: boolean;
+  entries: QuickTabEntryDetail[];
+}
+
+export interface QuickTabCreateResponse {
+  tab: QuickTabRecord;
+  friendNets: QuickTabFriendNet[];
+}
+
+export interface QuickTabSuggestions {
+  lastDirection: QuickTabDirection;
+  lastCategory: QuickTabCategory;
+  smartAmountsMinor: number[];
+  repeatLast: {
+    quickTabId: string;
+    direction: QuickTabDirection;
+    category: QuickTabCategory;
+    currency: string;
+    note: string | null;
+    createdAt: number;
+    entries: Array<{
+      friendId: string;
+      friendName: string;
+      amountMinor: number;
+    }>;
+  } | null;
+  monthlyRecap: {
+    month: string;
+    currency: string;
+    topCategory: QuickTabCategory;
+    topCategoryTotalMinor: number;
+    totalMinor: number;
+    count: number;
+    byCategory: Record<QuickTabCategory, number>;
+  } | null;
+  settlePrompt: {
+    friendId: string;
+    friendName: string;
+    count30d: number;
+    netMinor: number;
+    currency: string;
+  } | null;
+  groupPrompt: {
+    friendIds: string[];
+    friendNames: string[];
+    coCount30d: number;
+  } | null;
+}
 
 
 

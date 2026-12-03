@@ -479,10 +479,45 @@ CREATE TABLE IF NOT EXISTS friend_activity (
   deleted_at BIGINT
 );
 CREATE INDEX IF NOT EXISTS friend_activity_owner_friend_idx ON friend_activity(owner_id, friend_key, created_at);
+CREATE TABLE IF NOT EXISTS quick_tabs (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES users(id),
+  direction TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'chai',
+  currency TEXT NOT NULL DEFAULT 'INR',
+  note TEXT,
+  total_minor BIGINT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'sheet',
+  idempotency_key TEXT NOT NULL,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL,
+  deleted_at BIGINT
+);
+CREATE INDEX IF NOT EXISTS quick_tabs_owner_created_idx ON quick_tabs(owner_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS quick_tabs_owner_idem_uq ON quick_tabs(owner_id, idempotency_key);
+CREATE TABLE IF NOT EXISTS quick_tab_entries (
+  id TEXT PRIMARY KEY,
+  quick_tab_id TEXT NOT NULL REFERENCES quick_tabs(id),
+  owner_id TEXT NOT NULL REFERENCES users(id),
+  friend_id TEXT NOT NULL,
+  counterparty_user_id TEXT,
+  contact_id TEXT,
+  friend_name_snapshot TEXT NOT NULL,
+  amount_minor BIGINT NOT NULL,
+  ledger_entry_id TEXT NOT NULL REFERENCES loans(id),
+  dispute_status TEXT NOT NULL DEFAULT 'none',
+  dispute_reason TEXT,
+  disputed_at BIGINT,
+  deleted_at BIGINT,
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS quick_tab_entries_friend_idx ON quick_tab_entries(friend_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS quick_tab_entries_tab_idx ON quick_tab_entries(quick_tab_id);
+CREATE INDEX IF NOT EXISTS quick_tab_entries_ledger_idx ON quick_tab_entries(ledger_entry_id);
 `;
 
 // Increment whenever DDL above changes so existing Postgres databases apply the update once.
-const PG_SCHEMA_VERSION = 1;
+const PG_SCHEMA_VERSION = 2;
 
 async function ensurePgSchema(sql: postgres.Sql): Promise<void> {
   const existing = await sql<{ tbl: string | null }[]>`SELECT to_regclass('public._hisab_schema_meta') AS tbl`;

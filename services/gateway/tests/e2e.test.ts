@@ -1496,4 +1496,206 @@ describe("Hisab Microservices E2E", () => {
     expect(sumAfter.body.direction).toBe("settled");
     expect((await U1("DELETE", `/people/${fKey}`)).status).toBe(200);
   }, 30_000);
+
+  it("Quick Tab (Final Spec) end-to-end: Examples A-D, preview, idempotency, security, edit, undo guard, dispute & suggestions", async () => {
+    const tag = `${Date.now()}_qt`;
+    const U1 = makeClient();
+    const U2 = makeClient();
+    const S1 = makeClient();
+    const D1 = makeClient();
+    const A1 = makeClient();
+    const u1 = await login(U1, `qt1_${tag}@test.hisab`);
+    const u2 = await login(U2, `qt2_${tag}@test.hisab`);
+    const stranger = await login(S1, `qt_stranger_${tag}@test.hisab`);
+    const dhruv = await login(D1, `qt_dhruv_${tag}@test.hisab`);
+    const anmol = await login(A1, `qt_anmol_${tag}@test.hisab`);
+    await U1("PATCH", "/me", { name: "Pratyush" });
+    await U2("PATCH", "/me", { name: "Chanda Singh" });
+    await D1("PATCH", "/me", { name: "Dhruv" });
+    await A1("PATCH", "/me", { name: "Anmol" });
+
+    // Add Chanda, Dhruv, Anmol as Pratyush's contacts; keep Stranger unlinked
+    await U1("POST", "/ledger/contacts", { name: "Chanda Singh", email: `qt2_${tag}@test.hisab` });
+    await U1("POST", "/ledger/contacts", { name: "Dhruv", email: `qt_dhruv_${tag}@test.hisab` });
+    await U1("POST", "/ledger/contacts", { name: "Anmol", email: `qt_anmol_${tag}@test.hisab` });
+
+    const chandaKey = `u:${u2.id}`;
+    const dhruvKey = `u:${dhruv.id}`;
+    const anmolKey = `u:${anmol.id}`;
+
+    // Tampered / invalid requests rejected
+    expect(
+      (await U1("POST", "/quick-tabs", {
+        direction: "i_paid",
+        category: "chai",
+        currency: "INR",
+        entries: [{ friendId: chandaKey, amount_minor: 0 }],
+      })).status,
+    ).toBe(400);
+    expect(
+      (await U1("POST", "/quick-tabs", {
+        direction: "i_paid",
+        category: "chai",
+        currency: "INR",
+        entries: [{ friendId: `u:${stranger.id}`, amount_minor: 2000 }],
+      })).status,
+    ).toBe(403);
+    expect(
+      (await U1("POST", "/quick-tabs", {
+        direction: "i_paid",
+        category: "chai",
+        currency: "INR",
+        entries: Array.from({ length: 11 }, () => ({ friendId: chandaKey, amount_minor: 100 })),
+      })).status,
+    ).toBe(400);
+
+    // Preview does not mutate balance
+    const prevRes = await U1("POST", "/quick-tabs/preview", {
+      direction: "i_paid",
+      category: "chai",
+      currency: "INR",
+      entries: [{ friendId: chandaKey, amount_minor: 2000 }],
+    });
+    expect(prevRes.status).toBe(200);
+    expect(prevRes.body.friends[0].resultingNetMinor).toBe(2000);
+
+    // Example A: ₹20 chai i_paid + idempotent replay
+    const idemA = `qt_idem_a_${tag}`;
+    const tabA1 = await U1("POST", "/quick-tabs", {
+      direction: "i_paid",
+      category: "chai",
+      currency: "INR",
+      entries: [{ friendId: chandaKey, amount_minor: 2000 }],
+      idempotencyKey: idemA,
+    });
+    const tabA2 = await U1("POST", "/quick-tabs", {
+      direction: "i_paid",
+      category: "chai",
+      currency: "INR",
+      entries: [{ friendId: chandaKey, amount_minor: 2000 }],
+      idempotencyKey: idemA,
+    });
+    expect(tabA1.status).toBe(201);
+    expect(tabA2.body.tab.id).toBe(tabA1.body.tab.id);
+    expect(tabA1.body.friendNets[0].resultingNetMinor).toBe(2000);
+
+    // Example B & C: -₹40 auto, +₹50 snacks -> net ₹30; count 3, they owe ₹70 (7000), you owe ₹40 (4000), net ₹30 (3000)
+    const tabB = await U1("POST", "/quick-tabs", {
+      direction: "they_paid",
+      category: "auto",
+      currency: "INR",
+      entries: [{ friendId: chandaKey, amount_minor: 4000 }],
+    });
+    expect(tabB.status).toBe(201);
+    expect(tabB.body.friendNets[0].resultingNetMinor).toBe(-2000);
+
+    const tabC = await U1("POST", "/quick-tabs", {
+      direction: "i_paid",
+      category: "snacks",
+      currency: "INR",
+      entries: [{ friendId: chandaKey, amount_minor: 5000 }],
+    });
+    expect(tabC.status).toBe(201);
+    expect(tabC.body.friendNets[0].resultingNetMinor).toBe(3000);
+
+    const chandaSum = await U1("GET", `/people/${encodeURIComponent(chandaKey)}/summary`);
+    expect(chandaSum.status).toBe(200);
+    expect(chandaSum.body.primaryAmountMinor).toBe(3000);
+    expect(chandaSum.body.quickTabStats).toMatchObject({
+      count: 3,
+      theyOweMinor: 7000,
+      youOweMinor: 4000,
+      netMinor: 3000,
+    });
+
+    // Chanda (counterparty) can see Quick Tab and dispute within 48h without blocking balance
+    const chandaList = await U2("GET", `/quick-tabs?friendId=${encodeURIComponent(`u:${u1.id}`)}`);
+    expect(chandaList.status).toBe(200);
+    const targetEntry = tabC.body.tab.entries[0];
+    expect(chandaList.body.items.some((t: any) => t.id === tabC.body.tab.id)).toBe(true);
+    const dispRes = await U2("POST", `/quick-tabs/${tabC.body.tab.id}/entries/${targetEntry.id}/dispute`, {
+      reason: "Wasn't there",
+    });
+    expect(dispRes.status).toBe(200);
+    expect(dispRes.body.disputeStatus).toBe("disputed");
+    const chandaSumAfterDispute = await U1("GET", `/people/${encodeURIComponent(chandaKey)}/summary`);
+    expect(chandaSumAfterDispute.body.primaryAmountMinor).toBe(3000);
+
+    // Example D: multi-friend + inline newFriend (Sunny 20, Dhruv 120, Anmol 20)
+    const tabD = await U1("POST", "/quick-tabs", {
+      direction: "i_paid",
+      category: "food",
+      currency: "INR",
+      entries: [
+        { newFriend: { name: "Sunny", phone: "+919876543210" }, amount_minor: 2000 },
+        { friendId: dhruvKey, amount_minor: 12000 },
+        { friendId: anmolKey, amount_minor: 2000 },
+      ],
+    });
+    expect(tabD.status).toBe(201);
+    expect(tabD.body.tab.totalMinor).toBe(16000);
+    expect(tabD.body.friendNets).toHaveLength(3);
+
+    // PATCH rewrites direction & amount atomically
+    const sunnyFriendId = tabD.body.tab.entries.find((e: any) => e.friendName === "Sunny").friendId;
+    const patchRes = await U1("PATCH", `/quick-tabs/${tabB.body.tab.id}`, {
+      direction: "i_paid",
+      entries: [{ friendId: chandaKey, amount_minor: 1000 }],
+    });
+    expect(patchRes.status).toBe(200);
+    // Previously +20 -40 +50 = +30. Replacing -40 with +10 makes net +20 +10 +50 = +80 (8000)
+    const afterPatchSum = await U1("GET", `/people/${encodeURIComponent(chandaKey)}/summary`);
+    expect(afterPatchSum.body.primaryAmountMinor).toBe(8000);
+
+    // Delete + Restore works, then Settle-in-between blocks Restore
+    const delC = await U1("DELETE", `/quick-tabs/${tabC.body.tab.id}`);
+    expect(delC.status).toBe(200);
+    expect((await U1("GET", `/people/${encodeURIComponent(chandaKey)}/summary`)).body.primaryAmountMinor).toBe(3000);
+    expect((await U1("POST", `/quick-tabs/${tabC.body.tab.id}/restore`)).status).toBe(200);
+    expect((await U1("GET", `/people/${encodeURIComponent(chandaKey)}/summary`)).body.primaryAmountMinor).toBe(8000);
+
+    // Delete tabC, settle Chanda completely, then attempt restore -> 409 restore_blocked_after_settle
+    expect((await U1("DELETE", `/quick-tabs/${tabC.body.tab.id}`)).status).toBe(200);
+    expect(
+      (await U1("POST", `/people/${encodeURIComponent(chandaKey)}/settle`, {
+        mode: "net_all",
+        currency: "INR",
+        method: "upi",
+      })).status,
+    ).toBe(201);
+    const blockedRestore = await U1("POST", `/quick-tabs/${tabC.body.tab.id}/restore`);
+    expect(blockedRestore.status).toBe(409);
+    expect(blockedRestore.body.error).toBe("restore_blocked_after_settle");
+
+    // Create 2 more 3-friend tabs & 3 more Sunny tabs to verify groupPrompt + settlePrompt + monthlyRecap
+    for (let i = 0; i < 4; i += 1) {
+      await U1("POST", "/quick-tabs", {
+        direction: "i_paid",
+        category: "chai",
+        currency: "INR",
+        entries: [{ friendId: sunnyFriendId, amount_minor: 2000 }],
+      });
+    }
+    for (let i = 0; i < 2; i += 1) {
+      await U1("POST", "/quick-tabs", {
+        direction: "i_paid",
+        category: "chai",
+        currency: "INR",
+        entries: [
+          { friendId: sunnyFriendId, amount_minor: 2000 },
+          { friendId: dhruvKey, amount_minor: 2000 },
+          { friendId: anmolKey, amount_minor: 2000 },
+        ],
+      });
+    }
+    const sugRes = await U1("GET", `/quick-tabs/suggestions?friendId=${encodeURIComponent(sunnyFriendId)}&category=chai`);
+    expect(sugRes.status).toBe(200);
+    expect(sugRes.body.smartAmountsMinor[0]).toBe(2000);
+    expect(sugRes.body.repeatLast).toBeTruthy();
+    expect(sugRes.body.monthlyRecap.topCategoryTotalMinor).toBeGreaterThan(0);
+    expect(sugRes.body.settlePrompt.friendId).toBe(sunnyFriendId);
+    expect(sugRes.body.settlePrompt.count30d).toBeGreaterThanOrEqual(5);
+    expect(sugRes.body.groupPrompt.friendIds.length).toBeGreaterThanOrEqual(3);
+    expect(sugRes.body.groupPrompt.coCount30d).toBeGreaterThanOrEqual(3);
+  }, 30_000);
 });

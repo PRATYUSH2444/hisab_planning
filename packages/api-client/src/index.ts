@@ -47,7 +47,15 @@ import type {
   PublicLinkSummary,
   PublicLoanDetail,
   PublicPayDetail,
+  QuickTabCategory,
+  QuickTabCreatePayload,
+  QuickTabCreateResponse,
   QuickTabInput,
+  QuickTabPatchPayload,
+  QuickTabPreviewPayload,
+  QuickTabPreviewResponse,
+  QuickTabRecord,
+  QuickTabSuggestions,
   RecurringBill,
   RecurringBillInput,
   ReminderTone,
@@ -100,6 +108,9 @@ export const queryClient = new QueryClient({
 });
 
 export async function api<T>(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", path: string, body?: unknown): Promise<T> {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    throw new ApiError(0, "offline");
+  }
   const headers: Record<string, string> = {};
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
@@ -260,6 +271,8 @@ function refresh(tripId?: string) {
     queryClient.invalidateQueries({ queryKey: ["mySpend"] }),
     queryClient.invalidateQueries({ queryKey: ["loans"] }),
     queryClient.invalidateQueries({ queryKey: ["loan"] }),
+    queryClient.invalidateQueries({ queryKey: ["quickTabs"] }),
+    queryClient.invalidateQueries({ queryKey: ["quickTabSuggestions"] }),
     queryClient.invalidateQueries({ queryKey: ["today"] }),
     queryClient.invalidateQueries({ queryKey: ["publicLinks"] }),
     tripId ? queryClient.invalidateQueries({ queryKey: ["trip", tripId] }) : null,
@@ -1302,6 +1315,9 @@ export function subscribeRealtimeSync(onEvent?: (ev: SyncEventPayload) => void):
       void queryClient.invalidateQueries({ queryKey: ["friendDetail"] });
       void queryClient.invalidateQueries({ queryKey: ["people"] });
       void queryClient.invalidateQueries({ queryKey: ["loans"] });
+      void queryClient.invalidateQueries({ queryKey: ["quickTabs"] });
+      void queryClient.invalidateQueries({ queryKey: ["quickTabSuggestions"] });
+      void queryClient.invalidateQueries({ queryKey: ["contacts"] });
       void queryClient.invalidateQueries({ queryKey: ["activity"] });
     } else if (ev.kind === "notification") {
       void queryClient.invalidateQueries({ queryKey: ["collections"] });
@@ -1579,4 +1595,208 @@ export async function downloadPeopleStatement(friendKey: string, format: "csv" |
   if (!res.ok) throw new ApiError(res.status, "statement_download_failed");
   return res.blob();
 }
+
+// ---------------------------------------------------------------------------
+// Quick Tab (Final Spec) Hooks & Offline Queue
+// ---------------------------------------------------------------------------
+
+const QUICK_TAB_QUEUE_KEY = "hisab_quick_tab_offline_queue_v1";
+
+export interface QueuedQuickTab {
+  localId: string;
+  idempotencyKey: string;
+  payload: QuickTabCreatePayload;
+  friendNames: string[];
+  createdAt: number;
+}
+
+type QueueListener = (items: QueuedQuickTab[]) => void;
+const queueListeners = new Set<QueueListener>();
+
+export function getQueuedQuickTabs(): QueuedQuickTab[] {
+  if (typeof localStorage === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(QUICK_TAB_QUEUE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as QueuedQuickTab[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveQueuedQuickTabs(items: QueuedQuickTab[]) {
+  if (typeof localStorage !== "undefined") {
+    try {
+      localStorage.setItem(QUICK_TAB_QUEUE_KEY, JSON.stringify(items));
+    } catch {}
+  }
+  for (const fn of queueListeners) fn(items);
+}
+
+export function subscribeOfflineQuickTabs(listener: QueueListener): () => void {
+  queueListeners.add(listener);
+  return () => {
+    queueListeners.delete(listener);
+  };
+}
+
+export function enqueueOfflineQuickTab(
+  payload: QuickTabCreatePayload,
+  friendNames: string[],
+): QueuedQuickTab {
+  const idempotencyKey = payload.idempotencyKey ?? makeIdemKey();
+  const item: QueuedQuickTab = {
+    localId: makeIdemKey(),
+    idempotencyKey,
+    payload: { ...payload, idempotencyKey },
+    friendNames,
+    createdAt: Date.now(),
+  };
+  const next = [...getQueuedQuickTabs(), item];
+  saveQueuedQuickTabs(next);
+  return item;
+}
+
+let flushInFlight: Promise<{ synced: number; failed: number }> | null = null;
+
+export async function flushOfflineQuickTabs(): Promise<{ synced: number; failed: number }> {
+  if (flushInFlight) return flushInFlight;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return { synced: 0, failed: getQueuedQuickTabs().length };
+  }
+  const initial = getQueuedQuickTabs();
+  if (initial.length === 0) return { synced: 0, failed: 0 };
+
+  flushInFlight = (async () => {
+    let synced = 0;
+    let failed = 0;
+    let remaining = [...getQueuedQuickTabs()];
+
+    while (remaining.length > 0) {
+      const next = remaining[0]!;
+      try {
+        await api<QuickTabCreateResponse>("POST", "/quick-tabs", {
+          ...next.payload,
+          idempotencyKey: next.idempotencyKey,
+        });
+        remaining = remaining.slice(1);
+        saveQueuedQuickTabs(remaining);
+        synced += 1;
+      } catch (err) {
+        if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+          // Permanent validation/ownership rejection — drop poisoned item so queue doesn't wedge forever
+          remaining = remaining.slice(1);
+          saveQueuedQuickTabs(remaining);
+          failed += 1;
+        } else {
+          failed += remaining.length;
+          break;
+        }
+      }
+    }
+
+    if (synced > 0) {
+      await refresh();
+    }
+    return { synced, failed };
+  })().finally(() => {
+    flushInFlight = null;
+  });
+
+  return flushInFlight;
+}
+
+export function useQuickTabs(opts?: { friendId?: string; cursor?: string; limit?: number; enabled?: boolean }) {
+  const qs = new URLSearchParams();
+  if (opts?.friendId) qs.set("friendId", opts.friendId);
+  if (opts?.cursor) qs.set("cursor", opts.cursor);
+  if (opts?.limit) qs.set("limit", String(opts.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return useQuery({
+    queryKey: ["quickTabs", opts?.friendId ?? "", opts?.cursor ?? "", opts?.limit ?? 20],
+    queryFn: () =>
+      api<{ items: QuickTabRecord[]; nextCursor: string | null; totalCount: number }>("GET", `/quick-tabs${suffix}`),
+    enabled: opts?.enabled ?? true,
+  });
+}
+
+export function useQuickTabSuggestions(opts?: {
+  friendId?: string;
+  category?: QuickTabCategory;
+  currency?: string;
+  enabled?: boolean;
+}) {
+  const qs = new URLSearchParams();
+  if (opts?.friendId) qs.set("friendId", opts.friendId);
+  if (opts?.category) qs.set("category", opts.category);
+  if (opts?.currency) qs.set("currency", opts.currency);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return useQuery({
+    queryKey: ["quickTabSuggestions", opts?.friendId ?? "", opts?.category ?? "", opts?.currency ?? ""],
+    queryFn: () => api<QuickTabSuggestions>("GET", `/quick-tabs/suggestions${suffix}`),
+    enabled: opts?.enabled ?? true,
+  });
+}
+
+export function previewQuickTab(input: QuickTabPreviewPayload): Promise<QuickTabPreviewResponse> {
+  return api<QuickTabPreviewResponse>("POST", "/quick-tabs/preview", input);
+}
+
+export function useCreateQuickTabV2() {
+  return useMutation({
+    mutationFn: (input: QuickTabCreatePayload) =>
+      api<QuickTabCreateResponse>("POST", "/quick-tabs", {
+        ...input,
+        idempotencyKey: input.idempotencyKey ?? makeIdemKey(),
+      }),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useUpdateQuickTab() {
+  return useMutation({
+    mutationFn: ({ id, patch }: { id: string; patch: QuickTabPatchPayload }) =>
+      api<QuickTabRecord>("PATCH", `/quick-tabs/${encodeURIComponent(id)}`, patch),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useDeleteQuickTab() {
+  return useMutation({
+    mutationFn: (id: string) => api<{ ok: boolean; undoUntil: number }>("DELETE", `/quick-tabs/${encodeURIComponent(id)}`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useDeleteQuickTabEntry() {
+  return useMutation({
+    mutationFn: ({ quickTabId, entryId }: { quickTabId: string; entryId: string }) =>
+      api<{ ok: boolean; undoUntil: number }>(
+        "DELETE",
+        `/quick-tabs/${encodeURIComponent(quickTabId)}/entries/${encodeURIComponent(entryId)}`,
+      ),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useRestoreQuickTab() {
+  return useMutation({
+    mutationFn: (id: string) => api<{ ok: boolean }>("POST", `/quick-tabs/${encodeURIComponent(id)}/restore`, {}),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useDisputeQuickTabEntry() {
+  return useMutation({
+    mutationFn: ({ quickTabId, entryId, reason }: { quickTabId: string; entryId: string; reason?: string | null }) =>
+      api<{ ok: boolean; disputeStatus: string; disputedAt: number }>(
+        "POST",
+        `/quick-tabs/${encodeURIComponent(quickTabId)}/entries/${encodeURIComponent(entryId)}/dispute`,
+        { reason: reason ?? null },
+      ),
+    onSuccess: () => refresh(),
+  });
+}
+
 

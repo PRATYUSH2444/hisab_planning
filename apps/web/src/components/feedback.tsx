@@ -260,12 +260,27 @@ export function ConfirmSheet({
   );
 }
 
-type GlobalToastPayload = { id: number; message: string; undoLabel?: string; onUndo?: () => void };
+type GlobalToastPayload = {
+  id: number;
+  message: string;
+  undoLabel?: string;
+  onUndo?: () => void;
+  actionLabel?: string;
+  onAction?: () => void;
+  durationMs?: number;
+};
 type ToastListener = (toast: GlobalToastPayload | null) => void;
 const toastListeners = new Set<ToastListener>();
 let toastSeq = 0;
 
-export function showSnackbar(payload: { message: string; undoLabel?: string; onUndo?: () => void }) {
+export function showSnackbar(payload: {
+  message: string;
+  undoLabel?: string;
+  onUndo?: () => void;
+  actionLabel?: string;
+  onAction?: () => void;
+  durationMs?: number;
+}) {
   const item: GlobalToastPayload = { ...payload, id: ++toastSeq };
   for (const fn of toastListeners) fn(item);
 }
@@ -285,6 +300,9 @@ export function GlobalSnackbarHost() {
       message={toast?.message ?? ""}
       undoLabel={toast?.undoLabel}
       onUndo={toast?.onUndo}
+      actionLabel={toast?.actionLabel}
+      onAction={toast?.onAction}
+      durationMs={toast?.durationMs}
       onClose={() => setToast(null)}
     />
   );
@@ -295,19 +313,25 @@ export function Snackbar({
   message,
   undoLabel,
   onUndo,
+  actionLabel,
+  onAction,
+  durationMs = 5000,
   onClose,
 }: {
   open: boolean;
   message: string;
   undoLabel?: string;
   onUndo?: () => void;
+  actionLabel?: string;
+  onAction?: () => void;
+  durationMs?: number;
   onClose: () => void;
 }) {
   useEffect(() => {
     if (!open) return;
-    const id = setTimeout(onClose, 5000);
+    const id = setTimeout(onClose, durationMs);
     return () => clearTimeout(id);
-  }, [open, message, onClose]);
+  }, [open, message, durationMs, onClose]);
 
   if (!open || typeof document === "undefined") return null;
 
@@ -317,20 +341,34 @@ export function Snackbar({
       aria-live="polite"
       className="fixed inset-x-0 bottom-[calc(1rem+env(safe-area-inset-bottom))] z-[110] flex justify-center px-4 pointer-events-none"
     >
-      <div className="pointer-events-auto flex w-full max-w-md items-center justify-between gap-3 rounded-[14px] border border-line bg-ink px-4 py-3 text-sm font-semibold text-canvas shadow-float">
-        <span className="min-w-0 truncate">{message}</span>
-        {onUndo && undoLabel && (
-          <button
-            type="button"
-            onClick={() => {
-              onUndo();
-              onClose();
-            }}
-            className="shrink-0 whitespace-nowrap rounded-md bg-saffron-400 px-3 py-1.5 text-xs font-extrabold text-zinc-950 transition hover:opacity-90"
-          >
-            {undoLabel}
-          </button>
-        )}
+      <div className="pointer-events-auto flex w-full max-w-md items-center justify-between gap-2 rounded-[14px] border border-line bg-ink px-4 py-3 text-sm font-semibold text-canvas shadow-float">
+        <span className="min-w-0 flex-1 leading-snug">{message}</span>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {onAction && actionLabel && (
+            <button
+              type="button"
+              onClick={() => {
+                onAction();
+                onClose();
+              }}
+              className="min-h-11 shrink-0 whitespace-nowrap rounded-md border border-canvas/25 px-3 py-1.5 text-xs font-extrabold text-canvas transition hover:bg-canvas/10"
+            >
+              {actionLabel}
+            </button>
+          )}
+          {onUndo && undoLabel && (
+            <button
+              type="button"
+              onClick={() => {
+                onUndo();
+                onClose();
+              }}
+              className="min-h-11 shrink-0 whitespace-nowrap rounded-md bg-saffron-400 px-3 py-1.5 text-xs font-extrabold text-zinc-950 transition hover:opacity-90"
+            >
+              {undoLabel}
+            </button>
+          )}
+        </div>
       </div>
     </div>,
     document.body,

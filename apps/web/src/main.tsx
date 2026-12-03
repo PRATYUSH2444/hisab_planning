@@ -1,10 +1,11 @@
-import { configureApi, queryClient, subscribeRealtimeSync, useMe } from "@hisab/api-client";
+import { configureApi, flushOfflineQuickTabs, queryClient, subscribeRealtimeSync, useMe } from "@hisab/api-client";
 import { hasSavedLanguage, initI18n, setLanguage } from "@hisab/i18n";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode, Suspense, lazy, useEffect } from "react";
+import { useTranslation } from "react-i18next";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from "react-router";
-import { ErrorBoundary, GlobalSnackbarHost, LoadError, Loading } from "./components/feedback";
+import { ErrorBoundary, GlobalSnackbarHost, LoadError, Loading, showSnackbar } from "./components/feedback";
 import "./index.css";
 import { Account } from "./screens/Account";
 import { Activity } from "./screens/Activity";
@@ -36,6 +37,7 @@ if (import.meta.env.VITE_API_URL) {
 
 function RequireAuth() {
   const me = useMe();
+  const { t } = useTranslation();
   const location = useLocation();
   const lang = me.data?.lang;
   const uid = me.data?.id;
@@ -46,8 +48,21 @@ function RequireAuth() {
 
   useEffect(() => {
     if (!uid) return;
-    return subscribeRealtimeSync();
-  }, [uid]);
+    const unsub = subscribeRealtimeSync();
+    const runFlush = () => {
+      void flushOfflineQuickTabs().then(({ synced }) => {
+        if (synced > 0) {
+          showSnackbar({ message: t("quickTab.offlineSyncedToast", { count: synced }) });
+        }
+      });
+    };
+    runFlush();
+    window.addEventListener("online", runFlush);
+    return () => {
+      unsub();
+      window.removeEventListener("online", runFlush);
+    };
+  }, [uid, t]);
 
   if (me.isPending) return <Loading className="min-h-dvh items-center" />;
   if (me.isError) return <LoadError error={me.error} onRetry={() => void me.refetch()} />;

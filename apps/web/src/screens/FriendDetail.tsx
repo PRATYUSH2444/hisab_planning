@@ -2,6 +2,8 @@ import {
   ApiError,
   api,
   downloadPeopleStatement,
+  getQueuedQuickTabs,
+  subscribeOfflineQuickTabs,
   useConfirmPayClaim,
   useCreatePayLink,
   useDeletePeopleActivity,
@@ -14,8 +16,9 @@ import {
   useRejectPayClaim,
   useRestorePeopleActivity,
   useUser,
+  type QueuedQuickTab,
 } from "@hisab/api-client";
-import type { PeopleActivityItem, PeopleUdhaarItem } from "@hisab/contracts";
+import type { PeopleActivityItem, PeopleUdhaarItem, QuickTabRecord } from "@hisab/contracts";
 import { formatMoney } from "@hisab/core";
 import {
   ArrowsClockwiseIcon,
@@ -45,9 +48,9 @@ import {
 } from "@phosphor-icons/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate, useParams } from "react-router";
+import { useNavigate, useParams, useSearchParams } from "react-router";
 import { Avatar } from "../components/Avatar";
-import { ChaiTabSheet } from "../components/ChaiTabSheet";
+import { FriendQuickTabsSheet, QuickTabSheet } from "../components/QuickTabSheet";
 import {
   Button,
   HeroCard,
@@ -98,6 +101,7 @@ export function FriendDetail() {
   const decodedKey = rawParam ? decodeURIComponent(rawParam) : undefined;
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const me = useUser();
 
   const [tab, setTab] = useState<TabKind>("breakdown");
@@ -112,6 +116,9 @@ export function FriendDetail() {
   const [settleOpen, setSettleOpen] = useState(false);
   const [nudgeOpen, setNudgeOpen] = useState(false);
   const [chaiOpen, setChaiOpen] = useState(false);
+  const [quickTabsListOpen, setQuickTabsListOpen] = useState(false);
+  const [editQuickTab, setEditQuickTab] = useState<QuickTabRecord | null>(null);
+  const [queuedTabs, setQueuedTabs] = useState<QueuedQuickTab[]>(() => getQueuedQuickTabs());
   const [baariOpen, setBaariOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
@@ -131,11 +138,29 @@ export function FriendDetail() {
     const off = () => setIsOnline(false);
     window.addEventListener("online", on);
     window.addEventListener("offline", off);
+    const unsubQueue = subscribeOfflineQuickTabs(setQueuedTabs);
     return () => {
       window.removeEventListener("online", on);
       window.removeEventListener("offline", off);
+      unsubQueue();
     };
   }, []);
+
+  useEffect(() => {
+    const qNudge = searchParams.get("nudge");
+    const qSettle = searchParams.get("settle");
+    const qTab = searchParams.get("tab");
+    if (qNudge === "1") {
+      setNudgeOpen(true);
+      setSearchParams({}, { replace: true });
+    } else if (qSettle === "1") {
+      setSettleOpen(true);
+      setSearchParams({}, { replace: true });
+    } else if (qTab === "quicktabs") {
+      setQuickTabsListOpen(true);
+      setSearchParams({}, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
 
   const summaryQuery = usePeopleSummary(decodedKey);
   const breakdownQuery = usePeopleBreakdown(decodedKey);
@@ -422,6 +447,32 @@ export function FriendDetail() {
             {t("friendsDetail.offlineBanner")}
           </div>
         )}
+
+        {queuedTabs
+          .filter((qt) => qt.payload.entries.some((e) => e.friendId === summary.friendKey))
+          .map((qt) => {
+            const ent = qt.payload.entries.find((e) => e.friendId === summary.friendKey)!;
+            const amt = ent.amountMinor ?? ent.amount_minor ?? 0;
+            const signed = qt.payload.direction === "i_paid" ? amt : -amt;
+            const cur = qt.payload.currency ?? activeCur;
+            return (
+              <div
+                key={qt.localId}
+                className="flex items-center justify-between gap-2 rounded-[14px] border border-saffron-400/40 bg-surface px-3.5 py-2.5"
+              >
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-bold text-ink">
+                    {qt.payload.note || t(`quickTab.categories.${qt.payload.category}`)}
+                  </p>
+                  <p className="text-[11px] font-medium text-saffron-700">{t("quickTab.offlinePendingChip")}</p>
+                </div>
+                <span className={cn("num text-sm font-bold", signed >= 0 ? "text-owed-700" : "text-owe-600")}>
+                  {signed >= 0 ? "+" : "-"}
+                  {formatMoney(Math.abs(signed), cur, i18n.language)}
+                </span>
+              </div>
+            );
+          })}
 
         {/* Single Hero Card: identity + divider + balance answer */}
         <HeroCard className="space-y-3.5">
@@ -731,6 +782,9 @@ export function FriendDetail() {
                             <MetaChip tone="neutral" className="h-6 px-2 text-[11px]">
                               {kindText}
                             </MetaChip>
+                            {item.kind === "chai" && item.count !== undefined && (
+                              <span>{t("friendsDetail.chaiCount", { count: item.count })}</span>
+                            )}
                             {due && (
                               <span className={cn(due.overdue && "font-semibold text-owe-600")}>{due.label}</span>
                             )}
@@ -750,7 +804,10 @@ export function FriendDetail() {
                             <CaretRightIcon size={20} weight="regular" className="text-muted" />
                           </div>
                         }
-                        onClick={() => navigate(item.linkTo)}
+                        onClick={() => {
+                          if (item.kind === "chai") setQuickTabsListOpen(true);
+                          else navigate(item.linkTo);
+                        }}
                       />
                     );
                   })}
@@ -867,6 +924,11 @@ export function FriendDetail() {
                               meta={
                                 <>
                                   <span>{formatRowTime(it.createdAt, i18n.language)}</span>
+                                  {it.disputeStatus === "disputed" && (
+                                    <MetaChip tone="coral" className="h-6 px-2 text-[11px]">
+                                      {t("quickTab.disputedTag")}
+                                    </MetaChip>
+                                  )}
                                   {it.subtitle && <span className="truncate">· {it.subtitle}</span>}
                                 </>
                               }
@@ -886,7 +948,8 @@ export function FriendDetail() {
                                 )
                               }
                               onClick={() => {
-                                if (it.linkTo) navigate(it.linkTo);
+                                if (it.type === "chai") setQuickTabsListOpen(true);
+                                else if (it.linkTo) navigate(it.linkTo);
                                 else setActionItem(it);
                               }}
                               onPointerDown={() => {
@@ -1103,10 +1166,35 @@ export function FriendDetail() {
         }}
       />
 
-      <ChaiTabSheet
-        open={chaiOpen}
-        onClose={() => setChaiOpen(false)}
-        defaultFriend={{ name: summary.name, email: summary.email, userId: summary.userId }}
+      <QuickTabSheet
+        open={chaiOpen || Boolean(editQuickTab)}
+        onClose={() => {
+          setChaiOpen(false);
+          setEditQuickTab(null);
+        }}
+        defaultFriend={{
+          friendKey: summary.friendKey,
+          name: summary.name,
+          email: summary.email,
+          userId: summary.userId,
+          phone: summary.phone,
+        }}
+        lockFriend={!editQuickTab}
+        source="friend_detail"
+        editTab={editQuickTab}
+        onRemindFriend={() => setNudgeOpen(true)}
+        onSettleFriend={() => setSettleOpen(true)}
+      />
+
+      <FriendQuickTabsSheet
+        open={quickTabsListOpen}
+        onClose={() => setQuickTabsListOpen(false)}
+        friendKey={summary.friendKey}
+        friendName={summary.name}
+        primaryCurrency={activeCur}
+        stats={summary.quickTabStats}
+        onLogNew={() => setChaiOpen(true)}
+        onEditTab={(qt) => setEditQuickTab(qt)}
       />
     </Screen>
   );

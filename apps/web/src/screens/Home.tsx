@@ -1,26 +1,29 @@
 import {
+  getQueuedQuickTabs,
+  subscribeOfflineQuickTabs,
   useChillarMaaf,
   useConfirmCollectionContribution,
   useConfirmLoan,
   useConfirmPayClaim,
   useConfirmRepayment,
-  useCreateQuickTab,
   useFriendLedgers,
   useMySpend,
   usePostRecurringBill,
+  useQuickTabSuggestions,
   useTodayFeed,
   useTrips,
   useUpdateMe,
   useUser,
+  type QueuedQuickTab,
 } from "@hisab/api-client";
-import { GROUP_TYPES, PAYMENT_RAILS, isTripSettled, type GroupType, type PaymentRail, type QuickTabTag, type TodayItem } from "@hisab/contracts";
-import { amountToText, formatMoney, minorDigits, parseAmount, splitByWeights, suggestBaariPayer } from "@hisab/core";
+import { GROUP_TYPES, PAYMENT_RAILS, isTripSettled, type GroupType, type PaymentRail, type TodayItem } from "@hisab/contracts";
+import { amountToText, formatMoney, minorDigits, parseAmount, suggestBaariPayer } from "@hisab/core";
 import {
+  ArrowCounterClockwiseIcon,
   ArrowRightIcon,
   BellRingingIcon,
   CameraIcon,
   CheckCircleIcon,
-  CheckIcon,
   CoffeeIcon,
   CompassIcon,
   EyeIcon,
@@ -30,14 +33,16 @@ import {
   PlusIcon,
   ReceiptIcon,
   SparkleIcon,
+  WarningCircleIcon,
 } from "@phosphor-icons/react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useNavigate } from "react-router";
 import { Avatar } from "../components/Avatar";
-import { Segmented, inputClass } from "../components/controls";
+import { Button, MetaChip, Segmented, inputClass } from "../components/controls";
 import { EmptyState, LoadError, Loading, Sheet } from "../components/feedback";
 import { LogoArcs } from "../components/Logo";
+import { CATEGORY_ICON, QuickTabSheet, type QuickTabPrefill } from "../components/QuickTabSheet";
 import { Card, PrimaryButton, Screen, SectionTitle } from "../components/Screen";
 import { TripRow } from "../components/TripRow";
 import { RAIL_LABEL, cn, defaultRailForCurrency, firstName, railPlaceholder } from "../lib/format";
@@ -51,14 +56,6 @@ function readInitialMode(): "chhota" | "bada" {
     return "chhota";
   }
 }
-
-const CHHOTA_CHIPS: { label: string; tag: QuickTabTag }[] = [
-  { label: "Chai", tag: "chai" },
-  { label: "Food", tag: "lunch" },
-  { label: "Auto", tag: "auto" },
-  { label: "Snacks", tag: "snacks" },
-  { label: "Movie", tag: "other" },
-];
 
 export function NewTripLink() {
   const { t } = useTranslation();
@@ -84,8 +81,8 @@ export function Home() {
   const confirmLoan = useConfirmLoan();
   const confirmRepayment = useConfirmRepayment();
   const postRecurring = usePostRecurringBill();
-  const createQuickTab = useCreateQuickTab();
   const chillarMaaf = useChillarMaaf();
+  const quickSuggestions = useQuickTabSuggestions({ currency: me.currency });
 
   const [mode, setMode] = useState<"chhota" | "bada">(readInitialMode);
   const [groupFilter, setGroupFilter] = useState<"all" | GroupType>("all");
@@ -96,12 +93,14 @@ export function Home() {
   const [upiDraft, setUpiDraft] = useState("");
   const [railDraft, setRailDraft] = useState<PaymentRail>(() => defaultRailForCurrency(me.currency));
 
-  // Chhota Inline 5-second Quick Add state
-  const [qaAmount, setQaAmount] = useState("");
-  const [qaChipIdx, setQaChipIdx] = useState(0);
-  const [qaSelectedKeys, setQaSelectedKeys] = useState<string[]>([]);
-  const [qaFriendName, setQaFriendName] = useState("");
-  const [qaFeedback, setQaFeedback] = useState<string | null>(null);
+  const [queuedTabs, setQueuedTabs] = useState<QueuedQuickTab[]>(() => getQueuedQuickTabs());
+  const [qtOpen, setQtOpen] = useState(false);
+  const [qtSource, setQtSource] = useState<"sheet" | "repeat">("sheet");
+  const [qtPrefill, setQtPrefill] = useState<QuickTabPrefill | null>(null);
+
+  useEffect(() => {
+    return subscribeOfflineQuickTabs(setQueuedTabs);
+  }, []);
 
   const switchMode = (next: "chhota" | "bada") => {
     setMode(next);
@@ -154,51 +153,32 @@ export function Home() {
         : t("finalSpec.modes.greetingReady");
 
   const friendsList = friendLedgers.data ?? [];
-  const parsedQaMinor = parseAmount(qaAmount, main);
-  const selectedTargets = friendsList.filter((f) => qaSelectedKeys.includes(f.friendKey));
-  const targetCount = selectedTargets.length + (qaFriendName.trim() ? 1 : 0);
-
-  const handleInlineQuickAdd = async () => {
-    if (!parsedQaMinor || parsedQaMinor <= 0 || targetCount === 0 || createQuickTab.isPending) return;
-    const chip = CHHOTA_CHIPS[qaChipIdx]!;
-    // Total split equally across payer (you) + selected friends
-    const shares = splitByWeights(parsedQaMinor, Array.from({ length: targetCount + 1 }, () => 1));
-    try {
-      let idx = 1;
-      for (const f of selectedTargets) {
-        const shareMinor = shares[idx++] ?? 0;
-        if (shareMinor > 0) {
-          await createQuickTab.mutateAsync({
-            direction: "they_owe",
-            counterpartyName: f.name,
-            counterpartyEmail: f.email,
-            counterpartyUserId: f.userId,
-            currency: main,
-            amount: shareMinor,
-            tag: chip.tag,
-            note: chip.label,
-          });
-        }
-      }
-      if (qaFriendName.trim()) {
-        const shareMinor = shares[idx] ?? 0;
-        if (shareMinor > 0) {
-          await createQuickTab.mutateAsync({
-            direction: "they_owe",
-            counterpartyName: qaFriendName.trim(),
-            currency: main,
-            amount: shareMinor,
-            tag: chip.tag,
-            note: chip.label,
-          });
-        }
-      }
-      setQaAmount("");
-      setQaSelectedKeys([]);
-      setQaFriendName("");
-      setQaFeedback("Added ✓");
-      setTimeout(() => setQaFeedback(null), 1600);
-    } catch {}
+  const openQuickTabFresh = () => {
+    setQtPrefill(null);
+    setQtSource("sheet");
+    setQtOpen(true);
+  };
+  const openRepeatLastTab = () => {
+    const rep = quickSuggestions.data?.repeatLast;
+    if (!rep) return;
+    setQtPrefill({
+      direction: rep.direction,
+      category: rep.category,
+      currency: rep.currency,
+      note: rep.note,
+      entries: rep.entries.map((e) => {
+        const matched = friendsList.find((f) => f.friendKey === e.friendId);
+        return {
+          friendId: e.friendId,
+          name: matched?.name ?? e.friendName,
+          userId: matched?.userId ?? null,
+          email: matched?.email ?? null,
+          amountMinor: e.amountMinor,
+        };
+      }),
+    });
+    setQtSource("repeat");
+    setQtOpen(true);
   };
 
   const quickActions = [
@@ -432,91 +412,138 @@ export function Home() {
         </section>
       )}
 
-      {/* CHHOTA HOME: 5-second Quick Add + Your People */}
+      {/* CHHOTA HOME: Offline pending tabs + Quick Tab launch / Repeat last tab + Monthly Recap */}
       {mode === "chhota" && (
         <>
-          <SectionTitle
-            aside={
-              qaFeedback ? <span className="text-xs font-bold text-owed-700">{qaFeedback}</span> : undefined
-            }
-          >
-            {t("finalSpec.quickAdd.title")}
-          </SectionTitle>
-          <Card className="space-y-3 p-4">
-            <div className="flex items-center gap-2">
-              <input
-                inputMode={minorDigits(main) > 0 ? "decimal" : "numeric"}
-                value={qaAmount}
-                onChange={(e) => setQaAmount(e.target.value.replace(/[^\d.,]/g, ""))}
-                placeholder={`${main} 0`}
-                className={cn(inputClass, "num text-lg font-extrabold")}
-              />
-              <span className="shrink-0 rounded-md border border-line bg-canvas px-2.5 py-2 text-[11px] font-bold text-muted">
-                {t("finalSpec.quickAdd.paidBy")}
-              </span>
-            </div>
-
-            <div className="flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]">
-              {CHHOTA_CHIPS.map((c, idx) => (
-                <button
-                  key={c.label}
-                  type="button"
-                  onClick={() => setQaChipIdx(idx)}
-                  className={cn(
-                    "inline-flex shrink-0 items-center gap-1 rounded-full border px-3 py-1 text-xs font-bold transition",
-                    qaChipIdx === idx ? "border-ink bg-ink text-canvas" : "border-line bg-canvas text-muted hover:text-ink",
-                  )}
-                >
-                  <CoffeeIcon size={12} weight="bold" />
-                  {c.label}
-                </button>
-              ))}
-            </div>
-
-            <div>
-              <p className="mb-1.5 text-[11px] font-bold uppercase tracking-wider text-muted">{t("finalSpec.quickAdd.withWho")}</p>
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 [scrollbar-width:none]">
-                {friendsList.slice(0, 8).map((f) => {
-                  const picked = qaSelectedKeys.includes(f.friendKey);
-                  return (
-                    <button
-                      key={f.friendKey}
-                      type="button"
-                      onClick={() =>
-                        setQaSelectedKeys((prev) =>
-                          prev.includes(f.friendKey) ? prev.filter((k) => k !== f.friendKey) : [...prev, f.friendKey],
-                        )
-                      }
-                      className={cn(
-                        "inline-flex shrink-0 items-center gap-1.5 rounded-full border py-1 pl-1.5 pr-2.5 text-xs font-bold transition",
-                        picked ? "border-saffron-400 bg-saffron-100 text-saffron-700" : "border-line bg-canvas text-ink",
-                      )}
-                    >
-                      <Avatar id={f.userId ?? f.friendKey} name={f.name} avatar={f.avatar} size="xs" />
-                      {firstName(f.name)}
-                      {picked && <CheckIcon size={11} weight="bold" />}
-                    </button>
-                  );
-                })}
+          {queuedTabs.length > 0 && (
+            <div className="mb-3 space-y-2">
+              <div
+                role="status"
+                className="flex items-center gap-2 rounded-[14px] border border-saffron-400/40 bg-saffron-100 px-3.5 py-2.5 text-xs font-bold text-saffron-700"
+              >
+                <WarningCircleIcon size={18} className="shrink-0" />
+                <span>{t("quickTab.offlineBanner")}</span>
               </div>
-              <input
-                value={qaFriendName}
-                onChange={(e) => setQaFriendName(e.target.value)}
-                placeholder={t("finalSpec.quickAdd.orTypeFriend")}
-                className={cn(inputClass, "mt-2 py-1.5 text-xs")}
-              />
+              {queuedTabs.map((qt) => {
+                const cur = qt.payload.currency ?? main;
+                const sumMinor = qt.payload.entries.reduce(
+                  (s, e) => s + (e.amountMinor ?? e.amount_minor ?? 0),
+                  0,
+                );
+                return (
+                  <div
+                    key={qt.localId}
+                    className="flex items-center justify-between gap-2 rounded-[14px] border border-line bg-surface px-3.5 py-2.5"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-bold text-ink">
+                        {qt.friendNames.map(firstName).join(", ")} · {t(`quickTab.categories.${qt.payload.category}`)}
+                      </p>
+                      <p className="text-[11px] font-medium text-saffron-700">{t("quickTab.offlinePendingChip")}</p>
+                    </div>
+                    <span className="num text-sm font-bold text-ink">{formatMoney(sumMinor, cur, lang)}</span>
+                  </div>
+                );
+              })}
             </div>
+          )}
 
-            <PrimaryButton
-              disabled={!parsedQaMinor || targetCount === 0 || createQuickTab.isPending}
-              onClick={() => void handleInlineQuickAdd()}
-            >
-              {t("finalSpec.quickAdd.addBtn")}
-              {parsedQaMinor && targetCount > 0
-                ? ` · ${formatMoney(parsedQaMinor, main, lang)} (${targetCount + 1} ${t("expense.modes.equal").toLowerCase()})`
-                : ""}
-            </PrimaryButton>
-          </Card>
+          {quickSuggestions.data?.repeatLast ? (() => {
+            const rep = quickSuggestions.data.repeatLast!;
+            const CatIcon = CATEGORY_ICON[rep.category] ?? CoffeeIcon;
+            const totalRep = rep.entries.reduce((s, e) => s + e.amountMinor, 0);
+            const namesLabel = rep.entries.map((e) => firstName(e.friendName)).join(", ");
+            return (
+              <Card className="space-y-3 p-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-saffron-400 text-zinc-950">
+                      <CatIcon size={20} weight="bold" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-extrabold text-ink">{t("quickTab.repeatLastTitle")}</p>
+                      <p className="truncate text-xs text-muted">
+                        {t("quickTab.repeatLastSub", {
+                          category: t(`quickTab.categories.${rep.category}`),
+                          friends: namesLabel,
+                        })}
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className={cn(
+                      "num shrink-0 text-base font-extrabold",
+                      rep.direction === "i_paid" ? "text-owed-700" : "text-owe-600",
+                    )}
+                  >
+                    {formatMoney(totalRep, rep.currency, lang)}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
+                    variant="secondary"
+                    icon={<ArrowCounterClockwiseIcon size={18} weight="bold" />}
+                    onClick={openRepeatLastTab}
+                  >
+                    {t("quickTab.repeatLastBtn")}
+                  </Button>
+                  <Button
+                    variant="primary"
+                    icon={<PlusIcon size={18} weight="bold" />}
+                    onClick={openQuickTabFresh}
+                  >
+                    {t("quickTab.title")}
+                  </Button>
+                </div>
+              </Card>
+            );
+          })() : (
+            <Card className="p-4">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-3">
+                  <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-saffron-400 text-zinc-950">
+                    <CoffeeIcon size={20} weight="bold" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="truncate text-base font-extrabold text-ink">{t("quickTab.title")}</p>
+                    <p className="truncate text-xs text-muted">{t("quickTab.tagline")}</p>
+                  </div>
+                </div>
+                <Button
+                  variant="primary"
+                  className="shrink-0"
+                  icon={<PlusIcon size={18} weight="bold" />}
+                  onClick={openQuickTabFresh}
+                >
+                  {t("quickTab.ctaLogShort")}
+                </Button>
+              </div>
+            </Card>
+          )}
+
+          {quickSuggestions.data?.monthlyRecap && quickSuggestions.data.monthlyRecap.topCategoryTotalMinor > 0 && (() => {
+            const recap = quickSuggestions.data.monthlyRecap!;
+            const RecapIcon = CATEGORY_ICON[recap.topCategory] ?? CoffeeIcon;
+            return (
+              <div className="mt-3 flex items-center justify-between gap-3 rounded-[20px] border border-line bg-surface px-4 py-3 shadow-card">
+                <div className="flex min-w-0 items-center gap-3">
+                  <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full border border-line bg-canvas text-ink">
+                    <RecapIcon size={20} weight="regular" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold leading-snug text-ink">
+                      {t("quickTab.monthlyRecapBody", {
+                        amount: formatMoney(recap.topCategoryTotalMinor, recap.currency, lang),
+                        category: t(`quickTab.categories.${recap.topCategory}`).toLowerCase(),
+                      })}
+                    </p>
+                    <p className="text-xs text-muted">{t("quickTab.monthlyRecapSub", { count: recap.count })}</p>
+                  </div>
+                </div>
+                <MetaChip tone="neutral">{formatMoney(recap.totalMinor, recap.currency, lang)}</MetaChip>
+              </div>
+            );
+          })()}
 
           {/* Compact My Spend Spotlight */}
           {mySpend.data && (() => {
@@ -777,6 +804,16 @@ export function Home() {
           );
         })()}
       </Sheet>
+
+      <QuickTabSheet
+        open={qtOpen}
+        onClose={() => {
+          setQtOpen(false);
+          setQtPrefill(null);
+        }}
+        source={qtSource}
+        prefill={qtPrefill}
+      />
     </Screen>
   );
 }
