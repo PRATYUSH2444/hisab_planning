@@ -226,8 +226,8 @@ export function createAuthApp() {
 
   app.get("/config", (c) =>
     c.json<AppConfig>({
-      googleClientId: process.env.GOOGLE_CLIENT_ID ?? null,
-      appleClientId: process.env.APPLE_CLIENT_ID ?? null,
+      googleClientId: process.env.GOOGLE_CLIENT_ID?.trim() || null,
+      appleClientId: process.env.APPLE_CLIENT_ID?.trim() || null,
       emailLogin: emailConfigured() || process.env.DEV_LOGIN === "1" || process.env.NODE_ENV !== "production",
       passwordLogin: true,
       turnstileSiteKey: process.env.CLOUDFLARE_TURNSTILE_SITE_KEY ?? null,
@@ -303,7 +303,7 @@ export function createAuthApp() {
   });
 
   app.post("/auth/google", async (c) => {
-    const clientId = process.env.GOOGLE_CLIENT_ID;
+    const clientId = process.env.GOOGLE_CLIENT_ID?.trim();
     if (!clientId) throw new ApiError(503, "google_login_unavailable");
     const body = await readRawJson(c);
     if (typeof body.credential !== "string") throw new ApiError(400, "invalid_input");

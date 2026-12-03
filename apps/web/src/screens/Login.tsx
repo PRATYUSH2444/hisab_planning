@@ -35,7 +35,14 @@ declare global {
     google?: {
       accounts: {
         id: {
-          initialize(options: { client_id: string; callback: (response: { credential: string }) => void }): void;
+          initialize(options: {
+            client_id: string;
+            callback: (response: { credential: string }) => void;
+            ux_mode?: "popup" | "redirect";
+            use_fedcm_for_prompt?: boolean;
+            use_fedcm_for_button?: boolean;
+            itp_support?: boolean;
+          }): void;
           renderButton(parent: HTMLElement, options: Record<string, string | number>): void;
         };
       };
@@ -45,10 +52,23 @@ declare global {
 
 let googleScript: Promise<void> | null = null;
 function loadGoogleScript(): Promise<void> {
+  if (typeof window !== "undefined" && window.google?.accounts?.id) {
+    return Promise.resolve();
+  }
   googleScript ??= new Promise((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>('script[src="https://accounts.google.com/gsi/client"]');
+    if (existing) {
+      existing.addEventListener("load", () => resolve(), { once: true });
+      existing.addEventListener("error", () => {
+        googleScript = null;
+        reject(new Error("Google sign-in failed to load"));
+      }, { once: true });
+      return;
+    }
     const script = document.createElement("script");
     script.src = "https://accounts.google.com/gsi/client";
     script.async = true;
+    script.defer = true;
     script.onload = () => resolve();
     script.onerror = () => {
       googleScript = null;
@@ -59,32 +79,55 @@ function loadGoogleScript(): Promise<void> {
   return googleScript;
 }
 
-function GoogleButton({ clientId, onCredential }: { clientId: string; onCredential: (c: string) => void }) {
+function GoogleButton({
+  clientId,
+  onCredential,
+  busy = false,
+}: {
+  clientId: string;
+  onCredential: (c: string) => void;
+  busy?: boolean;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   const cb = useRef(onCredential);
   cb.current = onCredential;
 
   useEffect(() => {
     let cancelled = false;
-    void loadGoogleScript().then(() => {
-      if (cancelled || !window.google || !ref.current) return;
-      window.google.accounts.id.initialize({ client_id: clientId, callback: (r) => cb.current(r.credential) });
-      ref.current.replaceChildren();
-      window.google.accounts.id.renderButton(ref.current, {
-        type: "standard",
-        theme: "outline",
-        size: "large",
-        shape: "rectangular",
-        text: "continue_with",
-        width: String(Math.min(ref.current.offsetWidth || 320, 380)),
-      });
-    });
+    void loadGoogleScript()
+      .then(() => {
+        if (cancelled || !window.google?.accounts?.id || !ref.current) return;
+        window.google.accounts.id.initialize({
+          client_id: clientId.trim(),
+          callback: (r) => {
+            if (r?.credential) cb.current(r.credential);
+          },
+          ux_mode: "popup",
+          use_fedcm_for_prompt: true,
+          use_fedcm_for_button: true,
+          itp_support: true,
+        });
+        ref.current.replaceChildren();
+        window.google.accounts.id.renderButton(ref.current, {
+          type: "standard",
+          theme: "outline",
+          size: "large",
+          shape: "rectangular",
+          text: "continue_with",
+          width: String(Math.min(ref.current.offsetWidth || 320, 380)),
+        });
+      })
+      .catch(() => undefined);
     return () => {
       cancelled = true;
     };
   }, [clientId]);
 
-  return <div ref={ref} className="flex justify-center overflow-hidden rounded-md" />;
+  return (
+    <div className={cn("relative flex justify-center overflow-hidden rounded-md transition-opacity", busy && "pointer-events-none opacity-60")}>
+      <div ref={ref} />
+    </div>
+  );
 }
 
 function CodeInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
@@ -280,7 +323,11 @@ export function Login() {
               {config.data?.googleClientId && (
                 <>
                   <div className="space-y-2.5">
-                    <GoogleButton clientId={config.data.googleClientId} onCredential={(c) => google.mutate(c)} />
+                    <GoogleButton
+                      clientId={config.data.googleClientId}
+                      onCredential={(c) => google.mutate(c)}
+                      busy={google.isPending}
+                    />
                     <ErrorNote error={google.error} />
                   </div>
                   <div className="flex items-center gap-3 text-[11px] font-bold uppercase tracking-wider text-muted">

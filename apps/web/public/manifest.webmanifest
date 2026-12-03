@@ -15,6 +15,7 @@
   "share_target": {
     "action": "/expense/new",
     "method": "GET",
+    "enctype": "application/x-www-form-urlencoded",
     "params": {
       "title": "desc",
       "text": "sharedText",

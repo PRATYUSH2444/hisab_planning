@@ -73,6 +73,11 @@ function isOriginAllowed(origin: string, reqUrl: string): boolean {
 export function createGatewayApp() {
   const app = new Hono<ServiceEnv>();
 
+  app.use("*", async (c, next) => {
+    await next();
+    c.header("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
+  });
+
   app.use(
     "/api/*",
     cors({
