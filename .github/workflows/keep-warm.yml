@@ -11,3 +11,10 @@ jobs:
     steps:
       - name: Ping Render Gateway Health
         run: curl -sf --max-time 25 https://hisab-planning.onrender.com/api/health
+      - name: Run Scheduled Digests, Recurring Bills & Reminders
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -n "$CRON_SECRET" ]; then
+            curl -sf --max-time 25 -X POST -H "Authorization: Bearer $CRON_SECRET" https://hisab-planning.onrender.com/api/cron/tick
+          fi

@@ -819,6 +819,12 @@ const en = {
       deleteAccountDesc: "Removes your email, UPI ID, sessions & personal info while preserving shared group math.",
       deleteAccountBtn: "Delete Account",
       deleteAccountConfirm: "Delete your account permanently? Shared expense history stays intact as Former member.",
+      webPushTitle: "Browser notifications",
+      webPushDesc: "Get instant desktop/mobile alerts for Udhaar, Pay Links, and group bills.",
+      webPushEnable: "Enable browser alerts",
+      webPushEnabled: "Browser alerts active",
+      webPushDisable: "Turn off alerts",
+      webPushUnsupported: "Push alerts not supported in this browser or VAPID key not configured.",
     },
   },
 } as const;

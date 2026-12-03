@@ -16,9 +16,11 @@
     "@hisab/service-kit": "workspace:*",
     "@hono/node-server": "^1.13.8",
     "drizzle-orm": "^0.41.0",
-    "hono": "^4.7.5"
+    "hono": "^4.7.5",
+    "web-push": "^4.0.0"
   },
   "devDependencies": {
+    "@types/web-push": "^3.6.4",
     "tsx": "^4.19.3",
     "typescript": "^5.8.2"
   }

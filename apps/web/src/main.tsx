@@ -4,7 +4,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode, Suspense, lazy, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from "react-router";
-import { LoadError, Loading } from "./components/feedback";
+import { ErrorBoundary, LoadError, Loading } from "./components/feedback";
 import "./index.css";
 import { Account } from "./screens/Account";
 import { Activity } from "./screens/Activity";
@@ -55,67 +55,69 @@ function RequireAuth() {
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
-        <Routes>
-          <Route path="/login" element={<Login />} />
-          <Route
-            path="/pay/:token"
-            element={
-              <Suspense fallback={<Loading className="min-h-dvh items-center" />}>
-                <PublicPay />
-              </Suspense>
-            }
-          />
-          <Route
-            path="/loan/:token"
-            element={
-              <Suspense fallback={<Loading className="min-h-dvh items-center" />}>
-                <PublicLoan />
-              </Suspense>
-            }
-          />
-          <Route
-            path="/c/:token"
-            element={
-              <Suspense fallback={<Loading className="min-h-dvh items-center" />}>
-                <PublicCollection />
-              </Suspense>
-            }
-          />
-          <Route
-            path="/claim/:token"
-            element={
-              <Suspense fallback={<Loading className="min-h-dvh items-center" />}>
-                <PublicClaim />
-              </Suspense>
-            }
-          />
-          <Route element={<RequireAuth />}>
-            <Route path="/" element={<Home />} />
-            <Route path="/friends" element={<Friends />} />
-            <Route path="/friends/:key" element={<FriendDetail />} />
-            <Route path="/collections" element={<Collections />} />
-            <Route path="/collections/:id" element={<CollectionDetail />} />
-            <Route path="/claim-sessions/:id" element={<HostClaimSession />} />
-            <Route path="/loans/new" element={<NewLoan />} />
-            <Route path="/loans/:id" element={<LoanDetail />} />
-            <Route path="/trips" element={<Trips />} />
-            <Route path="/trips/new" element={<NewTrip />} />
-            <Route path="/trips/:id" element={<TripDetail />} />
-            <Route path="/trips/:id/expenses/new" element={<ExpenseScreen />} />
-            <Route path="/trips/:id/expenses/:expenseId" element={<ExpenseScreen />} />
-            <Route path="/trips/:id/settle" element={<SettleUp />} />
-            <Route path="/expense/new" element={<NewExpenseRedirect />} />
-            <Route path="/explore" element={<Explore />} />
-            <Route path="/join/:token" element={<Join />} />
-            <Route path="/activity" element={<Activity />} />
-            <Route path="/account" element={<Account />} />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Route>
-        </Routes>
-      </BrowserRouter>
-    </QueryClientProvider>
+    <ErrorBoundary>
+      <QueryClientProvider client={queryClient}>
+        <BrowserRouter>
+          <Routes>
+            <Route path="/login" element={<Login />} />
+            <Route
+              path="/pay/:token"
+              element={
+                <Suspense fallback={<Loading className="min-h-dvh items-center" />}>
+                  <PublicPay />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/loan/:token"
+              element={
+                <Suspense fallback={<Loading className="min-h-dvh items-center" />}>
+                  <PublicLoan />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/c/:token"
+              element={
+                <Suspense fallback={<Loading className="min-h-dvh items-center" />}>
+                  <PublicCollection />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/claim/:token"
+              element={
+                <Suspense fallback={<Loading className="min-h-dvh items-center" />}>
+                  <PublicClaim />
+                </Suspense>
+              }
+            />
+            <Route element={<RequireAuth />}>
+              <Route path="/" element={<Home />} />
+              <Route path="/friends" element={<Friends />} />
+              <Route path="/friends/:key" element={<FriendDetail />} />
+              <Route path="/collections" element={<Collections />} />
+              <Route path="/collections/:id" element={<CollectionDetail />} />
+              <Route path="/claim-sessions/:id" element={<HostClaimSession />} />
+              <Route path="/loans/new" element={<NewLoan />} />
+              <Route path="/loans/:id" element={<LoanDetail />} />
+              <Route path="/trips" element={<Trips />} />
+              <Route path="/trips/new" element={<NewTrip />} />
+              <Route path="/trips/:id" element={<TripDetail />} />
+              <Route path="/trips/:id/expenses/new" element={<ExpenseScreen />} />
+              <Route path="/trips/:id/expenses/:expenseId" element={<ExpenseScreen />} />
+              <Route path="/trips/:id/settle" element={<SettleUp />} />
+              <Route path="/expense/new" element={<NewExpenseRedirect />} />
+              <Route path="/explore" element={<Explore />} />
+              <Route path="/join/:token" element={<Join />} />
+              <Route path="/activity" element={<Activity />} />
+              <Route path="/account" element={<Account />} />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Route>
+          </Routes>
+        </BrowserRouter>
+      </QueryClientProvider>
+    </ErrorBoundary>
   </StrictMode>,
 );
 

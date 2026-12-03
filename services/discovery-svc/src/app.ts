@@ -36,8 +36,10 @@ async function summarizeReviews(name: string, reviews: string[]): Promise<{ pros
           ],
           generationConfig: { responseMimeType: "application/json" },
         }),
+        signal: AbortSignal.timeout(8000),
       },
     );
+    if (!res.ok) throw new Error(`Gemini HTTP ${res.status}`);
     const json = (await res.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
     const text = json.candidates?.[0]?.content?.parts?.[0]?.text;
     if (text) {
@@ -86,7 +88,9 @@ export async function searchPlaces(params: {
             ? { locationBias: { circle: { center: { latitude: params.lat, longitude: params.lng }, radius: 10000 } } }
             : {}),
         }),
+        signal: AbortSignal.timeout(8000),
       });
+      if (!res.ok) throw new Error(`Places HTTP ${res.status}`);
       const data = (await res.json()) as {
         places?: {
           id: string;
@@ -300,9 +304,7 @@ export async function searchPlaces(params: {
     ],
   };
 
-  const results = samples[params.category];
-  await cacheSet(cacheKey, JSON.stringify(results), 300);
-  return results;
+  return samples[params.category];
 }
 
 export function createDiscoveryApp() {

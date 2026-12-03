@@ -1,4 +1,5 @@
 import {
+  useConfig,
   useDeleteMe,
   useImportSplitwise,
   useMySpend,
@@ -10,6 +11,7 @@ import {
 } from "@hisab/api-client";
 import { amountToText, formatMoney, minorDigits, parseAmount } from "@hisab/core";
 import {
+  BellIcon,
   CaretRightIcon,
   CheckIcon,
   DownloadSimpleIcon,
@@ -21,7 +23,7 @@ import {
   UploadSimpleIcon,
   XIcon,
 } from "@phosphor-icons/react";
-import { useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useNavigate } from "react-router";
 import { Avatar } from "../components/Avatar";
@@ -45,6 +47,7 @@ export function Account() {
   const me = useUser();
   const { preference, setTheme } = useTheme();
   const update = useUpdateMe();
+  const cfg = useConfig();
   const deleteMe = useDeleteMe();
   const signOut = useSignOut();
   const publicLinks = usePublicLinks();
@@ -63,6 +66,72 @@ export function Account() {
   const [csvName, setCsvName] = useState("");
   const [csvText, setCsvText] = useState("");
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [showAllLinks, setShowAllLinks] = useState(false);
+  const [exportErr, setExportErr] = useState<Error | null>(null);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushActive, setPushActive] = useState(false);
+  const [pushNote, setPushNote] = useState<string | null>(null);
+
+  useEffect(() => {
+    setName(me.name);
+    setUpiId(me.upiId ?? "");
+    setAllowanceDraft(me.monthlyAllowanceMinor ? amountToText(me.monthlyAllowanceMinor, me.currency) : "");
+  }, [me.name, me.upiId, me.monthlyAllowanceMinor, me.currency]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !("serviceWorker" in navigator) || !("PushManager" in window)) return;
+    void navigator.serviceWorker.ready
+      .then((reg) => reg.pushManager.getSubscription())
+      .then((sub) => setPushActive(Boolean(sub)))
+      .catch(() => {});
+  }, []);
+
+  const urlBase64ToUint8Array = (base64String: string) => {
+    const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+    const raw = atob(base64);
+    return Uint8Array.from([...raw].map((ch) => ch.charCodeAt(0)));
+  };
+
+  const toggleWebPush = async () => {
+    setPushNote(null);
+    if (typeof window === "undefined" || !("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window)) {
+      setPushNote(t("finalSpec.accountExtra.webPushUnsupported"));
+      return;
+    }
+    setPushBusy(true);
+    try {
+      const reg = await navigator.serviceWorker.register("/sw.js");
+      await navigator.serviceWorker.ready;
+      const existing = await reg.pushManager.getSubscription();
+      if (existing) {
+        await existing.unsubscribe();
+        await update.mutateAsync({ pushToken: null });
+        setPushActive(false);
+        return;
+      }
+      const vapid = cfg.data?.vapidPublicKey;
+      if (!vapid) {
+        setPushNote(t("finalSpec.accountExtra.webPushUnsupported"));
+        return;
+      }
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") {
+        setPushNote(t("finalSpec.accountExtra.webPushUnsupported"));
+        return;
+      }
+      const sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(vapid),
+      });
+      await update.mutateAsync({ pushToken: JSON.stringify(sub.toJSON()) });
+      setPushActive(true);
+    } catch (err) {
+      setPushNote(err instanceof Error ? err.message : t("errors.generic"));
+    } finally {
+      setPushBusy(false);
+    }
+  };
 
   const saveName = () => {
     const next = name.trim();
@@ -110,7 +179,7 @@ export function Account() {
         </div>
       </Card>
       <div className="mt-3 empty:hidden">
-        <ErrorNote error={update.error ?? signOut.error} />
+        <ErrorNote error={update.error ?? signOut.error ?? deleteMe.error ?? revokeLink.error ?? exportErr} />
       </div>
 
       <Card className="mt-4 overflow-hidden">
@@ -182,45 +251,78 @@ export function Account() {
             <Switch checked={me[field]} onChange={(v) => update.mutate({ [field]: v })} label={t(`account.notif.${key}`)} />
           </div>
         ))}
+        <div className="flex items-center justify-between gap-3 px-4 py-3.5">
+          <div className="min-w-0">
+            <p className="flex items-center gap-1.5 font-medium text-ink">
+              <BellIcon size={16} weight="duotone" className="text-saffron-700" />
+              {t("finalSpec.accountExtra.webPushTitle")}
+            </p>
+            <p className="text-xs text-muted">{pushNote || t("finalSpec.accountExtra.webPushDesc")}</p>
+          </div>
+          <button
+            type="button"
+            disabled={pushBusy}
+            onClick={() => void toggleWebPush()}
+            className={cn(
+              "shrink-0 rounded-md px-3 py-1.5 text-xs font-bold transition",
+              pushActive ? "border border-line bg-canvas text-ink" : "bg-ink text-canvas",
+            )}
+          >
+            {pushActive ? t("finalSpec.accountExtra.webPushDisable") : t("finalSpec.accountExtra.webPushEnable")}
+          </button>
+        </div>
       </Card>
 
       <SectionTitle>{t("publicLinksManage.title")}</SectionTitle>
       <Card className="divide-y divide-line overflow-hidden">
-        {(publicLinks.data ?? []).length === 0 ? (
+        {publicLinks.isError ? (
+          <div className="p-3"><ErrorNote error={publicLinks.error} /></div>
+        ) : (publicLinks.data ?? []).length === 0 ? (
           <p className="px-4 py-4 text-xs text-muted">{t("publicLinksManage.empty")}</p>
         ) : (
-          (publicLinks.data ?? []).slice(0, 10).map((lnk) => {
-            const isRevoked = Boolean(lnk.revokedAt);
-            const isExpired = lnk.expiresAt < Date.now();
-            const statusText = isRevoked
-              ? t("publicLinksManage.revoked")
-              : isExpired
-                ? t("publicLinksManage.expired")
-                : t("publicLinksManage.active");
-            return (
-              <div key={lnk.tokenId} className="flex items-center gap-3 px-4 py-3">
-                <LinkSimpleIcon size={17} className="shrink-0 text-muted" />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-bold text-ink">
-                    {lnk.label} · {lnk.kind.toUpperCase()}
-                  </p>
-                  <p className="text-xs text-muted">
-                    {statusText} · {new Date(lnk.expiresAt).toLocaleDateString()}
-                  </p>
+          <>
+            {(showAllLinks ? publicLinks.data ?? [] : (publicLinks.data ?? []).slice(0, 10)).map((lnk) => {
+              const isRevoked = Boolean(lnk.revokedAt);
+              const isExpired = lnk.expiresAt < Date.now();
+              const statusText = isRevoked
+                ? t("publicLinksManage.revoked")
+                : isExpired
+                  ? t("publicLinksManage.expired")
+                  : t("publicLinksManage.active");
+              return (
+                <div key={lnk.tokenId} className="flex items-center gap-3 px-4 py-3">
+                  <LinkSimpleIcon size={17} className="shrink-0 text-muted" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-bold text-ink">
+                      {lnk.label} · {lnk.kind.toUpperCase()}
+                    </p>
+                    <p className="text-xs text-muted">
+                      {statusText} · {new Date(lnk.expiresAt).toLocaleDateString()}
+                    </p>
+                  </div>
+                  {!isRevoked && !isExpired && (
+                    <button
+                      type="button"
+                      disabled={revokeLink.isPending}
+                      onClick={() => revokeLink.mutate(lnk.tokenId)}
+                      className="rounded-md border border-line bg-canvas px-2.5 py-1 text-xs font-bold text-owe-600 hover:bg-owe-50"
+                    >
+                      {t("publicLinksManage.revoke")}
+                    </button>
+                  )}
                 </div>
-                {!isRevoked && !isExpired && (
-                  <button
-                    type="button"
-                    disabled={revokeLink.isPending}
-                    onClick={() => revokeLink.mutate(lnk.tokenId)}
-                    className="rounded-md border border-line bg-canvas px-2.5 py-1 text-xs font-bold text-owe-600 hover:bg-owe-50"
-                  >
-                    {t("publicLinksManage.revoke")}
-                  </button>
-                )}
-              </div>
-            );
-          })
+              );
+            })}
+            {(publicLinks.data ?? []).length > 10 && !showAllLinks && (
+              <button
+                type="button"
+                onClick={() => setShowAllLinks(true)}
+                className="w-full py-2.5 text-center text-xs font-bold text-ink hover:bg-canvas"
+              >
+                Show all ({publicLinks.data!.length})
+              </button>
+            )}
+          </>
         )}
       </Card>
 
@@ -304,19 +406,24 @@ export function Account() {
         <button
           type="button"
           onClick={async () => {
-            const base = (import.meta.env.VITE_API_URL ?? "/api").replace(/\/$/, "");
-            const tok = localStorage.getItem("hisab_auth_token");
-            const res = await fetch(`${base}/ledger/export`, {
-              credentials: "include",
-              headers: tok ? { Authorization: `Bearer ${tok}` } : {},
-            });
-            if (!res.ok) return;
-            const blob = await res.blob();
-            const a = document.createElement("a");
-            a.href = URL.createObjectURL(blob);
-            a.download = "hisab-export.json";
-            a.click();
-            URL.revokeObjectURL(a.href);
+            setExportErr(null);
+            try {
+              const base = (import.meta.env.VITE_API_URL ?? "/api").replace(/\/$/, "");
+              const tok = localStorage.getItem("hisab_auth_token");
+              const res = await fetch(`${base}/ledger/export`, {
+                credentials: "include",
+                headers: tok ? { Authorization: `Bearer ${tok}` } : {},
+              });
+              if (!res.ok) throw new Error(t("errors.generic"));
+              const blob = await res.blob();
+              const a = document.createElement("a");
+              a.href = URL.createObjectURL(blob);
+              a.download = "hisab-export.json";
+              a.click();
+              URL.revokeObjectURL(a.href);
+            } catch (err) {
+              setExportErr(err instanceof Error ? err : new Error(t("errors.generic")));
+            }
           }}
           className="flex w-full items-center justify-between px-4 py-3.5 text-left transition hover:bg-canvas/60"
         >

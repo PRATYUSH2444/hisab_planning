@@ -10,6 +10,7 @@ import { LogoMark } from "../components/Logo";
 import { ThemeToggle } from "../components/ThemeToggle";
 import { Card, PrimaryButton } from "../components/Screen";
 import { inputClass } from "../components/controls";
+import { ErrorNote } from "../components/feedback";
 import { cn } from "../lib/format";
 
 export default function PublicClaim() {
@@ -84,11 +85,19 @@ export default function PublicClaim() {
                 ? t("publicPay.notFoundTitle")
                 : t("publicPay.waking")}
             </p>
-            <PrimaryButton onClick={() => void linkQuery.refetch()}>{t("errors.retry")}</PrimaryButton>
+            <PrimaryButton onClick={() => void linkQuery.refetch()}>{t("common.retry")}</PrimaryButton>
           </Card>
         )}
 
-        {data && data.kind === "claim" && (
+        {data && data.kind === "claim" && data.status !== "active" && (
+          <Card className="p-8 text-center">
+            <p className="text-base font-extrabold text-ink">
+              {data.status === "revoked" ? t("publicPay.revokedTitle") : t("publicPay.expiredTitle")}
+            </p>
+          </Card>
+        )}
+
+        {data && data.kind === "claim" && data.status === "active" && (
           <Card className="p-5 space-y-4">
             <div>
               <p className="text-xs font-bold uppercase tracking-wider text-muted">
@@ -185,6 +194,8 @@ export default function PublicClaim() {
                 {t("finalSpec.claim.savedToast")}
               </div>
             )}
+
+            <ErrorNote error={submit.error} />
 
             {!data.locked && (
               <PrimaryButton

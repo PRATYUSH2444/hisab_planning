@@ -30,7 +30,7 @@ import { Link, useParams } from "react-router";
 import { Avatar } from "../components/Avatar";
 import { ChaiTabSheet } from "../components/ChaiTabSheet";
 import { NudgeSheet } from "../components/NudgeSheet";
-import { ConfirmSheet, LoadError, Loading } from "../components/feedback";
+import { ConfirmSheet, ErrorNote, LoadError, Loading } from "../components/feedback";
 import { Card, Screen, SectionTitle } from "../components/Screen";
 import { cn, firstName, relativeTime } from "../lib/format";
 
@@ -52,6 +52,7 @@ export function FriendDetail() {
   const [chaiOpen, setChaiOpen] = useState(false);
   const [settleAllConfirm, setSettleAllConfirm] = useState(false);
   const [chillarMsg, setChillarMsg] = useState<string | null>(null);
+  const [selectedCurrency, setSelectedCurrency] = useState<string | null>(null);
 
   if (friendQuery.isPending) return <Screen back="/friends"><Loading /></Screen>;
   if (friendQuery.isError) {
@@ -63,16 +64,23 @@ export function FriendDetail() {
 
   const friend = friendQuery.data;
   const netEntries = Object.entries(friend.nets);
-  const primaryOwed = netEntries.find(([, v]) => v > 0) ?? [me.currency, 0] as const;
+  const activeEntry =
+    (selectedCurrency ? netEntries.find(([c]) => c === selectedCurrency) : undefined) ??
+    netEntries.find(([c]) => c === me.currency) ??
+    netEntries[0] ??
+    ([me.currency, 0] as const);
+  const activeCur = activeEntry[0];
+  const activeVal = activeEntry[1];
+  const primaryOwed = activeVal > 0 ? activeEntry : netEntries.find(([, v]) => v > 0) ?? ([me.currency, 0] as const);
   const positiveCurrency = primaryOwed[0];
   const positiveAmount = primaryOwed[1];
   const hasPositiveOwed = netEntries.some(([, v]) => v > 0);
-  const firstNegativeGroup = friend.groups.find((g) => g.netMinor < 0);
-  const firstPositiveGroup = friend.groups.find((g) => g.netMinor > 0);
+  const firstNegativeGroup = friend.groups.find((g) => g.currency === activeCur && g.netMinor < 0) ?? friend.groups.find((g) => g.netMinor < 0);
+  const firstPositiveGroup = friend.groups.find((g) => g.currency === activeCur && g.netMinor > 0) ?? friend.groups.find((g) => g.netMinor > 0);
 
   const handleGeneratePayLink = () => {
-    const cur = hasPositiveOwed ? positiveCurrency : me.currency;
-    const amt = hasPositiveOwed ? positiveAmount : undefined;
+    const cur = positiveAmount > 0 ? positiveCurrency : activeCur;
+    const amt = positiveAmount > 0 ? positiveAmount : undefined;
     createPayLink.mutate(
       { friendKey: friend.friendKey, currency: cur, amount: amt },
       {
@@ -148,6 +156,24 @@ export function FriendDetail() {
           })()}
         </div>
 
+        {netEntries.length > 1 && (
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            {netEntries.map(([cur]) => (
+              <button
+                key={cur}
+                type="button"
+                onClick={() => setSelectedCurrency(cur)}
+                className={cn(
+                  "rounded-md border px-2.5 py-1 text-xs font-bold",
+                  activeCur === cur ? "border-ink bg-ink text-canvas" : "border-line bg-canvas text-muted hover:text-ink",
+                )}
+              >
+                {cur}
+              </button>
+            ))}
+          </div>
+        )}
+
         <div className="mt-3 flex flex-wrap gap-2">
           {hasPositiveOwed && (
             <>
@@ -182,7 +208,9 @@ export function FriendDetail() {
             </button>
           )}
           {(() => {
-            const small = netEntries.find(([c, v]) => v !== 0 && Math.abs(v) <= 100 * 10 ** minorDigits(c));
+            const small = activeVal !== 0 && Math.abs(activeVal) <= 100 * 10 ** minorDigits(activeCur)
+              ? activeEntry
+              : netEntries.find(([c, v]) => v !== 0 && Math.abs(v) <= 100 * 10 ** minorDigits(c));
             if (!small) return null;
             return (
               <button
@@ -242,10 +270,13 @@ export function FriendDetail() {
         {chillarMsg && (
           <p className="mt-2 text-xs font-bold text-owed-700">{chillarMsg}</p>
         )}
+        <div className="mt-2 empty:hidden">
+          <ErrorNote error={chillarMaaf.error ?? settleAll.error ?? createPayLink.error} />
+        </div>
       </Card>
 
       {(() => {
-        const settleEntry = netEntries.find(([c]) => c === me.currency) ?? netEntries[0];
+        const settleEntry = activeVal !== 0 ? activeEntry : netEntries.find(([c]) => c === me.currency) ?? netEntries[0];
         if (!settleEntry) return null;
         return (
           <ConfirmSheet

@@ -6,12 +6,14 @@ import {
   useCreateClaimLink,
   useCreateTrip,
   useDeleteExpense,
+  useDeleteExpenseComment,
   useExpenseComments,
   useFriends,
   useOcrReceipt,
   useSaveExpense,
   useSavePresets,
   useTrips,
+  useUpdateExpenseComment,
   useUser,
 } from "@hisab/api-client";
 import {
@@ -61,7 +63,7 @@ import { Navigate, useNavigate, useParams, useSearchParams } from "react-router"
 import { Avatar } from "../components/Avatar";
 import { Chip, Field, Segmented, inputBase, inputClass } from "../components/controls";
 import { CurrencyPicker } from "../components/CurrencyPicker";
-import { ConfirmSheet, ErrorNote, Loading, Sheet } from "../components/feedback";
+import { ConfirmSheet, ErrorNote, LoadError, Loading, Sheet } from "../components/feedback";
 import { CATEGORY_ICONS, GroupIcon } from "../components/icons";
 import { Money } from "../components/Money";
 import { ReceiptCropModal } from "../components/ReceiptCropModal";
@@ -162,9 +164,14 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
   const ocr = useOcrReceipt();
   const createClaimLink = useCreateClaimLink();
   const savePresets = useSavePresets(trip.id);
+  const me = useUser();
   const commentsQuery = useExpenseComments(expense?.id);
   const addComment = useAddExpenseComment(expense?.id ?? "");
+  const updateComment = useUpdateExpenseComment(expense?.id ?? "");
+  const deleteComment = useDeleteExpenseComment(expense?.id ?? "");
   const [commentText, setCommentText] = useState("");
+  const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
+  const [editingCommentBody, setEditingCommentBody] = useState("");
   const name = useMemberName(trip);
   const members = trip.members.map((m) => m.id);
   const backTo = `/trips/${trip.id}`;
@@ -180,12 +187,14 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
       ? "exact"
       : expense.splitMode;
 
-  const [currency, setCurrency] = useState(expense?.currency ?? trip.currency);
+  const [currency, setCurrency] = useState(expense?.currency ?? params.get("cur") ?? trip.currency);
   const [amountText, setAmountText] = useState(
     expense ? amountToText(expense.amount, expense.currency) : params.get("amt") ? amountToText(Number(params.get("amt")), currency) : "",
   );
   const [description, setDescription] = useState(expense?.description ?? params.get("desc") ?? "");
-  const [category, setCategory] = useState<Category>(expense?.category ?? (params.get("cat") as Category) ?? "general");
+  const [category, setCategory] = useState<Category>(
+    expense?.category ?? (CATEGORIES.includes(params.get("cat") as Category) ? (params.get("cat") as Category) : "general"),
+  );
   const [date, setDate] = useState(expense?.date ?? todayIso());
   const [receiptKey, setReceiptKey] = useState<string | null>(expense?.receiptKey ?? null);
   const [pinTag, setPinTag] = useState<PinTag | null>(expense?.pinTag ?? null);
@@ -210,7 +219,13 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
 
   const payersInExpense = expense?.shares.filter((s) => s.paid > 0) ?? [];
   const [isMultiplePayer, setIsMultiplePayer] = useState(payersInExpense.length > 1);
-  const [payer, setPayer] = useState(payersInExpense.length === 1 ? payersInExpense[0]!.memberId : trip.myMemberId);
+  const payerParam = params.get("payerName")?.trim().toLowerCase();
+  const matchedParamPayer = payerParam
+    ? trip.members.find((m) => m.name.toLowerCase().includes(payerParam))?.id
+    : undefined;
+  const [payer, setPayer] = useState(
+    payersInExpense.length === 1 ? payersInExpense[0]!.memberId : matchedParamPayer ?? trip.myMemberId,
+  );
   const [multiplePaid, setMultiplePaid] = useState<Record<string, string>>(() =>
     expense && payersInExpense.length > 0
       ? Object.fromEntries(expense.shares.map((s) => [s.memberId, s.paid > 0 ? amountToText(s.paid, expense.currency) : ""]))
@@ -219,9 +234,20 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
   const [payerSheetOpen, setPayerSheetOpen] = useState(false);
 
   const [mode, setMode] = useState<SplitMode>(initialMode);
-  const [included, setIncluded] = useState(
-    () => new Set(expense && initialMode === "equal" ? expense.shares.filter((s) => s.owed > 0).map((s) => s.memberId) : members),
-  );
+  const [included, setIncluded] = useState(() => {
+    if (expense && initialMode === "equal") {
+      return new Set(expense.shares.filter((s) => s.owed > 0).map((s) => s.memberId));
+    }
+    const withParam = params.get("with");
+    if (!expense && withParam) {
+      const wanted = withParam.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+      const matchedIds = trip.members
+        .filter((m) => m.id === trip.myMemberId || wanted.some((w) => m.name.toLowerCase().includes(w)))
+        .map((m) => m.id);
+      if (matchedIds.length > 0) return new Set(matchedIds);
+    }
+    return new Set(members);
+  });
   const [exact, setExact] = useState<Record<string, string>>(() =>
     expense && initialMode === "exact"
       ? Object.fromEntries(expense.shares.filter((s) => s.owed > 0).map((s) => [s.memberId, amountToText(s.owed, expense.currency)]))
@@ -530,6 +556,17 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
                   <ReceiptIcon size={14} weight="bold" className="text-saffron-400" />
                   {t("friends.viewBillPhoto")}
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReceiptKey(null);
+                    setSignedPhotoUrl(null);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs font-bold text-owe-600 hover:bg-owe-50"
+                >
+                  <TrashIcon size={13} weight="bold" />
+                  {t("common.delete")}
+                </button>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[11px] font-semibold text-muted">{t("phase5.pinLabel")}:</span>
@@ -736,17 +773,27 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
           {trip.presets && trip.presets.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
               {trip.presets.map((pr) => (
-                <button
-                  key={pr.id}
-                  type="button"
-                  onClick={() => {
-                    setMode("equal");
-                    setIncluded(new Set(pr.memberIds.filter((id) => id !== hiddenFromMember)));
-                  }}
-                  className="rounded-full border border-line bg-surface px-3 py-1 text-xs font-bold text-ink hover:border-ink"
-                >
-                  {pr.name} ({pr.memberIds.length})
-                </button>
+                <div key={pr.id} className="inline-flex items-center rounded-full border border-line bg-surface">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode("equal");
+                      setIncluded(new Set(pr.memberIds.filter((id) => id !== hiddenFromMember)));
+                    }}
+                    className="py-1 pl-3 pr-1.5 text-xs font-bold text-ink hover:opacity-80"
+                  >
+                    {pr.name} ({pr.memberIds.length})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savePresets.isPending}
+                    onClick={() => savePresets.mutate((trip.presets ?? []).filter((x) => x.id !== pr.id))}
+                    className="pr-2 text-muted hover:text-owe-600"
+                    aria-label={t("common.delete")}
+                  >
+                    <XIcon size={12} weight="bold" />
+                  </button>
+                </div>
               ))}
             </div>
           )}
@@ -873,12 +920,59 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
             <div className="space-y-2">
               {(commentsQuery.data ?? []).map((cm) => (
                 <div key={cm.id} className="rounded-md border border-line bg-canvas px-3 py-2">
-                  <p className="text-[11px] font-bold text-ink">{cm.authorName}</p>
-                  <p className="text-xs text-muted">{cm.body}</p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] font-bold text-ink">{cm.authorName}</p>
+                    {cm.authorUserId === me.id && (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingCommentId(cm.id);
+                            setEditingCommentBody(cm.body);
+                          }}
+                          className="text-[11px] font-bold text-muted hover:text-ink"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          disabled={deleteComment.isPending}
+                          onClick={() => deleteComment.mutate(cm.id)}
+                          className="text-[11px] font-bold text-muted hover:text-owe-600"
+                        >
+                          {t("common.delete")}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  {editingCommentId === cm.id ? (
+                    <div className="mt-1.5 flex gap-1.5">
+                      <input
+                        value={editingCommentBody}
+                        onChange={(e) => setEditingCommentBody(e.target.value)}
+                        className={cn(inputClass, "py-1 text-xs")}
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateComment.mutate(
+                            { commentId: cm.id, body: editingCommentBody.trim() },
+                            { onSuccess: () => setEditingCommentId(null) },
+                          )
+                        }
+                        className="rounded bg-ink px-2.5 text-xs font-bold text-canvas"
+                      >
+                        {t("common.save")}
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-muted">{cm.body}</p>
+                  )}
                 </div>
               ))}
             </div>
           )}
+          <ErrorNote error={addComment.error ?? updateComment.error ?? deleteComment.error} />
           <div className="flex gap-2">
             <input
               value={commentText}
@@ -1371,7 +1465,8 @@ export function NewExpenseRedirect() {
   const [currency, setCurrency] = useState(me.currency);
   const [isCreating, setIsCreating] = useState(false);
 
-  if (trips.isPending) return <Loading />;
+  if (trips.isPending) return <Screen back="/"><Loading /></Screen>;
+  if (trips.isError) return <Screen back="/"><LoadError error={trips.error} onRetry={() => void trips.refetch()} /></Screen>;
   const all = trips.data ?? [];
   const active = all.filter((g) => !isTripSettled(g));
 
@@ -1382,11 +1477,10 @@ export function NewExpenseRedirect() {
   };
 
   const forward = new URLSearchParams();
-  if (params.get("scan") === "1") forward.set("scan", "1");
-  if (params.get("paste") === "1") forward.set("paste", "1");
-  if (params.get("sharedText")) forward.set("sharedText", params.get("sharedText")!);
-  if (params.get("sharedUrl")) forward.set("sharedUrl", params.get("sharedUrl")!);
-  if (params.get("desc")) forward.set("desc", params.get("desc")!);
+  for (const k of ["scan", "paste", "sharedText", "sharedUrl", "desc", "amt", "cat", "cur", "with", "payerName"]) {
+    const val = params.get(k);
+    if (val) forward.set(k, val);
+  }
   const qs = forward.toString();
   const suffix = qs ? `?${qs}` : "";
 
@@ -1430,9 +1524,21 @@ export function NewExpenseRedirect() {
       </div>
 
       {tab === "group" ? (
-        <Card className="overflow-hidden">
-          <ul className="divide-y divide-line">
-            {(active.length > 0 ? active : all).map((g) => (
+        (active.length > 0 ? active : all).length === 0 ? (
+          <Card className="p-6 text-center space-y-3">
+            <p className="text-sm text-muted">{t("trips.empty")}</p>
+            <button
+              type="button"
+              onClick={() => setTab("friend")}
+              className="rounded-md bg-ink px-4 py-2 text-xs font-bold text-canvas"
+            >
+              {t("expense.directFriend")}
+            </button>
+          </Card>
+        ) : (
+          <Card className="overflow-hidden">
+            <ul className="divide-y divide-line">
+              {(active.length > 0 ? active : all).map((g) => (
               <li key={g.id}>
                 <button
                   type="button"
@@ -1457,6 +1563,7 @@ export function NewExpenseRedirect() {
             ))}
           </ul>
         </Card>
+        )
       ) : (
         <form onSubmit={handleQuickCreate} className="space-y-4">
           {(friendsQuery.data ?? []).length > 0 && (

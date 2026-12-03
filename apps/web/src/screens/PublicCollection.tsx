@@ -11,6 +11,7 @@ import { LogoMark } from "../components/Logo";
 import { ThemeToggle } from "../components/ThemeToggle";
 import { Card, PrimaryButton } from "../components/Screen";
 import { inputClass } from "../components/controls";
+import { ErrorNote } from "../components/feedback";
 import { cn } from "../lib/format";
 
 export default function PublicCollection() {
@@ -74,7 +75,7 @@ export default function PublicCollection() {
                 ? t("publicPay.notFoundTitle")
                 : t("publicPay.waking")}
             </p>
-            <PrimaryButton onClick={() => void linkQuery.refetch()}>{t("errors.retry")}</PrimaryButton>
+            <PrimaryButton onClick={() => void linkQuery.refetch()}>{t("common.retry")}</PrimaryButton>
           </Card>
         )}
 
@@ -192,6 +193,7 @@ export default function PublicCollection() {
                       placeholder={t("publicPay.utrPlaceholder")}
                       className={inputClass}
                     />
+                    <ErrorNote error={submitPay.error} />
                     <PrimaryButton
                       disabled={!name.trim() || !parseAmount(amountText, data.currency) || submitPay.isPending}
                       onClick={() => {

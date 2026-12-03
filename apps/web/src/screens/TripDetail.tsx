@@ -18,7 +18,8 @@ import {
   useUpdateMember,
   useUpdateTrip,
 } from "@hisab/api-client";
-import { ITINERARY_TYPES, type AiCard, type Expense, type ItineraryType, type Member, type MoveOutResult, type Settlement, type TripDetail as Trip } from "@hisab/contracts";
+import { ITINERARY_TYPES, type AiCard, type Expense, type GroupType, type ItineraryType, type Member, type MoveOutResult, type Settlement, type TripDetail as Trip } from "@hisab/contracts";
+import { GROUP_TYPES } from "@hisab/contracts";
 import { amountToText, formatMoney, minorDigits, parseAmount } from "@hisab/core";
 import {
   ArrowRightIcon,
@@ -50,7 +51,8 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useNavigate, useParams } from "react-router";
 import { Avatar, AvatarStack } from "../components/Avatar";
-import { Segmented, Switch, inputClass } from "../components/controls";
+import { CurrencyPicker } from "../components/CurrencyPicker";
+import { Field, Segmented, Switch, inputClass } from "../components/controls";
 import { ConfirmSheet, EmptyState, ErrorNote, LoadError, Loading, Sheet } from "../components/feedback";
 import { GroupToolsSheet, type GroupToolMode } from "../components/GroupToolsSheet";
 import { CategoryIcon, GroupIcon } from "../components/icons";
@@ -396,6 +398,11 @@ function TripView({ trip }: { trip: Trip }) {
   const [moDays, setMoDays] = useState("15");
   const [moCycle, setMoCycle] = useState("30");
   const [moPreview, setMoPreview] = useState<MoveOutResult | null>(null);
+  const [editGroupOpen, setEditGroupOpen] = useState(false);
+  const [egName, setEgName] = useState(trip.name);
+  const [egType, setEgType] = useState<GroupType>(trip.type);
+  const [egCurrency, setEgCurrency] = useState(trip.currency);
+  const [egDestination, setEgDestination] = useState(trip.destination ?? "");
   const [confirmDeleteTrip, setConfirmDeleteTrip] = useState(false);
   const [copied, setCopied] = useState(false);
   const [addStopOpen, setAddStopOpen] = useState(false);
@@ -468,9 +475,25 @@ function TripView({ trip }: { trip: Trip }) {
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
             <h1 className="truncate text-2xl font-extrabold tracking-tight">{trip.name}</h1>
-            <button type="button" onClick={() => setConfirmDeleteTrip(true)} className="inline-flex size-9 items-center justify-center rounded-md text-muted hover:bg-owe-50 hover:text-owe-600">
-              <TrashIcon size={18} />
-            </button>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setEgName(trip.name);
+                  setEgType(trip.type);
+                  setEgCurrency(trip.currency);
+                  setEgDestination(trip.destination ?? "");
+                  setEditGroupOpen(true);
+                }}
+                className="inline-flex size-9 items-center justify-center rounded-md text-muted hover:bg-canvas hover:text-ink"
+                aria-label={t("trips.editName")}
+              >
+                <PencilSimpleIcon size={17} />
+              </button>
+              <button type="button" onClick={() => setConfirmDeleteTrip(true)} className="inline-flex size-9 items-center justify-center rounded-md text-muted hover:bg-owe-50 hover:text-owe-600">
+                <TrashIcon size={18} />
+              </button>
+            </div>
           </div>
           <p className="text-sm text-muted">
             {t(`trips.types.${trip.type}`)} · {t("common.members", { count: trip.members.length })} · {trip.currency}
@@ -1072,6 +1095,7 @@ function TripView({ trip }: { trip: Trip }) {
               </div>
             </div>
           )}
+          <ErrorNote error={moveOut.error} />
           <div className="flex gap-2">
             <button
               type="button"
@@ -1149,6 +1173,54 @@ function TripView({ trip }: { trip: Trip }) {
         title={t("trips.deleteGroupConfirm", { group: trip.name })}
         onConfirm={() => deleteTrip.mutate(undefined, { onSuccess: () => navigate("/trips", { replace: true }) })}
       />
+
+      <Sheet open={editGroupOpen} onClose={() => setEditGroupOpen(false)} label={t("trips.editName")}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!egName.trim()) return;
+            update.mutate(
+              {
+                name: egName.trim(),
+                type: egType,
+                currency: egCurrency,
+                destination: egDestination.trim() || null,
+              },
+              { onSuccess: () => setEditGroupOpen(false) },
+            );
+          }}
+          className="space-y-4"
+        >
+          <div className="flex items-center justify-between">
+            <h2 className="text-lg font-extrabold">{t("trips.editName")}</h2>
+            <button type="button" onClick={() => setEditGroupOpen(false)} className="text-muted hover:text-ink">
+              <XIcon size={18} weight="bold" />
+            </button>
+          </div>
+          <Field label={t("trips.nameLabel")} htmlFor="eg-name">
+            <input id="eg-name" required value={egName} onChange={(e) => setEgName(e.target.value)} className={inputClass} />
+          </Field>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label={t("trips.typeLabel")} htmlFor="eg-type">
+              <select id="eg-type" value={egType} onChange={(e) => setEgType(e.target.value as GroupType)} className={inputClass}>
+                {GROUP_TYPES.map((gt) => (
+                  <option key={gt} value={gt}>{t(`trips.types.${gt}`)}</option>
+                ))}
+              </select>
+            </Field>
+            <Field label={t("account.currency")} htmlFor="eg-cur">
+              <CurrencyPicker value={egCurrency} onChange={setEgCurrency} />
+            </Field>
+          </div>
+          <Field label={t("trips.destinationLabel")} htmlFor="eg-dest">
+            <input id="eg-dest" value={egDestination} onChange={(e) => setEgDestination(e.target.value)} className={inputClass} />
+          </Field>
+          <ErrorNote error={update.error} />
+          <PrimaryButton type="submit" disabled={!egName.trim() || update.isPending}>
+            {t("common.save")}
+          </PrimaryButton>
+        </form>
+      </Sheet>
 
       <Sheet open={moreOpen} onClose={() => setMoreOpen(false)} label={t("moreGroup.button")}>
         <div className="space-y-2.5">

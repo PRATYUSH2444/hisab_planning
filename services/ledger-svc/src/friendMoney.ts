@@ -1,21 +1,21 @@
-import type {
-  CreatePayLinkInput,
-  FriendDetail,
-  FriendLedgerItem,
-  Loan,
-  LoanEvent,
-  LoanInput,
-  LoanRepayment,
-  LoanStatus,
-  LoanUpdateInput,
-  NudgeLogInput,
-  PayClaim,
-  PayClaimInput,
-  PublicLinkSummary,
-  PublicLoanDetail,
-  PublicPayDetail,
-  RepaymentInput,
-  TodayItem,
+import {
+  createPayLinkInputSchema,
+  loanInputSchema,
+  loanUpdateSchema,
+  nudgeLogInputSchema,
+  payClaimInputSchema,
+  repaymentInputSchema,
+  type FriendDetail,
+  type FriendLedgerItem,
+  type Loan,
+  type LoanEvent,
+  type LoanRepayment,
+  type LoanStatus,
+  type PayClaim,
+  type PublicLinkSummary,
+  type PublicLoanDetail,
+  type PublicPayDetail,
+  type TodayItem,
 } from "@hisab/contracts";
 import {
   aggregateFriendLedgers,
@@ -49,7 +49,7 @@ import {
   users,
 } from "@hisab/db";
 import { notifyUsersDirect } from "@hisab/notify-svc";
-import { ApiError, cacheGet, cacheSet, newId, readBody, requireUserId, sha256, type ServiceEnv } from "@hisab/service-kit";
+import { ApiError, cacheIncr, newId, readBody, requireUserId, sha256, type ServiceEnv } from "@hisab/service-kit";
 import { and, desc, eq, inArray, isNull, lte, or } from "drizzle-orm";
 import type { Hono } from "hono";
 import { loadPublicClaimDetail, loadPublicCollectionDetail } from "./finalFeatures";
@@ -89,13 +89,11 @@ export async function runWithIdempotency<T extends Record<string, unknown>>(
 export async function checkPublicRateLimit(ip: string, bucket: string, limitPerMin: number): Promise<void> {
   const minuteBucket = Math.floor(Date.now() / 60_000);
   const key = `rl:pub:${bucket}:${ip}:${minuteBucket}`;
-  const raw = await cacheGet(key);
-  const count = raw ? Number(raw) : 0;
-  if (count >= limitPerMin) {
+  const count = await cacheIncr(key, 70);
+  if (count > limitPerMin) {
     console.warn(`[public-rate-limit] bucket=${bucket} ip=${ip} count=${count}`);
     throw new ApiError(429, "rate_limited");
   }
-  await cacheSet(key, String(count + 1), 70);
 }
 
 export function setNoIndexHeaders(c: { header: (k: string, v: string) => void }) {
@@ -527,12 +525,7 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
 
   app.post("/ledger/pay-links", async (c) => {
     const userId = requireUserId(c);
-    const body = await readBody(c, { parse: (v: unknown) => v } as never).catch(() => null);
-    void body;
-    const raw = (await c.req.json().catch(() => null)) as CreatePayLinkInput | null;
-    if (!raw || typeof raw.friendKey !== "string" || typeof raw.currency !== "string") {
-      throw new ApiError(400, "invalid_input");
-    }
+    const raw = await readBody(c, createPayLinkInputSchema);
 
     const ctx = await loadViewerFriendContext(userId);
     const friend = ctx.aggregated.find((f) => f.friendKey === raw.friendKey);
@@ -541,7 +534,7 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
     const rawToken = newId();
     const tokenHash = await sha256(rawToken);
     const now = Date.now();
-    const days = typeof raw.expiresInDays === "number" && raw.expiresInDays >= 1 && raw.expiresInDays <= 90 ? raw.expiresInDays : 14;
+    const days = raw.expiresInDays ?? 14;
     const expiresAt = now + days * DAY_MS;
 
     const db = await getDb();
@@ -555,7 +548,7 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
         currency: raw.currency,
         friendName: friend.name,
         friendKey: friend.friendKey,
-        overrideAmountMinor: typeof raw.amount === "number" && raw.amount > 0 ? raw.amount : null,
+        overrideAmountMinor: raw.amount ?? null,
       },
       expiresAt,
       revokedAt: null,
@@ -630,6 +623,19 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
 
     const isChillarMaaf = claim.claimType === "chillar_maaf";
     await db.transaction(async (tx) => {
+      const claimed = await tx
+        .update(payClaims)
+        .set({
+          status: "confirmed",
+          resolvedAt: now,
+          resolvedBy: userId,
+        })
+        .where(and(eq(payClaims.id, claim.id), eq(payClaims.status, "pending")))
+        .returning();
+      if (claimed.length === 0) {
+        throw new ApiError(409, "claim_already_resolved");
+      }
+
       // 1. Apply against matching group balances in this currency
       if (friend) {
         for (const g of friend.groups) {
@@ -685,6 +691,32 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
           if (!isChillarMaaf && l.netMinor <= 0) continue;
           if (isChillarMaaf && l.netMinor === 0) continue;
           const apply = Math.min(remainingToApply, Math.abs(l.netMinor));
+          if (isChillarMaaf) {
+            const curLoan = (await tx.select().from(loans).where(eq(loans.id, l.loanId)))[0];
+            if (curLoan) {
+              const newForgiven = curLoan.forgivenMinor + apply;
+              const fullyCleared = apply >= Math.abs(l.netMinor);
+              await tx
+                .update(loans)
+                .set({
+                  forgivenMinor: newForgiven,
+                  status: fullyCleared ? "forgiven" : curLoan.status,
+                  updatedAt: now,
+                })
+                .where(eq(loans.id, l.loanId));
+              await tx.insert(loanEvents).values({
+                id: newId(),
+                loanId: l.loanId,
+                actorId: userId,
+                type: "loan_forgiven",
+                data: { forgivenMinor: apply, via: "chillar_maaf" },
+                createdAt: now,
+              });
+              createdSettlementIds.push(l.loanId);
+              remainingToApply -= apply;
+            }
+            continue;
+          }
           const repId = newId();
           await tx.insert(loanRepayments).values({
             id: repId,
@@ -692,11 +724,7 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
             amount: apply,
             date: today,
             method: claim.method,
-            note: isChillarMaaf
-              ? "Chillar Maaf (mutual waive)"
-              : claim.note
-                ? `Pay link (${claim.note})`
-                : "Confirmed via Pay Link",
+            note: claim.note ? `Pay link (${claim.note})` : "Confirmed via Pay Link",
             enteredBy: userId,
             status: "confirmed",
             createdAt: now,
@@ -706,8 +734,8 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
             id: newId(),
             loanId: l.loanId,
             actorId: userId,
-            type: isChillarMaaf ? "loan_forgiven" : "repayment_confirmed",
-            data: { repaymentId: repId, amount: apply, via: isChillarMaaf ? "chillar_maaf" : "pay_link" },
+            type: "repayment_confirmed",
+            data: { repaymentId: repId, amount: apply, via: "pay_link" },
             createdAt: now,
           });
           if (apply >= Math.abs(l.netMinor)) {
@@ -720,16 +748,18 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
 
       await tx
         .update(payClaims)
-        .set({
-          status: "confirmed",
-          settlementIds: createdSettlementIds,
-          resolvedAt: now,
-          resolvedBy: userId,
-        })
+        .set({ settlementIds: createdSettlementIds })
         .where(eq(payClaims.id, claim.id));
     });
 
-    return c.json({ ok: true, id: claim.id, status: "confirmed", settlementIds: createdSettlementIds });
+    return c.json({
+      ok: true,
+      id: claim.id,
+      status: "confirmed",
+      settlementIds: createdSettlementIds,
+      appliedMinor: claim.amount - remainingToApply,
+      unappliedMinor: remainingToApply,
+    });
   });
 
   app.post("/ledger/pay-claims/:id/reject", async (c) => {
@@ -748,10 +778,7 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
 
   app.post("/ledger/nudges", async (c) => {
     const userId = requireUserId(c);
-    const raw = (await c.req.json().catch(() => null)) as NudgeLogInput | null;
-    if (!raw || !raw.friendKey || !raw.scenario || !raw.tone || !raw.lang || !raw.channel) {
-      throw new ApiError(400, "invalid_input");
-    }
+    const raw = await readBody(c, nudgeLogInputSchema);
     const db = await getDb();
     const now = Date.now();
     const id = newId();
@@ -805,10 +832,7 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
 
   app.post("/ledger/loans", async (c) => {
     const userId = requireUserId(c);
-    const raw = (await c.req.json().catch(() => null)) as LoanInput | null;
-    if (!raw || !raw.direction || !raw.counterpartyName || !raw.currency || !raw.principal || !raw.date) {
-      throw new ApiError(400, "invalid_input");
-    }
+    const raw = await readBody(c, loanInputSchema);
 
     const result = await runWithIdempotency(raw.idempotencyKey, userId, "loan_create", async () => {
       const db = await getDb();
@@ -976,8 +1000,7 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
   app.put("/ledger/loans/:id", async (c) => {
     const userId = requireUserId(c);
     const id = c.req.param("id");
-    const body = (await c.req.json().catch(() => null)) as LoanUpdateInput | null;
-    if (!body) throw new ApiError(400, "invalid_input");
+    const body = await readBody(c, loanUpdateSchema);
 
     const db = await getDb();
     const viewer = (await db.select().from(users).where(eq(users.id, userId)))[0];
@@ -1015,39 +1038,39 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
   app.post("/ledger/loans/:id/repayments", async (c) => {
     const userId = requireUserId(c);
     const id = c.req.param("id");
-    const raw = (await c.req.json().catch(() => null)) as RepaymentInput | null;
-    if (!raw || !raw.amount || raw.amount <= 0 || !raw.date) {
-      throw new ApiError(400, "invalid_input");
-    }
+    const raw = await readBody(c, repaymentInputSchema);
 
     const result = await runWithIdempotency(raw.idempotencyKey, userId, `loan_repay_${id}`, async () => {
       const db = await getDb();
       const viewer = (await db.select().from(users).where(eq(users.id, userId)))[0];
       if (!viewer) throw new ApiError(401, "not_signed_in");
-      const { loanRows, repaymentsByLoan } = await loadLoansForUser(userId, viewer.email);
+      const { loanRows } = await loadLoansForUser(userId, viewer.email);
       const row = loanRows.find((r) => r.id === id);
       if (!row) throw new ApiError(404, "not_found");
       if (!row.confirmedByCounterparty || row.status === "pending_confirm" || row.status === "rejected") {
         throw new ApiError(400, "loan_not_confirmed");
       }
 
-      const reps = repaymentsByLoan.get(id) ?? [];
-      const confirmedRepaid = reps.filter((r) => r.status === "confirmed").reduce((s, r) => s + r.amount, 0);
-      const { remainingMinor } = computeLoanMetrics({
-        principal: row.principal,
-        repaidMinor: confirmedRepaid,
-        forgivenMinor: row.forgivenMinor,
-      });
-      if (raw.amount > remainingMinor) throw new ApiError(400, "overpayment_not_allowed");
-
       const viewerIsLender = row.lenderUserId === userId;
       const repStatus = viewerIsLender ? "confirmed" : "pending";
       const repId = newId();
       const now = Date.now();
-      const newRemaining = viewerIsLender ? remainingMinor - raw.amount : remainingMinor;
-      const nextLoanStatus: LoanStatus = newRemaining === 0 ? "settled" : (row.status as LoanStatus);
+      let nextLoanStatus: LoanStatus = row.status as LoanStatus;
 
       await db.transaction(async (tx) => {
+        const freshRow = (await tx.select().from(loans).where(and(eq(loans.id, id), isNull(loans.deletedAt))))[0];
+        if (!freshRow) throw new ApiError(404, "not_found");
+        const reps = await tx.select().from(loanRepayments).where(eq(loanRepayments.loanId, id));
+        const confirmedRepaid = reps.filter((r) => r.status === "confirmed").reduce((s, r) => s + r.amount, 0);
+        const { remainingMinor } = computeLoanMetrics({
+          principal: freshRow.principal,
+          repaidMinor: confirmedRepaid,
+          forgivenMinor: freshRow.forgivenMinor,
+        });
+        if (raw.amount > remainingMinor) throw new ApiError(400, "overpayment_not_allowed");
+        const newRemaining = viewerIsLender ? remainingMinor - raw.amount : remainingMinor;
+        nextLoanStatus = newRemaining === 0 ? "settled" : (freshRow.status as LoanStatus);
+
         await tx.insert(loanRepayments).values({
           id: repId,
           loanId: id,
@@ -1101,19 +1124,28 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
     if (rep.status === "confirmed") return c.json({ ok: true, status: "confirmed" });
     if (rep.status !== "pending") throw new ApiError(409, "already_resolved");
 
-    const allReps = await db.select().from(loanRepayments).where(eq(loanRepayments.loanId, row.id));
-    const confirmedRepaid = allReps.filter((r) => r.status === "confirmed").reduce((s, r) => s + r.amount, 0);
-    const { remainingMinor } = computeLoanMetrics({
-      principal: row.principal,
-      repaidMinor: confirmedRepaid,
-      forgivenMinor: row.forgivenMinor,
-    });
-    if (rep.amount > remainingMinor) throw new ApiError(400, "overpayment_not_allowed");
-
     const now = Date.now();
-    const nextStatus: LoanStatus = remainingMinor - rep.amount === 0 ? "settled" : "active";
+    let nextStatus: LoanStatus = "active";
     await db.transaction(async (tx) => {
-      await tx.update(loanRepayments).set({ status: "confirmed", resolvedAt: now }).where(eq(loanRepayments.id, repId));
+      const claimed = await tx
+        .update(loanRepayments)
+        .set({ status: "confirmed", resolvedAt: now })
+        .where(and(eq(loanRepayments.id, repId), eq(loanRepayments.status, "pending")))
+        .returning();
+      if (claimed.length === 0) throw new ApiError(409, "already_resolved");
+
+      const allReps = await tx.select().from(loanRepayments).where(eq(loanRepayments.loanId, row.id));
+      const confirmedExcludingThis = allReps
+        .filter((r) => r.status === "confirmed" && r.id !== repId)
+        .reduce((s, r) => s + r.amount, 0);
+      const { remainingMinor } = computeLoanMetrics({
+        principal: row.principal,
+        repaidMinor: confirmedExcludingThis,
+        forgivenMinor: row.forgivenMinor,
+      });
+      if (rep.amount > remainingMinor) throw new ApiError(400, "overpayment_not_allowed");
+
+      nextStatus = remainingMinor - rep.amount === 0 ? "settled" : "active";
       await tx.update(loans).set({ status: nextStatus, updatedAt: now }).where(eq(loans.id, row.id));
       await tx.insert(loanEvents).values({
         id: newId(),
@@ -1124,6 +1156,14 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
         createdAt: now,
       });
     });
+
+    if (row.borrowerUserId) {
+      void notifyUsersDirect({
+        recipientUserIds: [row.borrowerUserId],
+        title: "Udhaar repayment confirmed",
+        body: `Your ${formatMoney(rep.amount, row.currency, "en")} repayment was confirmed.`,
+      });
+    }
 
     return c.json({ ok: true, status: "confirmed", loanStatus: nextStatus });
   });
@@ -1158,21 +1198,21 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
     const userId = requireUserId(c);
     const id = c.req.param("id");
     const db = await getDb();
-    const row = (await db.select().from(loans).where(and(eq(loans.id, id), isNull(loans.deletedAt))))[0];
-    if (!row || row.lenderUserId !== userId) throw new ApiError(404, "not_found");
-    if (!row.confirmedByCounterparty) throw new ApiError(400, "loan_not_confirmed");
-
-    const allReps = await db.select().from(loanRepayments).where(eq(loanRepayments.loanId, id));
-    const confirmedRepaid = allReps.filter((r) => r.status === "confirmed").reduce((s, r) => s + r.amount, 0);
-    const { remainingMinor } = computeLoanMetrics({
-      principal: row.principal,
-      repaidMinor: confirmedRepaid,
-      forgivenMinor: row.forgivenMinor,
-    });
-    if (remainingMinor === 0) return c.json({ ok: true, status: row.status });
-
     const now = Date.now();
-    await db.transaction(async (tx) => {
+    const outcome = await db.transaction(async (tx) => {
+      const row = (await tx.select().from(loans).where(and(eq(loans.id, id), isNull(loans.deletedAt))))[0];
+      if (!row || row.lenderUserId !== userId) throw new ApiError(404, "not_found");
+      if (!row.confirmedByCounterparty) throw new ApiError(400, "loan_not_confirmed");
+
+      const allReps = await tx.select().from(loanRepayments).where(eq(loanRepayments.loanId, id));
+      const confirmedRepaid = allReps.filter((r) => r.status === "confirmed").reduce((s, r) => s + r.amount, 0);
+      const { remainingMinor } = computeLoanMetrics({
+        principal: row.principal,
+        repaidMinor: confirmedRepaid,
+        forgivenMinor: row.forgivenMinor,
+      });
+      if (remainingMinor === 0) return { ok: true, status: row.status, forgivenMinor: 0 };
+
       await tx
         .update(loans)
         .set({ forgivenMinor: row.forgivenMinor + remainingMinor, status: "forgiven", updatedAt: now })
@@ -1185,9 +1225,10 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
         data: { forgivenMinor: remainingMinor, currency: row.currency },
         createdAt: now,
       });
+      return { ok: true, forgivenMinor: remainingMinor, status: "forgiven" as const };
     });
 
-    return c.json({ ok: true, forgivenMinor: remainingMinor, status: "forgiven" });
+    return c.json(outcome);
   });
 
   app.post("/ledger/loans/:id/share-link", async (c) => {
@@ -1796,8 +1837,7 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
 
     const token = c.req.param("token");
     const tokenHash = await sha256(token);
-    const raw = (await c.req.json().catch(() => null)) as PayClaimInput | null;
-    if (!raw || !raw.amount || raw.amount <= 0) throw new ApiError(400, "invalid_input");
+    const raw = await readBody(c, payClaimInputSchema);
 
     const db = await getDb();
     const link = (await db.select().from(publicLinks).where(eq(publicLinks.tokenHash, tokenHash)))[0];
@@ -1861,6 +1901,9 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
 
     const row = (await db.select().from(loans).where(and(eq(loans.id, link.targetId), isNull(loans.deletedAt))))[0];
     if (!row) throw new ApiError(404, "not_found");
+    if (c.get("userId") && c.get("userId") === row.createdBy) {
+      throw new ApiError(403, "creator_cannot_self_confirm");
+    }
     if (row.status !== "pending_confirm") {
       return c.json({ ok: true, status: row.status, confirmedByCounterparty: row.confirmedByCounterparty });
     }

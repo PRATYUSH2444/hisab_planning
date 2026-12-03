@@ -1,8 +1,12 @@
 import {
+  collectionContribInputSchema,
   commentInputSchema,
   contactInputSchema,
   createClaimLinkInputSchema,
   createCollectionInputSchema,
+  dishClaimSelectInputSchema,
+  isoDateSchema,
+  minorAmountSchema,
   PAYMENT_METHODS,
   type Collection,
   type CollectionContribution,
@@ -239,6 +243,34 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     return c.json(contact, 201);
   });
 
+  app.patch("/ledger/contacts/:id", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const body = await readBody(c, contactInputSchema.partial());
+    const db = await getDb();
+    const existing = (await db.select().from(userContacts).where(and(eq(userContacts.id, id), eq(userContacts.userId, userId))))[0];
+    if (!existing) throw new ApiError(404, "not_found");
+
+    const name = body.name ? body.name.trim().slice(0, 80) : existing.name;
+    const email = body.email !== undefined ? (body.email ? body.email.trim().toLowerCase() : null) : existing.email;
+    const phone = body.phone !== undefined ? (body.phone ? body.phone.trim() : null) : existing.phone;
+    await db
+      .update(userContacts)
+      .set({ name, email, phone })
+      .where(and(eq(userContacts.id, id), eq(userContacts.userId, userId)));
+
+    const matched = email ? (await db.select({ id: users.id }).from(users).where(eq(users.email, email)))[0] : undefined;
+    const contact: UserContact = {
+      id: existing.id,
+      name,
+      email,
+      phone,
+      friendKey: canonicalFriendKey({ userId: matched?.id ?? null, email, name }),
+      createdAt: existing.createdAt,
+    };
+    return c.json(contact);
+  });
+
   app.delete("/ledger/contacts/:id", async (c) => {
     const userId = requireUserId(c);
     const id = c.req.param("id");
@@ -301,11 +333,48 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     if (recipientIds.length > 0) {
       void notifyUsersDirect({
         recipientUserIds: recipientIds,
+        channel: "expense",
         title: `Comment on ${exp.description}`,
         body: `${viewer.name}: "${body.body.slice(0, 100)}"`,
       });
     }
     return c.json(comment, 201);
+  });
+
+  app.patch("/expenses/:id/comments/:commentId", async (c) => {
+    const userId = requireUserId(c);
+    const { id: expId, commentId } = c.req.param();
+    const body = await readBody(c, commentInputSchema);
+    const db = await getDb();
+    const row = (
+      await db
+        .select()
+        .from(expenseComments)
+        .where(and(eq(expenseComments.id, commentId), eq(expenseComments.expenseId, expId)))
+    )[0];
+    if (!row) throw new ApiError(404, "not_found");
+    if (row.authorUserId !== userId) throw new ApiError(403, "forbidden");
+    await db.update(expenseComments).set({ body: body.body }).where(eq(expenseComments.id, commentId));
+    return c.json<ExpenseComment>({ ...row, body: body.body });
+  });
+
+  app.delete("/expenses/:id/comments/:commentId", async (c) => {
+    const userId = requireUserId(c);
+    const { id: expId, commentId } = c.req.param();
+    const db = await getDb();
+    const row = (
+      await db
+        .select()
+        .from(expenseComments)
+        .where(and(eq(expenseComments.id, commentId), eq(expenseComments.expenseId, expId)))
+    )[0];
+    if (!row) throw new ApiError(404, "not_found");
+    const exp = (await db.select().from(expenses).where(eq(expenses.id, expId)))[0];
+    if (row.authorUserId !== userId && exp?.createdBy !== userId) {
+      throw new ApiError(403, "forbidden");
+    }
+    await db.delete(expenseComments).where(eq(expenseComments.id, commentId));
+    return c.json({ ok: true });
   });
 
   // -------------------------------------------------------------------------
@@ -422,6 +491,9 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       const settlementIds: string[] = [];
       const repaymentIds: string[] = [];
 
+      let confirmedLoanCount = 0;
+      let pendingRepaymentCount = 0;
+
       await db.transaction(async (tx) => {
         for (const g of matchingGroups) {
           const sid = newId();
@@ -485,10 +557,24 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
           });
           if (viewerIsLender) {
             await tx.update(loans).set({ status: "settled", updatedAt: now }).where(eq(loans.id, l.loanId));
+            confirmedLoanCount += 1;
+          } else {
+            pendingRepaymentCount += 1;
           }
           repaymentIds.push(repId);
         }
       });
+
+      if (friend.userId && friend.userId !== userId) {
+        void notifyUsersDirect({
+          recipientUserIds: [friend.userId],
+          title: pendingRepaymentCount > 0 ? "Payment confirmation requested" : "Hisab settled",
+          body:
+            pendingRepaymentCount > 0
+              ? `${ctx.viewer.name} marked ${amountToText(Math.abs(friend.nets[currency] ?? 0), currency)} settled (${pendingRepaymentCount} Udhaar awaiting your confirmation).`
+              : `${ctx.viewer.name} settled your ${amountToText(Math.abs(friend.nets[currency] ?? 0), currency)} balance.`,
+        });
+      }
 
       return {
         status: 201,
@@ -497,7 +583,8 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
           currency,
           netMinor: friend.nets[currency] ?? 0,
           settledGroupCount: settlementIds.length,
-          settledLoanCount: repaymentIds.length,
+          settledLoanCount: confirmedLoanCount,
+          pendingRepaymentCount,
           settlementIds,
           repaymentIds,
         },
@@ -578,6 +665,44 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       createdAt: now,
     };
     return c.json({ session, token: rawToken, url: `/claim/${rawToken}`, expiresAt }, 201);
+  });
+
+  app.get("/ledger/claim-sessions", async (c) => {
+    const userId = requireUserId(c);
+    const tripId = c.req.query("tripId");
+    const db = await getDb();
+    const seats = await db.select({ tripId: tripMembers.tripId }).from(tripMembers).where(eq(tripMembers.userId, userId));
+    const myTripIds = new Set(seats.map((s) => s.tripId));
+    if (tripId) {
+      if (!myTripIds.has(tripId)) throw new ApiError(404, "not_found");
+    }
+    const targetTripIds = tripId ? [tripId] : [...myTripIds];
+    if (targetTripIds.length === 0) return c.json<DishClaimSession[]>([]);
+
+    const rows = await db
+      .select()
+      .from(dishClaimSessions)
+      .where(inArray(dishClaimSessions.tripId, targetTripIds))
+      .orderBy(desc(dishClaimSessions.createdAt))
+      .limit(30);
+
+    return c.json<DishClaimSession[]>(
+      rows.map((sess) => ({
+        id: sess.id,
+        tripId: sess.tripId,
+        merchant: sess.merchant,
+        date: sess.date,
+        currency: sess.currency,
+        items: sess.items,
+        taxMinor: sess.taxMinor,
+        tipMinor: sess.tipMinor,
+        discountMinor: sess.discountMinor,
+        selections: sess.selections ?? [],
+        locked: sess.locked,
+        appliedExpenseId: sess.appliedExpenseId,
+        createdAt: sess.createdAt,
+      })),
+    );
   });
 
   app.get("/ledger/claim-sessions/:id", async (c) => {
@@ -685,6 +810,15 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     }
 
     await db.transaction(async (tx) => {
+      const lockedRows = await tx
+        .update(dishClaimSessions)
+        .set({ locked: true, appliedExpenseId: expId })
+        .where(and(eq(dishClaimSessions.id, sess.id), eq(dishClaimSessions.locked, false)))
+        .returning();
+      if (lockedRows.length === 0) {
+        throw new ApiError(409, "session_locked");
+      }
+
       await tx.insert(expenses).values({
         id: expId,
         tripId: trip.id,
@@ -729,14 +863,26 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
         },
         createdAt: now,
       });
-
-      await tx
-        .update(dishClaimSessions)
-        .set({ locked: true, appliedExpenseId: expId })
-        .where(eq(dishClaimSessions.id, sess.id));
     });
 
     return c.json({ ok: true, expenseId: expId, amount: netTotal, currency: sess.currency }, 201);
+  });
+
+  app.delete("/ledger/claim-sessions/:id", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const sess = (await db.select().from(dishClaimSessions).where(eq(dishClaimSessions.id, id)))[0];
+    if (!sess) throw new ApiError(404, "not_found");
+    await loadTripForUser(sess.tripId, userId);
+    if (sess.locked) throw new ApiError(409, "session_locked");
+    await db.transaction(async (tx) => {
+      if (sess.tokenHash) {
+        await tx.update(publicLinks).set({ revokedAt: Date.now() }).where(eq(publicLinks.tokenHash, sess.tokenHash));
+      }
+      await tx.delete(dishClaimSessions).where(eq(dishClaimSessions.id, id));
+    });
+    return c.json({ ok: true });
   });
 
   app.post("/public/:token/claim-select", async (c) => {
@@ -750,14 +896,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     if (!link || link.kind !== "claim") throw new ApiError(404, "not_found");
     if (link.revokedAt || link.expiresAt < Date.now()) throw new ApiError(400, "link_inactive");
 
-    const raw = (await c.req.json().catch(() => null)) as {
-      claimantKey?: string;
-      claimantName?: string;
-      itemIds?: string[];
-    } | null;
-    if (!raw || typeof raw.claimantKey !== "string" || typeof raw.claimantName !== "string" || !Array.isArray(raw.itemIds)) {
-      throw new ApiError(400, "invalid_input");
-    }
+    const raw = await readBody(c, dishClaimSelectInputSchema);
 
     const sess = (await db.select().from(dishClaimSessions).where(eq(dishClaimSessions.id, link.targetId)))[0];
     if (!sess) throw new ApiError(404, "not_found");
@@ -767,7 +906,12 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     const filteredIds = [...new Set(raw.itemIds.filter((id) => validIds.has(id)))];
     const cleanKey = raw.claimantKey.trim().slice(0, 80);
     const cleanName = raw.claimantName.trim().slice(0, 80);
-    if (!cleanKey || !cleanName) throw new ApiError(400, "invalid_input");
+
+    // Prevent spoofing another known member's key with a mismatched name
+    const existingSlot = (sess.selections ?? []).find((s) => s.claimantKey === cleanKey);
+    if (existingSlot && existingSlot.claimantName.toLowerCase() !== cleanName.toLowerCase()) {
+      throw new ApiError(409, "claimant_slot_taken");
+    }
 
     const nextSelections: DishClaimSelection[] = [
       ...(sess.selections ?? []).filter((s) => s.claimantKey !== cleanKey),
@@ -918,31 +1062,75 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     return c.json({ token: rawToken, url: `/c/${rawToken}`, expiresAt }, 201);
   });
 
+  app.patch("/ledger/collections/:id", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const row = (await db.select().from(collections).where(eq(collections.id, id)))[0];
+    if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
+
+    const body = await readRawJson(c);
+    const title = typeof body.title === "string" && body.title.trim() ? body.title.trim().slice(0, 100) : row.title;
+    const deadline =
+      body.deadline === undefined
+        ? row.deadline
+        : body.deadline === null || body.deadline === ""
+          ? null
+          : isoDateSchema.parse(String(body.deadline).slice(0, 10));
+    const targetAmount =
+      body.targetAmount === undefined
+        ? row.targetAmount
+        : body.targetAmount === null
+          ? null
+          : minorAmountSchema.parse(body.targetAmount);
+    const perHeadAmount =
+      body.perHeadAmount === undefined
+        ? row.perHeadAmount
+        : body.perHeadAmount === null
+          ? null
+          : minorAmountSchema.parse(body.perHeadAmount);
+
+    await db.update(collections).set({ title, deadline, targetAmount, perHeadAmount }).where(eq(collections.id, id));
+    return c.json({ ok: true });
+  });
+
+  app.delete("/ledger/collections/:id", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const row = (await db.select().from(collections).where(eq(collections.id, id)))[0];
+    if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
+
+    await db.transaction(async (tx) => {
+      if (row.tokenHash) {
+        await tx.update(publicLinks).set({ revokedAt: Date.now() }).where(eq(publicLinks.tokenHash, row.tokenHash));
+      }
+      await tx.delete(collectionContributions).where(eq(collectionContributions.collectionId, row.id));
+      await tx.delete(collections).where(eq(collections.id, row.id));
+    });
+    return c.json({ ok: true });
+  });
+
   app.post("/ledger/collections/:id/contributions", async (c) => {
     const userId = requireUserId(c);
     const id = c.req.param("id");
-    const body = await readRawJson(c);
+    const body = await readBody(c, collectionContribInputSchema);
     const db = await getDb();
     const row = (await db.select().from(collections).where(eq(collections.id, id)))[0];
     if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
     if (row.status === "closed") throw new ApiError(400, "collection_closed");
 
-    const amount = typeof body.amount === "number" && body.amount > 0 ? Math.round(body.amount) : 0;
-    const contributorName = typeof body.contributorName === "string" && body.contributorName.trim() ? body.contributorName.trim().slice(0, 80) : "";
-    if (!amount || !contributorName) throw new ApiError(400, "invalid_input");
-
     const cid = newId();
     const now = Date.now();
-    const method: PaymentMethod = PAYMENT_METHODS.includes(body.method as PaymentMethod) ? (body.method as PaymentMethod) : "cash";
     await db.insert(collectionContributions).values({
       id: cid,
       collectionId: row.id,
       contributorUserId: null,
-      contributorName,
-      amount,
-      method,
-      reference: typeof body.reference === "string" ? body.reference.slice(0, 80) : null,
-      note: typeof body.note === "string" ? body.note.slice(0, 200) : null,
+      contributorName: body.contributorName,
+      amount: body.amount,
+      method: body.method,
+      reference: body.reference ?? null,
+      note: body.note ?? null,
       isSpend: body.isSpend === true,
       status: "confirmed",
       createdAt: now,
@@ -964,6 +1152,8 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       .from(collectionContributions)
       .where(and(eq(collectionContributions.id, contribId), eq(collectionContributions.collectionId, row.id))))[0];
     if (!contrib) throw new ApiError(404, "not_found");
+    if (contrib.status === "confirmed") return c.json({ ok: true, status: "confirmed" });
+    if (contrib.status !== "pending") throw new ApiError(409, "already_resolved");
 
     await db
       .update(collectionContributions)
@@ -979,11 +1169,33 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     const row = (await db.select().from(collections).where(eq(collections.id, id)))[0];
     if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
 
+    const contrib = (await db
+      .select()
+      .from(collectionContributions)
+      .where(and(eq(collectionContributions.id, contribId), eq(collectionContributions.collectionId, row.id))))[0];
+    if (!contrib) throw new ApiError(404, "not_found");
+    if (contrib.status !== "pending") throw new ApiError(409, "already_resolved");
+
     await db
       .update(collectionContributions)
       .set({ status: "rejected", resolvedAt: Date.now() })
       .where(and(eq(collectionContributions.id, contribId), eq(collectionContributions.collectionId, row.id)));
     return c.json({ ok: true, status: "rejected" });
+  });
+
+  app.delete("/ledger/collections/:id/contributions/:contribId", async (c) => {
+    const userId = requireUserId(c);
+    const { id, contribId } = c.req.param();
+    const db = await getDb();
+    const row = (await db.select().from(collections).where(eq(collections.id, id)))[0];
+    if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
+
+    const deleted = await db
+      .delete(collectionContributions)
+      .where(and(eq(collectionContributions.id, contribId), eq(collectionContributions.collectionId, row.id)))
+      .returning();
+    if (deleted.length === 0) throw new ApiError(404, "not_found");
+    return c.json({ ok: true });
   });
 
   app.post("/ledger/collections/:id/close", async (c) => {
@@ -1014,32 +1226,20 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     const col = (await db.select().from(collections).where(eq(collections.id, link.targetId)))[0];
     if (!col || col.status === "closed") throw new ApiError(400, "collection_closed");
 
-    const raw = (await c.req.json().catch(() => null)) as {
-      contributorName?: string;
-      amount?: number;
-      method?: PaymentMethod;
-      reference?: string;
-      note?: string;
-      idempotencyKey?: string;
-    } | null;
-    if (!raw || typeof raw.contributorName !== "string" || !raw.contributorName.trim() || !raw.amount || raw.amount <= 0) {
-      throw new ApiError(400, "invalid_input");
-    }
+    const raw = await readBody(c, collectionContribInputSchema);
 
     const result = await runWithIdempotency(raw.idempotencyKey, `pub:${tokenHash}`, "public_collection_pay", async () => {
       const id = newId();
       const now = Date.now();
-      const amount = Math.round(raw.amount!);
-      const method: PaymentMethod = PAYMENT_METHODS.includes(raw.method as PaymentMethod) ? (raw.method as PaymentMethod) : "upi";
       await db.insert(collectionContributions).values({
         id,
         collectionId: col.id,
         contributorUserId: null,
-        contributorName: raw.contributorName!.trim().slice(0, 80),
-        amount,
-        method,
-        reference: raw.reference?.slice(0, 80) ?? null,
-        note: raw.note?.slice(0, 200) ?? null,
+        contributorName: raw.contributorName,
+        amount: raw.amount,
+        method: raw.method,
+        reference: raw.reference ?? null,
+        note: raw.note ?? null,
         isSpend: false,
         status: "pending",
         createdAt: now,
@@ -1047,7 +1247,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       });
       return {
         status: 201,
-        body: { id, status: "pending", amountText: amountToText(amount, col.currency) },
+        body: { id, status: "pending", amountText: amountToText(raw.amount, col.currency) },
       };
     });
 
@@ -1055,7 +1255,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       void notifyUsersDirect({
         recipientUserIds: [col.ownerId],
         title: `Payment for ${col.title}`,
-        body: `${raw.contributorName!.trim()} marked ${amountToText(Math.round(raw.amount!), col.currency)} paid. Open Collections to confirm.`,
+        body: `${raw.contributorName} marked ${amountToText(raw.amount, col.currency)} paid. Open Collections to confirm.`,
       });
     }
 

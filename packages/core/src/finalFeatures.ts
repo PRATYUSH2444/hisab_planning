@@ -142,7 +142,12 @@ export function parseSplitwiseCsv(csvText: string, defaultCurrency = "INR"): Par
     for (let i = 0; i < line.length; i += 1) {
       const ch = line[i]!;
       if (ch === '"') {
-        inQuotes = !inQuotes;
+        if (inQuotes && line[i + 1] === '"') {
+          cur += '"';
+          i += 1;
+        } else {
+          inQuotes = !inQuotes;
+        }
       } else if (ch === "," && !inQuotes) {
         out.push(cur.trim());
         cur = "";

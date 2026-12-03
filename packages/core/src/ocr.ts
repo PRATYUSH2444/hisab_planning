@@ -687,7 +687,11 @@ export function normalizeOcrResult(
   const currency = typeof raw.currency === "string" && raw.currency.length === 3 ? raw.currency.toUpperCase() : defaultCurrency;
   const toSafeMinor = (v: unknown) => {
     if (typeof v === "number" && Number.isFinite(v) && v >= 0) return Math.round(v);
-    if (typeof v === "string" && /^\d+(?:\.\d+)?$/.test(v.trim())) return Math.round(Number(v.trim()));
+    if (typeof v === "string") {
+      const trimmed = v.trim();
+      if (/^\d+\.\d{1,2}$/.test(trimmed)) return Math.round(Number(trimmed) * 100);
+      if (/^\d+(?:\.\d+)?$/.test(trimmed)) return Math.round(Number(trimmed));
+    }
     return 0;
   };
 

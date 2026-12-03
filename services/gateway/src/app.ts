@@ -23,62 +23,93 @@ const PUBLIC_PATHS = new Set([
   "/api/auth/session",
 ]);
 
+function isOriginAllowed(origin: string, reqUrl: string): boolean {
+  let originUrl: URL;
+  let reqHost: string;
+  try {
+    originUrl = new URL(origin);
+    reqHost = new URL(reqUrl).hostname;
+  } catch {
+    return false;
+  }
+  const originHost = originUrl.hostname.toLowerCase();
+  if (originHost === reqHost.toLowerCase()) return true;
+
+  const isDev = process.env.NODE_ENV !== "production" || process.env.DEV_LOGIN === "1";
+  if (isDev) return true;
+
+  const isLocalIp =
+    originHost === "localhost" ||
+    originHost === "127.0.0.1" ||
+    originHost.startsWith("192.168.") ||
+    originHost.startsWith("10.") ||
+    originHost.startsWith("172.") ||
+    originHost.endsWith(".local");
+  if (isLocalIp) return true;
+
+  const rawAllowed = (process.env.ALLOWED_ORIGINS ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (process.env.APP_URL) rawAllowed.push(process.env.APP_URL.trim());
+
+  return rawAllowed.some((ao) => {
+    try {
+      const normalized = ao.includes("://") ? ao : `https://${ao}`;
+      const cleaned = normalized.replace("://*.", "://");
+      const allowedUrl = new URL(cleaned);
+      const allowedHost = allowedUrl.hostname.toLowerCase();
+      if (ao.includes("*.")) {
+        return originHost === allowedHost || originHost.endsWith(`.${allowedHost}`);
+      }
+      return originHost === allowedHost;
+    } catch {
+      return false;
+    }
+  });
+}
+
 export function createGatewayApp() {
   const app = new Hono<ServiceEnv>();
 
-  app.use("/api/*", cors({ origin: (origin) => origin || "*", credentials: true }));
+  app.use(
+    "/api/*",
+    cors({
+      origin: (origin, c) => {
+        if (!origin) return "";
+        return isOriginAllowed(origin, c.req.url) ? origin : "";
+      },
+      credentials: true,
+    }),
+  );
 
-  // Origin check for browser mutating requests (unless Bearer token is used by mobile/API clients)
+  // Session resolution & CSRF Origin validation middleware
   app.use("/api/*", async (c, next) => {
-    if (c.req.method !== "GET" && c.req.method !== "HEAD" && !c.req.header("authorization")) {
-      const origin = c.req.header("Origin");
-      if (origin && new URL(origin).host !== new URL(c.req.url).host) {
-        const originHost = new URL(origin).hostname;
-        const reqHost = new URL(c.req.url).hostname;
-        const isDev = process.env.NODE_ENV !== "production" || process.env.DEV_LOGIN === "1";
-        const isLocalIp =
-          originHost === "localhost" ||
-          originHost === "127.0.0.1" ||
-          originHost.startsWith("192.168.") ||
-          originHost.startsWith("10.") ||
-          originHost.startsWith("172.") ||
-          originHost.endsWith(".local");
+    const authHeader = c.req.header("authorization") ?? "";
+    const bearer = authHeader.replace(/^Bearer\s+/i, "").trim();
+    const cronSecret = process.env.CRON_SECRET?.trim();
+    const isCronAuth =
+      Boolean(cronSecret && bearer && bearer === cronSecret) &&
+      (c.req.path === "/api/cron/cleanup" || c.req.path === "/api/cron/tick");
 
-        const appUrl = process.env.APP_URL;
-        const allowedOrigins = (process.env.ALLOWED_ORIGINS ?? "")
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean);
-        if (appUrl) allowedOrigins.push(appUrl);
+    const cookieToken = getCookie(c, "hisab_session");
+    const bearerUser = bearer && !isCronAuth ? await resolveSessionUser(bearer) : null;
+    const user = bearerUser ?? (cookieToken ? await resolveSessionUser(cookieToken) : null);
+    if (user) c.set("userId", user.id);
 
-        const isAllowedOrigin = allowedOrigins.some((ao) => {
-          try {
-            const allowedHost = new URL(ao.startsWith("http") ? ao : `https://${ao}`).hostname;
-            return originHost === allowedHost || originHost.endsWith(`.${allowedHost}`) || origin.startsWith(ao);
-          } catch {
-            return false;
-          }
-        });
-
-        if (!isDev && !isLocalIp && !isAllowedOrigin && originHost !== reqHost) {
-          throw new ApiError(403, "bad_origin");
-        }
+    // Enforce origin check on mutating browser requests unless authenticated via verified Bearer/Cron token
+    if (c.req.method !== "GET" && c.req.method !== "HEAD" && !bearerUser && !isCronAuth) {
+      const origin = c.req.header("Origin") || c.req.header("Referer");
+      if (origin && !isOriginAllowed(origin, c.req.url)) {
+        throw new ApiError(403, "bad_origin");
       }
     }
-    await next();
-  });
-
-  // Session resolution middleware
-  app.use("/api/*", async (c, next) => {
-    const bearer = c.req.header("authorization")?.replace(/^Bearer\s+/i, "");
-    const token = bearer || getCookie(c, "hisab_session");
-    const user = await resolveSessionUser(token);
-    if (user) c.set("userId", user.id);
 
     const isPublic =
       PUBLIC_PATHS.has(c.req.path) ||
       c.req.path.startsWith("/api/public/") ||
-      c.req.path === "/api/ledger/receipts/view";
+      c.req.path === "/api/ledger/receipts/view" ||
+      isCronAuth;
     if (!isPublic && !user) {
       throw new ApiError(401, "not_signed_in");
     }

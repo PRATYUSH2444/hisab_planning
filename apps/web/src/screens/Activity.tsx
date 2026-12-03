@@ -3,7 +3,7 @@ import type { ActivityItem } from "@hisab/contracts";
 import { ArrowUUpLeftIcon, ArrowsLeftRightIcon, ReceiptIcon, TrashIcon, UsersThreeIcon, type Icon } from "@phosphor-icons/react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
-import { LoadError, Loading } from "../components/feedback";
+import { ErrorNote, LoadError, Loading } from "../components/feedback";
 import { useMoney } from "../components/Money";
 import { Card, Screen } from "../components/Screen";
 import { cn, firstName, formatTimestamp } from "../lib/format";
@@ -77,6 +77,7 @@ export function Activity() {
   return (
     <Screen back="/" tabs addExpenseFor={(trips.data?.length ?? 0) > 0 ? true : undefined}>
       <h1 className="mb-4 px-1 text-2xl font-extrabold tracking-tight">{t("activity.title")}</h1>
+      <div className="mb-3 empty:hidden"><ErrorNote error={revert.error} /></div>
       {activity.isPending ? (
         <Loading />
       ) : activity.isError ? (

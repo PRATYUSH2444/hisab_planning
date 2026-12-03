@@ -5,8 +5,11 @@ import {
   useCollections,
   useConfirmCollectionContribution,
   useCreateCollection,
+  useDeleteCollection,
+  useDeleteCollectionContribution,
   useRejectCollectionContribution,
   useShareCollectionLink,
+  useUpdateCollection,
   useUser,
 } from "@hisab/api-client";
 import { COLLECTION_MODES, type CollectionMode } from "@hisab/contracts";
@@ -18,8 +21,10 @@ import {
   DownloadSimpleIcon,
   HandCoinsIcon,
   LockIcon,
+  PencilSimpleIcon,
   PlusIcon,
   ShareNetworkIcon,
+  TrashIcon,
   XIcon,
 } from "@phosphor-icons/react";
 import { useState, type FormEvent } from "react";
@@ -27,7 +32,7 @@ import { useTranslation } from "react-i18next";
 import { Link, useNavigate, useParams } from "react-router";
 import { CurrencyPicker } from "../components/CurrencyPicker";
 import { Field, Segmented, inputClass } from "../components/controls";
-import { EmptyState, ErrorNote, LoadError, Loading, Sheet } from "../components/feedback";
+import { ConfirmSheet, EmptyState, ErrorNote, LoadError, Loading, Sheet } from "../components/feedback";
 import { Card, PrimaryButton, Screen, SectionTitle } from "../components/Screen";
 import { cn } from "../lib/format";
 
@@ -202,19 +207,27 @@ export function Collections() {
 
 export function CollectionDetail() {
   const { id } = useParams();
+  const navigate = useNavigate();
   const { t, i18n } = useTranslation();
   const colQuery = useCollection(id);
   const shareLink = useShareCollectionLink();
   const addEntry = useAddCollectionContribution(id ?? "");
   const confirm = useConfirmCollectionContribution(id ?? "");
   const reject = useRejectCollectionContribution(id ?? "");
+  const delEntry = useDeleteCollectionContribution(id ?? "");
   const closePot = useCloseCollection(id ?? "");
+  const updateCol = useUpdateCollection(id ?? "");
+  const deleteCol = useDeleteCollection();
 
   const [shareUrl, setShareUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [entryMode, setEntryMode] = useState<"cash" | "spend" | null>(null);
   const [entryName, setEntryName] = useState("");
   const [entryAmt, setEntryAmt] = useState("");
+  const [editOpen, setEditOpen] = useState(false);
+  const [editTitle, setEditTitle] = useState("");
+  const [editDeadline, setEditDeadline] = useState("");
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   if (colQuery.isPending) return <Screen back="/collections"><Loading /></Screen>;
   if (colQuery.isError) return <Screen back="/collections"><LoadError error={colQuery.error} onRetry={() => void colQuery.refetch()} /></Screen>;
@@ -289,14 +302,36 @@ export function CollectionDetail() {
               {col.deadline ? ` · Due ${col.deadline}` : ""}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            className="inline-flex items-center gap-1 rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs font-bold text-ink"
-          >
-            <DownloadSimpleIcon size={14} />
-            CSV
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setEditTitle(col.title);
+                setEditDeadline(col.deadline ?? "");
+                setEditOpen(true);
+              }}
+              className="inline-flex size-8 items-center justify-center rounded-md border border-line bg-canvas text-muted hover:text-ink"
+              aria-label={t("common.save")}
+            >
+              <PencilSimpleIcon size={14} weight="bold" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteOpen(true)}
+              className="inline-flex size-8 items-center justify-center rounded-md border border-line bg-canvas text-muted hover:text-owe-600"
+              aria-label={t("common.delete")}
+            >
+              <TrashIcon size={14} weight="bold" />
+            </button>
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="inline-flex items-center gap-1 rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs font-bold text-ink"
+            >
+              <DownloadSimpleIcon size={14} />
+              CSV
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-3 gap-2 text-center">
@@ -373,6 +408,8 @@ export function CollectionDetail() {
             </button>
           </div>
         )}
+        <ErrorNote error={shareLink.error ?? confirm.error ?? reject.error ?? closePot.error ?? delEntry.error ?? deleteCol.error} />
+        <ErrorNote error={shareLink.error ?? confirm.error ?? reject.error ?? closePot.error ?? delEntry.error ?? deleteCol.error} />
       </Card>
 
       <SectionTitle>{t("finalSpec.collections.collected")} ({col.contributions.length})</SectionTitle>
@@ -397,7 +434,7 @@ export function CollectionDetail() {
                 {c.isSpend ? "-" : "+"}
                 {formatMoney(c.amount, col.currency, i18n.language)}
               </span>
-              {c.status === "pending" && (
+              {c.status === "pending" ? (
                 <div className="flex gap-1">
                   <button
                     type="button"
@@ -416,10 +453,21 @@ export function CollectionDetail() {
                     <XIcon size={14} weight="bold" />
                   </button>
                 </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={delEntry.isPending}
+                  onClick={() => delEntry.mutate(c.id)}
+                  className="inline-flex size-7 items-center justify-center rounded text-muted hover:text-owe-600"
+                  aria-label={t("common.delete")}
+                >
+                  <TrashIcon size={14} />
+                </button>
               )}
             </div>
           ))
         )}
+        <ErrorNote error={shareLink.error ?? confirm.error ?? reject.error ?? closePot.error ?? delEntry.error ?? deleteCol.error} />
       </Card>
 
       <Sheet open={Boolean(entryMode)} onClose={() => setEntryMode(null)} label="Collection Entry">
@@ -442,11 +490,45 @@ export function CollectionDetail() {
             placeholder={`${col.currency} amount`}
             className={inputClass}
           />
+          <ErrorNote error={addEntry.error} />
           <PrimaryButton type="submit" disabled={addEntry.isPending}>
             {t("common.save")}
           </PrimaryButton>
         </form>
       </Sheet>
+
+      <Sheet open={editOpen} onClose={() => setEditOpen(false)} label={t("finalSpec.collections.title")}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!editTitle.trim()) return;
+            updateCol.mutate(
+              { title: editTitle.trim(), deadline: editDeadline.trim() || null },
+              { onSuccess: () => setEditOpen(false) },
+            );
+          }}
+          className="space-y-4"
+        >
+          <h2 className="text-lg font-extrabold">{t("finalSpec.collections.title")}</h2>
+          <Field label={t("finalSpec.collections.titleLabel")} htmlFor="edit-col-title">
+            <input id="edit-col-title" required value={editTitle} onChange={(e) => setEditTitle(e.target.value)} className={inputClass} />
+          </Field>
+          <Field label={t("finalSpec.collections.deadline")} htmlFor="edit-col-deadline">
+            <input id="edit-col-deadline" type="date" value={editDeadline} onChange={(e) => setEditDeadline(e.target.value)} className={inputClass} />
+          </Field>
+          <ErrorNote error={updateCol.error} />
+          <PrimaryButton type="submit" disabled={!editTitle.trim() || updateCol.isPending}>
+            {t("common.save")}
+          </PrimaryButton>
+        </form>
+      </Sheet>
+
+      <ConfirmSheet
+        open={confirmDeleteOpen}
+        onClose={() => setConfirmDeleteOpen(false)}
+        title={`${t("common.delete")} ${col.title}?`}
+        onConfirm={() => deleteCol.mutate(col.id, { onSuccess: () => navigate("/collections", { replace: true }) })}
+      />
     </Screen>
   );
 }

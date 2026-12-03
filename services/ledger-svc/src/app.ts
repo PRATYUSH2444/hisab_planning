@@ -26,7 +26,7 @@ import {
   verifySignedReceiptRequest,
 } from "./receiptVault";
 
-export { getReceiptBytes };
+export { getReceiptBytes, userCanAccessReceipt };
 
 function validateExpenseShares(e: ExpenseInput, members: Member[]) {
   const memberIds = new Set(members.map((m) => m.id));
@@ -228,6 +228,7 @@ export function createLedgerApp() {
     const now = Date.now();
     const { data, userIds } = buildExpenseActivity({ ...body, shares }, members);
 
+    const nextReceiptKey = body.receiptKey !== undefined ? body.receiptKey : existing.receiptKey;
     await db.transaction(async (tx) => {
       await tx
         .update(expenses)
@@ -239,7 +240,7 @@ export function createLedgerApp() {
           date: body.date,
           splitMode: body.splitMode,
           splitInputs: body.splitInputs ?? null,
-          receiptKey: body.receiptKey ?? existing.receiptKey,
+          receiptKey: nextReceiptKey,
           fromKitty: body.fromKitty ?? existing.fromKitty,
           hiddenFromMember: body.hiddenFromMember !== undefined ? body.hiddenFromMember : existing.hiddenFromMember,
           pinTag: body.pinTag !== undefined ? body.pinTag : existing.pinTag,
@@ -259,6 +260,10 @@ export function createLedgerApp() {
         createdAt: now,
       });
     });
+
+    if (existing.receiptKey && existing.receiptKey !== nextReceiptKey) {
+      void softDeleteReceiptForExpense(existing.receiptKey).catch(() => {});
+    }
 
     void processNotificationEvent({
       activityId: actId,
@@ -385,6 +390,35 @@ export function createLedgerApp() {
       return { status: 201, body: { id } };
     });
     return c.json(idem.body, idem.status as 201);
+  });
+
+  app.put("/settlements/:id", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const row = (await db.select().from(settlements).where(and(eq(settlements.id, id), isNull(settlements.deletedAt))))[0];
+    if (!row) throw new ApiError(404, "not_found");
+
+    const g = await loadTripForUser(row.tripId, userId);
+    const members = await loadTripMembers(g.id);
+    const body = await readBody(c, settlementInputSchema);
+    const from = members.find((m) => m.id === body.from);
+    const to = members.find((m) => m.id === body.to);
+    if (!from || !to) throw new ApiError(400, "invalid_input");
+
+    await db
+      .update(settlements)
+      .set({
+        currency: body.currency,
+        fromMember: from.id,
+        toMember: to.id,
+        amount: body.amount,
+        date: body.date,
+        method: body.method,
+        note: body.note ?? null,
+      })
+      .where(eq(settlements.id, id));
+    return c.json({ ok: true });
   });
 
   app.delete("/settlements/:id", async (c) => {

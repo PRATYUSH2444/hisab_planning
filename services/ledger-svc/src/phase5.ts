@@ -1,11 +1,15 @@
 import {
+  CATEGORIES,
+  isoDateSchema,
   kittyEntryInputSchema,
+  minorAmountSchema,
+  quickTabInputSchema,
   recurringBillInputSchema,
   turnTrackerInputSchema,
+  type Category,
   type Expense,
   type KittyEntry,
   type KittySummary,
-  type QuickTabInput,
   type QuickTabTag,
   type RecurringBill,
   type SplitPreset,
@@ -32,10 +36,12 @@ import {
   loans,
   recurringBills,
   settlements,
+  tripMembers,
   trips,
   turnTrackers,
   users,
 } from "@hisab/db";
+import { notifyUsersDirect } from "@hisab/notify-svc";
 import { ApiError, newId, readBody, requireUserId, sha256, type ServiceEnv } from "@hisab/service-kit";
 import { loadTripForUser, loadTripMembers } from "@hisab/trip-svc";
 import { and, asc, desc, eq, inArray, isNull, lte } from "drizzle-orm";
@@ -78,78 +84,97 @@ export async function materializeFixedRecurringForTrips(tripIds: string[]): Prom
   let posted = 0;
   for (const bill of dueBills) {
     if (!bill.amount || bill.amount <= 0 || bill.memberIds.length === 0) continue;
-    const dueDate = bill.nextDueDate;
-    const nextDate = advanceRecurringDate(dueDate, bill.cadence, bill.dayOfPeriod);
-    const owedShares = splitByWeights(
-      bill.amount,
-      bill.memberIds.map(() => 1),
-    );
-    const now = Date.now();
-    const expId = newId();
-    const actId = newId();
-
-    const didAdvance = await db.transaction(async (tx) => {
-      const updated = await tx
-        .update(recurringBills)
-        .set({ nextDueDate: nextDate, lastPostedDate: dueDate })
-        .where(and(eq(recurringBills.id, bill.id), eq(recurringBills.nextDueDate, dueDate)))
-        .returning();
-
-      if (updated.length === 0) return false;
-
-      await tx.insert(expenses).values({
-        id: expId,
-        tripId: bill.tripId,
-        description: `${bill.title} (Auto)`,
-        category: bill.category,
-        currency: bill.currency,
-        amount: bill.amount!,
-        date: dueDate,
-        splitMode: "equal",
-        splitInputs: null,
-        receiptKey: null,
-        fromKitty: false,
-        hiddenFromMember: null,
-        pinTag: null,
-        createdBy: bill.createdBy,
-        createdAt: now,
-        updatedAt: now,
-      });
-
-      const shareMap = new Map<string, { paid: number; owed: number }>();
-      shareMap.set(bill.paidByMember, { paid: bill.amount!, owed: 0 });
-      bill.memberIds.forEach((mId, idx) => {
-        const cur = shareMap.get(mId) ?? { paid: 0, owed: 0 };
-        cur.owed += owedShares[idx] ?? 0;
-        shareMap.set(mId, cur);
-      });
-
-      await tx.insert(expenseShares).values(
-        [...shareMap.entries()].map(([memberId, val]) => ({
-          expenseId: expId,
-          memberId,
-          paid: val.paid,
-          owed: val.owed,
-        })),
+    const uniqueMembers = [...new Set(bill.memberIds)];
+    let curDue = bill.nextDueDate;
+    let guard = 0;
+    while (curDue <= today && guard < 12) {
+      guard += 1;
+      const dueDate = curDue;
+      const nextDate = advanceRecurringDate(dueDate, bill.cadence, bill.dayOfPeriod);
+      const owedShares = splitByWeights(
+        bill.amount,
+        uniqueMembers.map(() => 1),
       );
+      const now = Date.now();
+      const expId = newId();
+      const actId = newId();
 
-      await tx.insert(activity).values({
-        id: actId,
-        tripId: bill.tripId,
-        actorId: bill.createdBy,
-        type: "expense_added",
-        data: {
-          expenseId: expId,
+      const didAdvance = await db.transaction(async (tx) => {
+        const updated = await tx
+          .update(recurringBills)
+          .set({ nextDueDate: nextDate, lastPostedDate: dueDate })
+          .where(and(eq(recurringBills.id, bill.id), eq(recurringBills.nextDueDate, dueDate)))
+          .returning();
+
+        if (updated.length === 0) return false;
+
+        await tx.insert(expenses).values({
+          id: expId,
+          tripId: bill.tripId,
           description: `${bill.title} (Auto)`,
-          amount: bill.amount!,
+          category: bill.category,
           currency: bill.currency,
-        },
-        createdAt: now,
-      });
-      return true;
-    });
+          amount: bill.amount!,
+          date: dueDate,
+          splitMode: "equal",
+          splitInputs: null,
+          receiptKey: null,
+          fromKitty: false,
+          hiddenFromMember: null,
+          pinTag: null,
+          createdBy: bill.createdBy,
+          createdAt: now,
+          updatedAt: now,
+        });
 
-    if (didAdvance) posted += 1;
+        const shareMap = new Map<string, { paid: number; owed: number }>();
+        shareMap.set(bill.paidByMember, { paid: bill.amount!, owed: 0 });
+        uniqueMembers.forEach((mId, idx) => {
+          const cur = shareMap.get(mId) ?? { paid: 0, owed: 0 };
+          cur.owed += owedShares[idx] ?? 0;
+          shareMap.set(mId, cur);
+        });
+
+        await tx.insert(expenseShares).values(
+          [...shareMap.entries()].map(([memberId, val]) => ({
+            expenseId: expId,
+            memberId,
+            paid: val.paid,
+            owed: val.owed,
+          })),
+        );
+
+        await tx.insert(activity).values({
+          id: actId,
+          tripId: bill.tripId,
+          actorId: bill.createdBy,
+          type: "expense_added",
+          data: {
+            expenseId: expId,
+            description: `${bill.title} (Auto)`,
+            amount: bill.amount!,
+            currency: bill.currency,
+          },
+          createdAt: now,
+        });
+        return true;
+      });
+
+      if (!didAdvance) break;
+      posted += 1;
+      curDue = nextDate;
+      void (async () => {
+        const rows = await db.select({ userId: tripMembers.userId }).from(tripMembers).where(eq(tripMembers.tripId, bill.tripId));
+        const uids = rows.map((r) => r.userId).filter((u): u is string => Boolean(u));
+        if (uids.length > 0) {
+          await notifyUsersDirect({
+            recipientUserIds: uids,
+            title: `Auto-bill posted: ${bill.title}`,
+            body: `${bill.title} (${formatMoney(bill.amount!, bill.currency, "en")}) was auto-split on ${dueDate}.`,
+          });
+        }
+      })().catch(() => {});
+    }
   }
   return posted;
 }
@@ -160,10 +185,7 @@ export function mountPhase5Routes(app: Hono<ServiceEnv>) {
   // -------------------------------------------------------------------------
   app.post("/ledger/quick-tab", async (c) => {
     const userId = requireUserId(c);
-    const body = (await c.req.json().catch(() => null)) as QuickTabInput | null;
-    if (!body || !body.counterpartyName || !body.amount || body.amount <= 0 || !body.currency) {
-      throw new ApiError(400, "invalid_input");
-    }
+    const body = await readBody(c, quickTabInputSchema);
 
     const res = await runWithIdempotency(body.idempotencyKey, userId, "quick_tab", async () => {
       const db = await getDb();
@@ -290,6 +312,7 @@ export function mountPhase5Routes(app: Hono<ServiceEnv>) {
     const db = await getDb();
     const id = newId();
     const now = Date.now();
+    const uniqueMembers = [...new Set(body.memberIds)];
     await db.insert(recurringBills).values({
       id,
       tripId: g.id,
@@ -301,7 +324,7 @@ export function mountPhase5Routes(app: Hono<ServiceEnv>) {
       cadence: body.cadence,
       dayOfPeriod: body.dayOfPeriod,
       paidByMember: body.paidByMember,
-      memberIds: body.memberIds,
+      memberIds: uniqueMembers,
       nextDueDate: body.nextDueDate,
       lastPostedDate: null,
       paused: false,
@@ -319,8 +342,8 @@ export function mountPhase5Routes(app: Hono<ServiceEnv>) {
     if (!bill) throw new ApiError(404, "not_found");
     await loadTripForUser(bill.tripId, userId);
 
-    const raw = (await c.req.json().catch(() => ({}))) as { amount?: number };
-    const amount = typeof raw.amount === "number" && Number.isSafeInteger(raw.amount) && raw.amount > 0 ? raw.amount : bill.amount;
+    const raw = (await c.req.json().catch(() => ({}))) as { amount?: unknown };
+    const amount = raw.amount !== undefined ? minorAmountSchema.parse(raw.amount) : bill.amount;
     if (!amount || amount <= 0) throw new ApiError(400, "invalid_input");
 
     const expId = newId();
@@ -395,12 +418,40 @@ export function mountPhase5Routes(app: Hono<ServiceEnv>) {
     const db = await getDb();
     const bill = (await db.select().from(recurringBills).where(eq(recurringBills.id, id)))[0];
     if (!bill) throw new ApiError(404, "not_found");
-    await loadTripForUser(bill.tripId, userId);
-    const raw = (await c.req.json().catch(() => ({}))) as { paused?: boolean };
-    await db
-      .update(recurringBills)
-      .set({ paused: typeof raw.paused === "boolean" ? raw.paused : bill.paused })
-      .where(eq(recurringBills.id, id));
+    const g = await loadTripForUser(bill.tripId, userId);
+    const raw = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const members = await loadTripMembers(g.id);
+    const memberSet = new Set(members.map((m) => m.id));
+
+    const nextMembers = Array.isArray(raw.memberIds)
+      ? [...new Set(raw.memberIds.filter((m): m is string => typeof m === "string" && memberSet.has(m)))]
+      : bill.memberIds;
+    if (nextMembers.length === 0) throw new ApiError(400, "invalid_input");
+
+    const paidByMember =
+      typeof raw.paidByMember === "string" && memberSet.has(raw.paidByMember) ? raw.paidByMember : bill.paidByMember;
+
+    const patch = {
+      title: typeof raw.title === "string" && raw.title.trim() ? raw.title.trim().slice(0, 100) : bill.title,
+      category: CATEGORIES.includes(raw.category as Category) ? (raw.category as Category) : bill.category,
+      isVariable: typeof raw.isVariable === "boolean" ? raw.isVariable : bill.isVariable,
+      amount:
+        raw.amount === undefined
+          ? bill.amount
+          : raw.amount === null
+            ? null
+            : minorAmountSchema.parse(raw.amount),
+      cadence: raw.cadence === "weekly" || raw.cadence === "monthly" ? raw.cadence : bill.cadence,
+      dayOfPeriod:
+        typeof raw.dayOfPeriod === "number" && Number.isInteger(raw.dayOfPeriod) && raw.dayOfPeriod >= 0 && raw.dayOfPeriod <= 31
+          ? raw.dayOfPeriod
+          : bill.dayOfPeriod,
+      paidByMember,
+      memberIds: nextMembers,
+      nextDueDate: typeof raw.nextDueDate === "string" ? isoDateSchema.parse(raw.nextDueDate) : bill.nextDueDate,
+      paused: typeof raw.paused === "boolean" ? raw.paused : bill.paused,
+    };
+    await db.update(recurringBills).set(patch).where(eq(recurringBills.id, id));
     return c.json({ ok: true });
   });
 
@@ -486,6 +537,32 @@ export function mountPhase5Routes(app: Hono<ServiceEnv>) {
       .where(eq(turnTrackers.id, id));
 
     return c.json({ ok: true, currentIndex: nextIndex, currentMemberId: row.memberIds[nextIndex] });
+  });
+
+  app.patch("/turns/:id", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const row = (await db.select().from(turnTrackers).where(and(eq(turnTrackers.id, id), isNull(turnTrackers.deletedAt))))[0];
+    if (!row) throw new ApiError(404, "not_found");
+    const g = await loadTripForUser(row.tripId, userId);
+    const body = await readBody(c, turnTrackerInputSchema.partial());
+    const members = await loadTripMembers(g.id);
+    const memberSet = new Set(members.map((m) => m.id));
+    if (body.memberIds && body.memberIds.some((m) => !memberSet.has(m))) {
+      throw new ApiError(400, "invalid_input");
+    }
+    const nextMembers = body.memberIds ? [...new Set(body.memberIds)] : row.memberIds;
+    if (nextMembers.length < 2) throw new ApiError(400, "invalid_input");
+    await db
+      .update(turnTrackers)
+      .set({
+        title: body.title ?? row.title,
+        memberIds: nextMembers,
+        currentIndex: row.currentIndex % nextMembers.length,
+      })
+      .where(eq(turnTrackers.id, id));
+    return c.json({ ok: true });
   });
 
   app.delete("/turns/:id", async (c) => {
@@ -594,56 +671,62 @@ export function mountPhase5Routes(app: Hono<ServiceEnv>) {
     const cur = raw.currency || g.currency;
 
     const db = await getDb();
-    const [entries, kittyExpenses] = await Promise.all([
-      db
-        .select()
-        .from(kittyContributions)
-        .where(and(eq(kittyContributions.tripId, g.id), eq(kittyContributions.currency, cur), isNull(kittyContributions.deletedAt))),
-      db
-        .select()
-        .from(expenses)
-        .where(and(eq(expenses.tripId, g.id), eq(expenses.currency, cur), eq(expenses.fromKitty, true), isNull(expenses.deletedAt))),
-    ]);
-
-    const deposited = entries.filter((e) => e.kind === "deposit").reduce((s, e) => s + e.amount, 0);
-    const refunded = entries.filter((e) => e.kind === "refund").reduce((s, e) => s + e.amount, 0);
-    const spent = kittyExpenses.reduce((s, e) => s + e.amount, 0);
-    const remaining = Math.max(0, deposited - spent - refunded);
-    if (remaining <= 0) return c.json({ ok: true, refunded: 0 });
-
-    const holderId = entries[0]?.holderMemberId ?? g.myMemberId;
-    const netDepByMember = new Map<string, number>();
-    for (const e of entries) {
-      const curAmt = netDepByMember.get(e.memberId) ?? 0;
-      netDepByMember.set(e.memberId, curAmt + (e.kind === "deposit" ? e.amount : -e.amount));
-    }
-    const contributors = [...netDepByMember.entries()].filter(([, amt]) => amt > 0);
-    if (contributors.length === 0) return c.json({ ok: true, refunded: 0 });
-
-    const shares = splitByWeights(
-      remaining,
-      contributors.map(([, amt]) => amt),
-    );
     const today = todayIso();
     const now = Date.now();
-    await db.insert(kittyContributions).values(
-      contributors.map(([memberId], idx) => ({
-        id: newId(),
-        tripId: g.id,
-        memberId,
-        holderMemberId: holderId,
-        currency: cur,
-        amount: shares[idx] ?? 0,
-        kind: "refund" as const,
-        note: "Kitty leftover return",
-        date: today,
-        createdBy: userId,
-        createdAt: now,
-        deletedAt: null,
-      })).filter((r) => r.amount > 0),
-    );
+    const refunded = await db.transaction(async (tx) => {
+      const [entries, kittyExpenses] = await Promise.all([
+        tx
+          .select()
+          .from(kittyContributions)
+          .where(and(eq(kittyContributions.tripId, g.id), eq(kittyContributions.currency, cur), isNull(kittyContributions.deletedAt))),
+        tx
+          .select()
+          .from(expenses)
+          .where(and(eq(expenses.tripId, g.id), eq(expenses.currency, cur), eq(expenses.fromKitty, true), isNull(expenses.deletedAt))),
+      ]);
 
-    return c.json({ ok: true, refunded: remaining });
+      const deposited = entries.filter((e) => e.kind === "deposit").reduce((s, e) => s + e.amount, 0);
+      const alreadyRefunded = entries.filter((e) => e.kind === "refund").reduce((s, e) => s + e.amount, 0);
+      const spent = kittyExpenses.reduce((s, e) => s + e.amount, 0);
+      const remaining = Math.max(0, deposited - spent - alreadyRefunded);
+      if (remaining <= 0) return 0;
+
+      const holderId = entries[0]?.holderMemberId ?? g.myMemberId;
+      const netDepByMember = new Map<string, number>();
+      for (const e of entries) {
+        const curAmt = netDepByMember.get(e.memberId) ?? 0;
+        netDepByMember.set(e.memberId, curAmt + (e.kind === "deposit" ? e.amount : -e.amount));
+      }
+      const contributors = [...netDepByMember.entries()].filter(([, amt]) => amt > 0);
+      if (contributors.length === 0) return 0;
+
+      const shares = splitByWeights(
+        remaining,
+        contributors.map(([, amt]) => amt),
+      );
+      const rows = contributors
+        .map(([memberId], idx) => ({
+          id: newId(),
+          tripId: g.id,
+          memberId,
+          holderMemberId: holderId,
+          currency: cur,
+          amount: shares[idx] ?? 0,
+          kind: "refund" as const,
+          note: "Kitty leftover return",
+          date: today,
+          createdBy: userId,
+          createdAt: now,
+          deletedAt: null,
+        }))
+        .filter((r) => r.amount > 0);
+      if (rows.length > 0) {
+        await tx.insert(kittyContributions).values(rows);
+      }
+      return remaining;
+    });
+
+    return c.json({ ok: true, refunded });
   });
 
   app.delete("/kitty/:id", async (c) => {

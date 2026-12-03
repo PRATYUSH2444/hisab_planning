@@ -10,8 +10,8 @@ import type {
   TripDetail,
   TripSummary,
 } from "@hisab/contracts";
-import { GROUP_TYPES, itineraryInputSchema } from "@hisab/contracts";
-import { isCurrency } from "@hisab/core";
+import { GROUP_TYPES, isoDateSchema, itineraryInputSchema } from "@hisab/contracts";
+import { isCurrency, MAX_AMOUNT_MINOR } from "@hisab/core";
 import {
   activity,
   expenses,
@@ -19,9 +19,11 @@ import {
   getDb,
   itineraryItems,
   kittyContributions,
+  recurringBills,
   settlements,
   tripMembers,
   trips,
+  turnTrackers,
   users,
 } from "@hisab/db";
 import { processNotificationEvent } from "@hisab/notify-svc";
@@ -30,7 +32,7 @@ import { and, asc, desc, eq, inArray, isNull, ne } from "drizzle-orm";
 import { Hono } from "hono";
 import { mountFlatAndImportRoutes } from "./flatAndImport";
 
-const MAX_MEMBERS = 50;
+export const MAX_MEMBERS = 50;
 
 export async function loadTripForUser(tripId: string, userId: string) {
   const db = await getDb();
@@ -159,6 +161,8 @@ export function createTripApp() {
     const expCount = new Map<string, number>();
     const totalSpent = new Map<string, number>();
     for (const e of allExpenses) {
+      const myMem = myMemberByTrip.get(e.tripId);
+      if (e.hiddenFromMember && e.hiddenFromMember === myMem) continue;
       expCount.set(e.tripId, (expCount.get(e.tripId) ?? 0) + 1);
       const t = myTrips.find((x) => x.trip.id === e.tripId)?.trip;
       if (t && e.currency === t.currency) {
@@ -223,9 +227,17 @@ export function createTripApp() {
     const currency = typeof body.currency === "string" ? body.currency.trim().toUpperCase() : "INR";
     if (!isCurrency(currency)) throw new ApiError(400, "invalid_input");
     const destination = typeof body.destination === "string" && body.destination.trim() ? body.destination.trim().slice(0, 80) : null;
-    const budgetMinor = typeof body.budgetMinor === "number" && Number.isSafeInteger(body.budgetMinor) && body.budgetMinor > 0 ? body.budgetMinor : null;
-    const startDate = typeof body.startDate === "string" && body.startDate ? body.startDate.slice(0, 10) : null;
-    const endDate = typeof body.endDate === "string" && body.endDate ? body.endDate.slice(0, 10) : null;
+    const budgetMinor =
+      typeof body.budgetMinor === "number" &&
+      Number.isSafeInteger(body.budgetMinor) &&
+      body.budgetMinor > 0 &&
+      body.budgetMinor <= MAX_AMOUNT_MINOR
+        ? body.budgetMinor
+        : null;
+    const startDate =
+      typeof body.startDate === "string" && body.startDate ? isoDateSchema.parse(body.startDate.slice(0, 10)) : null;
+    const endDate =
+      typeof body.endDate === "string" && body.endDate ? isoDateSchema.parse(body.endDate.slice(0, 10)) : null;
 
     const db = await getDb();
     const user = (await db.select().from(users).where(eq(users.id, userId)))[0];
@@ -393,15 +405,44 @@ export function createTripApp() {
     const body = await readRawJson(c);
     const db = await getDb();
 
+    const nextBudget =
+      body.budgetMinor === undefined
+        ? g.budgetMinor
+        : body.budgetMinor === null
+          ? null
+          : typeof body.budgetMinor === "number" &&
+              Number.isSafeInteger(body.budgetMinor) &&
+              body.budgetMinor > 0 &&
+              body.budgetMinor <= MAX_AMOUNT_MINOR
+            ? body.budgetMinor
+            : (() => {
+                throw new ApiError(400, "invalid_input");
+              })();
+    const parseOptDate = (v: unknown, fallback: string | null): string | null => {
+      if (v === undefined) return fallback;
+      if (v === null || v === "") return null;
+      const parsed = isoDateSchema.safeParse(String(v).slice(0, 10));
+      if (!parsed.success) throw new ApiError(400, "invalid_input");
+      return parsed.data;
+    };
+    const nextCurrency =
+      body.currency === undefined
+        ? g.currency
+        : typeof body.currency === "string" && isCurrency(body.currency.trim().toUpperCase())
+          ? body.currency.trim().toUpperCase()
+          : (() => {
+              throw new ApiError(400, "invalid_input");
+            })();
+
     const patch = {
       name: typeof body.name === "string" && body.name.trim() ? body.name.trim().slice(0, 60) : g.name,
       type: GROUP_TYPES.includes(body.type as GroupType) ? (body.type as GroupType) : g.type,
       destination: body.destination === undefined ? g.destination : body.destination ? String(body.destination).trim().slice(0, 80) : null,
-      currency: typeof body.currency === "string" && isCurrency(body.currency) ? body.currency : g.currency,
-      budgetMinor: body.budgetMinor === undefined ? g.budgetMinor : typeof body.budgetMinor === "number" ? body.budgetMinor : null,
+      currency: nextCurrency,
+      budgetMinor: nextBudget,
       simplify: typeof body.simplify === "boolean" ? body.simplify : g.simplify,
-      startDate: body.startDate === undefined ? g.startDate : body.startDate ? String(body.startDate).slice(0, 10) : null,
-      endDate: body.endDate === undefined ? g.endDate : body.endDate ? String(body.endDate).slice(0, 10) : null,
+      startDate: parseOptDate(body.startDate, g.startDate),
+      endDate: parseOptDate(body.endDate, g.endDate),
     };
     await db.update(trips).set(patch).where(eq(trips.id, g.id));
     return c.json({});
@@ -525,6 +566,7 @@ export function createTripApp() {
     let name = typeof body.name === "string" && body.name.trim() ? body.name.trim().slice(0, 60) : seat.name;
     const address =
       body.email === undefined ? seat.email : body.email === null || body.email === "" ? null : String(body.email).trim().toLowerCase();
+    if (address && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) throw new ApiError(400, "invalid_email");
     if (seat.userId && address !== seat.email) throw new ApiError(400, "already_claimed");
 
     let claimedUserId = seat.userId;
@@ -581,13 +623,39 @@ export function createTripApp() {
     const db = await getDb();
     const seat = (await db.select().from(tripMembers).where(and(eq(tripMembers.id, memberId), eq(tripMembers.tripId, g.id))))[0];
     if (!seat) throw new ApiError(404, "member_not_found");
-    const usedShare = (await db.select().from(expenseShares).where(eq(expenseShares.memberId, memberId)))[0];
-    const usedSettle = (
-      await db.select().from(settlements).where(and(eq(settlements.tripId, g.id), isNull(settlements.deletedAt)))
-    ).find((s) => s.fromMember === memberId || s.toMember === memberId);
+    const [usedShare, settleRows, kittyRows, recRows, turnRows] = await Promise.all([
+      db.select().from(expenseShares).where(eq(expenseShares.memberId, memberId)),
+      db.select().from(settlements).where(eq(settlements.tripId, g.id)),
+      db.select().from(kittyContributions).where(eq(kittyContributions.tripId, g.id)),
+      db.select().from(recurringBills).where(eq(recurringBills.tripId, g.id)),
+      db.select().from(turnTrackers).where(eq(turnTrackers.tripId, g.id)),
+    ]);
 
-    if (seat.userId || usedShare || usedSettle) throw new ApiError(409, "member_in_use");
-    await db.delete(tripMembers).where(eq(tripMembers.id, memberId));
+    const usedSettle = settleRows.some((s) => s.fromMember === memberId || s.toMember === memberId);
+    const usedKitty = kittyRows.some((k) => k.memberId === memberId || k.holderMemberId === memberId);
+    const usedRecurringPayer = recRows.some((r) => r.paidByMember === memberId);
+    if (seat.userId || usedShare.length > 0 || usedSettle || usedKitty || usedRecurringPayer) {
+      throw new ApiError(409, "member_in_use");
+    }
+
+    await db.transaction(async (tx) => {
+      for (const r of recRows) {
+        if (r.memberIds.includes(memberId)) {
+          const next = r.memberIds.filter((id) => id !== memberId);
+          await tx.update(recurringBills).set({ memberIds: next, paused: next.length === 0 ? true : r.paused }).where(eq(recurringBills.id, r.id));
+        }
+      }
+      for (const t of turnRows) {
+        if (t.memberIds.includes(memberId)) {
+          const next = t.memberIds.filter((id) => id !== memberId);
+          await tx
+            .update(turnTrackers)
+            .set({ memberIds: next, currentIndex: next.length > 0 ? t.currentIndex % next.length : 0 })
+            .where(eq(turnTrackers.id, t.id));
+        }
+      }
+      await tx.delete(tripMembers).where(eq(tripMembers.id, memberId));
+    });
     return c.json({});
   });
 
@@ -696,6 +764,30 @@ export function createTripApp() {
       });
     });
     return c.json({ id }, 201);
+  });
+
+  app.patch("/itinerary/:itemId", async (c) => {
+    const userId = requireUserId(c);
+    const itemId = c.req.param("itemId");
+    const db = await getDb();
+    const item = (await db.select().from(itineraryItems).where(eq(itineraryItems.id, itemId)))[0];
+    if (!item) throw new ApiError(404, "not_found");
+    await loadTripForUser(item.tripId, userId);
+
+    const input = await readBody(c, itineraryInputSchema.partial());
+    await db
+      .update(itineraryItems)
+      .set({
+        dayNumber: input.dayNumber ?? item.dayNumber,
+        sortOrder: input.sortOrder ?? item.sortOrder,
+        type: input.type ?? item.type,
+        title: input.title ?? item.title,
+        notes: input.notes !== undefined ? input.notes : item.notes,
+        startTime: input.startTime !== undefined ? input.startTime : item.startTime,
+        priceEstimate: input.priceEstimate !== undefined ? input.priceEstimate : item.priceEstimate,
+      })
+      .where(eq(itineraryItems.id, itemId));
+    return c.json({ ok: true });
   });
 
   app.delete("/itinerary/:itemId", async (c) => {

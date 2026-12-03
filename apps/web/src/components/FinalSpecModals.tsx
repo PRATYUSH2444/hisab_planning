@@ -1,9 +1,15 @@
 import {
+  useActivity,
+  useCollections,
   useConfirmCollectionContribution,
   useConfirmLoan,
   useConfirmPayClaim,
   useConfirmRepayment,
   useFriendLedgers,
+  useLoans,
+  useRejectLoan,
+  useRejectPayClaim,
+  useRejectRepayment,
   useTodayFeed,
   useTrips,
   useUser,
@@ -13,8 +19,11 @@ import {
   BellIcon,
   CheckIcon,
   DiceFiveIcon,
+  HandCoinsIcon,
   LightningIcon,
   MagnifyingGlassIcon,
+  PiggyBankIcon,
+  ReceiptIcon,
   SparkleIcon,
   UsersIcon,
   UsersThreeIcon,
@@ -25,7 +34,7 @@ import { useTranslation } from "react-i18next";
 import { Link, useNavigate } from "react-router";
 import { Avatar } from "./Avatar";
 import { inputClass } from "./controls";
-import { Sheet } from "./feedback";
+import { ErrorNote, LoadError, Loading, Sheet } from "./feedback";
 import { PrimaryButton } from "./Screen";
 import { cn } from "../lib/format";
 
@@ -34,22 +43,61 @@ export function GlobalSearchSheet({ open, onClose }: { open: boolean; onClose: (
   const navigate = useNavigate();
   const friends = useFriendLedgers();
   const trips = useTrips();
+  const loans = useLoans();
+  const collections = useCollections();
+  const activity = useActivity();
   const [query, setQuery] = useState("");
 
   const q = query.trim().toLowerCase();
   const matchingFriends = useMemo(() => {
-    if (!q) return (friends.data ?? []).slice(0, 5);
+    if (!q) return (friends.data ?? []).slice(0, 4);
     return (friends.data ?? []).filter(
       (f) => f.name.toLowerCase().includes(q) || (f.email ?? "").toLowerCase().includes(q),
     );
   }, [friends.data, q]);
 
   const matchingTrips = useMemo(() => {
-    if (!q) return (trips.data ?? []).slice(0, 5);
+    if (!q) return (trips.data ?? []).slice(0, 4);
     return (trips.data ?? []).filter(
       (g) => g.name.toLowerCase().includes(q) || (g.destination ?? "").toLowerCase().includes(q),
     );
   }, [trips.data, q]);
+
+  const matchingLoans = useMemo(() => {
+    if (!q) return [];
+    return (loans.data ?? [])
+      .filter((l) => {
+        const other = l.viewerRole === "lender" ? l.borrowerName : l.lenderName;
+        return other.toLowerCase().includes(q) || (l.note ?? "").toLowerCase().includes(q);
+      })
+      .slice(0, 5);
+  }, [loans.data, q]);
+
+  const matchingCollections = useMemo(() => {
+    if (!q) return [];
+    return (collections.data ?? []).filter((c) => c.title.toLowerCase().includes(q)).slice(0, 4);
+  }, [collections.data, q]);
+
+  const matchingExpenses = useMemo(() => {
+    if (!q) return [];
+    return (activity.data ?? [])
+      .filter(
+        (a) =>
+          (a.type === "expense_added" || a.type === "expense_updated") &&
+          a.data.expenseId &&
+          !a.tripDeleted &&
+          ((a.data.description ?? "").toLowerCase().includes(q) || a.tripName.toLowerCase().includes(q)),
+      )
+      .slice(0, 5);
+  }, [activity.data, q]);
+
+  const isLoading = (friends.isPending && !friends.data) || (trips.isPending && !trips.data);
+  const hasAny =
+    matchingFriends.length > 0 ||
+    matchingTrips.length > 0 ||
+    matchingLoans.length > 0 ||
+    matchingCollections.length > 0 ||
+    matchingExpenses.length > 0;
 
   return (
     <Sheet open={open} onClose={onClose} label={t("finalSpec.chrome.searchTitle")}>
@@ -73,7 +121,17 @@ export function GlobalSearchSheet({ open, onClose }: { open: boolean; onClose: (
           />
         </div>
 
-        {matchingFriends.length === 0 && matchingTrips.length === 0 ? (
+        {isLoading ? (
+          <Loading className="py-8" />
+        ) : friends.isError || trips.isError ? (
+          <LoadError
+            error={friends.error ?? trips.error}
+            onRetry={() => {
+              void friends.refetch();
+              void trips.refetch();
+            }}
+          />
+        ) : !hasAny ? (
           <p className="py-8 text-center text-xs text-muted">{t("finalSpec.chrome.searchEmpty")}</p>
         ) : (
           <div className="space-y-3">
@@ -132,6 +190,97 @@ export function GlobalSearchSheet({ open, onClose }: { open: boolean; onClose: (
                 </div>
               </div>
             )}
+
+            {matchingExpenses.length > 0 && (
+              <div>
+                <p className="mb-1.5 px-1 text-[11px] font-bold uppercase tracking-wider text-muted">{t("trips.expenses")}</p>
+                <div className="divide-y divide-line overflow-hidden rounded-card border border-line bg-canvas">
+                  {matchingExpenses.map((a) => (
+                    <button
+                      key={a.id}
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        navigate(`/trips/${a.tripId}/expenses/${a.data.expenseId}`);
+                      }}
+                      className="flex w-full items-center gap-3 px-3.5 py-2.5 text-left hover:bg-surface"
+                    >
+                      <span className="inline-flex size-8 items-center justify-center rounded-md border border-line bg-surface text-ink">
+                        <ReceiptIcon size={16} weight="duotone" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-bold text-ink">{a.data.description}</span>
+                        <span className="block truncate text-[11px] text-muted">{a.tripName}</span>
+                      </span>
+                      {a.data.amount && a.data.currency && (
+                        <span className="num text-xs font-extrabold text-ink">
+                          {formatMoney(a.data.amount, a.data.currency, i18n.language)}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {matchingLoans.length > 0 && (
+              <div>
+                <p className="mb-1.5 px-1 text-[11px] font-bold uppercase tracking-wider text-muted">{t("udhaar.title")}</p>
+                <div className="divide-y divide-line overflow-hidden rounded-card border border-line bg-canvas">
+                  {matchingLoans.map((l) => (
+                    <button
+                      key={l.id}
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        navigate(`/loans/${l.id}`);
+                      }}
+                      className="flex w-full items-center gap-3 px-3.5 py-2.5 text-left hover:bg-surface"
+                    >
+                      <span className="inline-flex size-8 items-center justify-center rounded-md border border-line bg-surface text-ink">
+                        <HandCoinsIcon size={16} weight="duotone" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-bold text-ink">
+                          {l.viewerRole === "lender" ? l.borrowerName : l.lenderName}
+                        </span>
+                        <span className="block truncate text-[11px] text-muted">{l.note || l.date}</span>
+                      </span>
+                      <span className="num text-xs font-extrabold text-ink">
+                        {formatMoney(l.remainingMinor > 0 ? l.remainingMinor : l.principal, l.currency, i18n.language)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {matchingCollections.length > 0 && (
+              <div>
+                <p className="mb-1.5 px-1 text-[11px] font-bold uppercase tracking-wider text-muted">{t("finalSpec.collections.title")}</p>
+                <div className="divide-y divide-line overflow-hidden rounded-card border border-line bg-canvas">
+                  {matchingCollections.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        navigate(`/collections/${c.id}`);
+                      }}
+                      className="flex w-full items-center gap-3 px-3.5 py-2.5 text-left hover:bg-surface"
+                    >
+                      <span className="inline-flex size-8 items-center justify-center rounded-md border border-line bg-surface text-ink">
+                        <PiggyBankIcon size={16} weight="duotone" />
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-sm font-bold text-ink">{c.title}</span>
+                      <span className="num text-xs font-extrabold text-ink">
+                        {formatMoney(c.collectedMinor, c.currency, i18n.language)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -143,10 +292,20 @@ export function NotificationsSheet({ open, onClose }: { open: boolean; onClose: 
   const { t } = useTranslation();
   const today = useTodayFeed();
   const confirmClaim = useConfirmPayClaim();
+  const rejectClaim = useRejectPayClaim();
   const confirmLoan = useConfirmLoan();
+  const rejectLoan = useRejectLoan();
   const confirmRepayment = useConfirmRepayment();
+  const rejectRepayment = useRejectRepayment();
 
   const items = today.data ?? [];
+  const mutError =
+    confirmClaim.error ??
+    rejectClaim.error ??
+    confirmLoan.error ??
+    rejectLoan.error ??
+    confirmRepayment.error ??
+    rejectRepayment.error;
 
   return (
     <Sheet open={open} onClose={onClose} label={t("finalSpec.chrome.notificationsTitle")}>
@@ -161,7 +320,13 @@ export function NotificationsSheet({ open, onClose }: { open: boolean; onClose: 
           </button>
         </div>
 
-        {items.length === 0 ? (
+        <ErrorNote error={mutError} />
+
+        {today.isPending ? (
+          <Loading className="py-8" />
+        ) : today.isError ? (
+          <LoadError error={today.error} onRetry={() => void today.refetch()} />
+        ) : items.length === 0 ? (
           <p className="py-10 text-center text-sm text-muted">{t("finalSpec.chrome.notificationsEmpty")}</p>
         ) : (
           <div className="divide-y divide-line overflow-hidden rounded-card border border-line bg-canvas">
@@ -178,37 +343,70 @@ export function NotificationsSheet({ open, onClose }: { open: boolean; onClose: 
 
               const isClaim = item.kind === "pay_claim_confirm" || item.kind === "chillar_maaf_confirm";
               return (
-                <div key={item.id} className="flex items-center gap-3 px-3.5 py-3">
+                <div key={item.id} className="flex items-center gap-2 px-3.5 py-3">
                   <Link to={target} onClick={onClose} className="min-w-0 flex-1">
                     <p className="truncate text-sm font-bold text-ink">{item.title}</p>
                     <p className="truncate text-xs text-muted">{item.subtitle}</p>
                   </Link>
                   {isClaim && item.claimId ? (
-                    <button
-                      type="button"
-                      onClick={() => confirmClaim.mutate(item.claimId!)}
-                      className="shrink-0 rounded-md bg-ink px-3 py-1.5 text-xs font-bold text-canvas"
-                    >
-                      {t("today.confirm")}
-                    </button>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={rejectClaim.isPending}
+                        onClick={() => rejectClaim.mutate(item.claimId!)}
+                        className="rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs font-bold text-muted hover:text-owe-600"
+                      >
+                        {t("udhaar.reject")}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={confirmClaim.isPending}
+                        onClick={() => confirmClaim.mutate(item.claimId!)}
+                        className="rounded-md bg-ink px-3 py-1.5 text-xs font-bold text-canvas"
+                      >
+                        {t("today.confirm")}
+                      </button>
+                    </div>
                   ) : item.kind === "collection_claim_confirm" && item.collectionId && item.claimId ? (
                     <CollectionConfirmMini collectionId={item.collectionId} contribId={item.claimId} />
                   ) : item.kind === "loan_confirm_needed" && item.loanId ? (
-                    <button
-                      type="button"
-                      onClick={() => confirmLoan.mutate(item.loanId!)}
-                      className="shrink-0 rounded-md bg-ink px-3 py-1.5 text-xs font-bold text-canvas"
-                    >
-                      {t("today.confirm")}
-                    </button>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={rejectLoan.isPending}
+                        onClick={() => rejectLoan.mutate(item.loanId!)}
+                        className="rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs font-bold text-muted hover:text-owe-600"
+                      >
+                        {t("udhaar.reject")}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={confirmLoan.isPending}
+                        onClick={() => confirmLoan.mutate(item.loanId!)}
+                        className="rounded-md bg-ink px-3 py-1.5 text-xs font-bold text-canvas"
+                      >
+                        {t("today.confirm")}
+                      </button>
+                    </div>
                   ) : item.kind === "repayment_confirm_needed" && item.repaymentId ? (
-                    <button
-                      type="button"
-                      onClick={() => confirmRepayment.mutate(item.repaymentId!)}
-                      className="shrink-0 rounded-md bg-ink px-3 py-1.5 text-xs font-bold text-canvas"
-                    >
-                      {t("today.confirm")}
-                    </button>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={rejectRepayment.isPending}
+                        onClick={() => rejectRepayment.mutate(item.repaymentId!)}
+                        className="rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs font-bold text-muted hover:text-owe-600"
+                      >
+                        {t("udhaar.reject")}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={confirmRepayment.isPending}
+                        onClick={() => confirmRepayment.mutate(item.repaymentId!)}
+                        className="rounded-md bg-ink px-3 py-1.5 text-xs font-bold text-canvas"
+                      >
+                        {t("today.confirm")}
+                      </button>
+                    </div>
                   ) : (
                     <Link to={target} onClick={onClose} className="shrink-0 rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink">
                       {t("today.review")}
@@ -260,15 +458,19 @@ export function OneLineEntrySheet({
   const handleGo = () => {
     if (!parsed) return;
     onClose();
+    const params = new URLSearchParams({
+      desc: parsed.description,
+      amt: String(parsed.amountMinor),
+      cat: parsed.category,
+      cur: parsed.currency,
+    });
+    if (parsed.friendNames.length > 0) {
+      params.set("with", parsed.friendNames.join(","));
+    }
     if (fallbackTripId) {
-      const qs = new URLSearchParams({
-        desc: parsed.description,
-        amt: String(parsed.amountMinor),
-        cat: parsed.category,
-      }).toString();
-      navigate(`/trips/${fallbackTripId}/expenses/new?${qs}`);
+      navigate(`/trips/${fallbackTripId}/expenses/new?${params.toString()}`);
     } else {
-      navigate(`/expense/new?desc=${encodeURIComponent(parsed.description)}`);
+      navigate(`/expense/new?${params.toString()}`);
     }
   };
 
@@ -300,13 +502,13 @@ export function OneLineEntrySheet({
           <div className="rounded-card border border-line bg-canvas p-3.5 space-y-1.5">
             <div className="flex items-center justify-between">
               <span className="text-sm font-extrabold text-ink">{parsed.description}</span>
-              <span className="num text-base font-extrabold text-saffron-500">
+              <span className="num text-base font-extrabold text-saffron-700">
                 {formatMoney(parsed.amountMinor, parsed.currency, i18n.language)}
               </span>
             </div>
             <p className="text-xs text-muted">
               {t(`categories.${parsed.category}`)}
-              {parsed.friendNames.length > 0 ? ` · With: ${parsed.friendNames.join(", ")}` : ""}
+              {parsed.friendNames.length > 0 ? ` · ${t("finalSpec.quickAdd.withWho")}: ${parsed.friendNames.join(", ")}` : ""}
             </p>
           </div>
         )}
@@ -324,6 +526,8 @@ export function BillRouletteSheet({ open, onClose }: { open: boolean; onClose: (
   const { t } = useTranslation();
   const me = useUser();
   const friends = useFriendLedgers();
+  const trips = useTrips();
+  const navigate = useNavigate();
   const [selected, setSelected] = useState<string[]>([]);
   const [spinning, setSpinning] = useState(false);
   const [winner, setWinner] = useState<string | null>(null);
@@ -358,6 +562,8 @@ export function BillRouletteSheet({ open, onClose }: { open: boolean; onClose: (
       }
     }, 95);
   };
+
+  const firstTripId = (trips.data ?? [])[0]?.id;
 
   return (
     <Sheet open={open} onClose={onClose} label={t("finalSpec.quickAdd.rouletteTitle")}>
@@ -401,10 +607,24 @@ export function BillRouletteSheet({ open, onClose }: { open: boolean; onClose: (
         </div>
 
         {winner && !spinning && (
-          <div className="rounded-card border border-saffron-400/60 bg-saffron-100/70 p-4 text-center">
+          <div className="space-y-2.5 rounded-card border border-saffron-400/60 bg-saffron-100/70 p-4 text-center">
             <p className="text-base font-extrabold text-saffron-700">
               {t("finalSpec.quickAdd.rouletteWinner", { name: winner })}
             </p>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                if (firstTripId) {
+                  navigate(`/trips/${firstTripId}/expenses/new?payerName=${encodeURIComponent(winner)}`);
+                } else {
+                  navigate(`/expense/new?payerName=${encodeURIComponent(winner)}`);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md bg-ink px-3.5 py-2 text-xs font-bold text-canvas"
+            >
+              {t("finalSpec.quickAdd.rouletteUseWinner")}
+            </button>
           </div>
         )}
 

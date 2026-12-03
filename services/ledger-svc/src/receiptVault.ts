@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { expenses, getDb, receiptBlobs, tripMembers } from "@hisab/db";
 import { ApiError } from "@hisab/service-kit";
 import { and, eq, isNotNull, isNull, lt } from "drizzle-orm";
@@ -7,8 +8,21 @@ const MAX_RECEIPT_BYTES = 10 * 1024 * 1024;
 const UNDO_PURGE_MS = 7 * 24 * 60 * 60 * 1000;
 const SIGNED_URL_TTL_MS = 10 * 60 * 1000;
 
+let cachedFallbackSecret: string | null = null;
 function getSigningSecret(): string {
-  return process.env.RECEIPT_SIGNING_SECRET || process.env.AUTH_SECRET || "hisab-dev-receipt-signing-secret";
+  const configured = process.env.RECEIPT_SIGNING_SECRET || process.env.AUTH_SECRET;
+  if (configured) return configured;
+  if (!cachedFallbackSecret) {
+    if (process.env.DATABASE_URL) {
+      if (process.env.NODE_ENV === "production") {
+        console.warn("[receiptVault] RECEIPT_SIGNING_SECRET / AUTH_SECRET not set; deriving secret from DATABASE_URL.");
+      }
+      cachedFallbackSecret = createHmac("sha256", "hisab-receipt-vault").update(process.env.DATABASE_URL).digest("hex");
+    } else {
+      cachedFallbackSecret = "hisab-dev-receipt-signing-secret";
+    }
+  }
+  return cachedFallbackSecret;
 }
 
 async function hmacHex(message: string): Promise<string> {

@@ -1,20 +1,22 @@
 import type { AiCard, AiChatResponse, Category, DiscoveryCategory, OcrReceiptResult } from "@hisab/contracts";
 import { normalizeOcrResult, parseReceiptText } from "@hisab/core";
 import { searchPlaces } from "@hisab/discovery-svc";
-import { getReceiptBytes } from "@hisab/ledger-svc";
+import { getReceiptBytes, userCanAccessReceipt } from "@hisab/ledger-svc";
 import { ApiError, attachErrorHandler, readRawJson, requireUserId, type ServiceEnv } from "@hisab/service-kit";
 import { loadTripForUser } from "@hisab/trip-svc";
 import { Hono } from "hono";
 
 function parseExpenseFromPrompt(message: string, defaultCurrency: string): AiCard | null {
-  const m = /\b(\d+(?:[.,]\d{1,2})?)\b/.exec(message);
-  if (!m) return null;
-  const raw = Number(m[1]!.replace(",", ""));
+  const cleaned = message.replace(/\bday\s*\d+\b/gi, " ");
+  const matches = [...cleaned.matchAll(/\b(\d+(?:[.,]\d{1,2})?)\b/g)];
+  const lastMatch = matches.at(-1);
+  if (!lastMatch) return null;
+  const raw = Number(lastMatch[1]!.replace(",", ""));
   if (!Number.isFinite(raw) || raw <= 0) return null;
   const amount = Math.round(raw * 100);
   const lower = message.toLowerCase();
   let category: Category = "general";
-  if (/lunch|dinner|breakfast|cafe|food|tea|coffee/.test(lower)) category = "food";
+  if (/lunch|dinner|breakfast|cafe|food|tea|coffee|chai/.test(lower)) category = "food";
   else if (/cab|taxi|uber|ola|auto|bus|train|flight/.test(lower)) category = "travel";
   else if (/hotel|stay|hostel|room/.test(lower)) category = "stay";
   else if (/fuel|petrol|diesel/.test(lower)) category = "fuel";
@@ -145,7 +147,7 @@ export function createAiApp() {
   });
 
   app.post("/ai/ocr-receipt", async (c) => {
-    requireUserId(c);
+    const userId = requireUserId(c);
     const body = await readRawJson(c);
     const r2Key = typeof body.r2Key === "string" ? body.r2Key : "";
     const rawText = typeof body.text === "string" ? body.text : "";
@@ -156,6 +158,9 @@ export function createAiApp() {
     let imageBase64 = typeof body.imageBase64 === "string" ? body.imageBase64.replace(/^data:[^;]+;base64,/, "") : "";
     let mimeType = typeof body.mimeType === "string" && body.mimeType.startsWith("image/") ? body.mimeType : "image/jpeg";
     if (!imageBase64 && r2Key) {
+      if (!(await userCanAccessReceipt(r2Key, userId))) {
+        throw new ApiError(404, "not_found");
+      }
       const stored = await getReceiptBytes(r2Key);
       if (stored) {
         imageBase64 = Buffer.from(stored.bytes).toString("base64");
@@ -187,6 +192,7 @@ export function createAiApp() {
                 contents: [{ parts }],
                 generationConfig: { responseMimeType: "application/json", temperature: 0.1 },
               }),
+              signal: AbortSignal.timeout(12_000),
             },
           );
           if (!res.ok) {

@@ -36,7 +36,7 @@ import {
 import { useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { inputClass } from "./controls";
-import { ErrorNote, Loading, Sheet } from "./feedback";
+import { ErrorNote, LoadError, Loading, Sheet } from "./feedback";
 import { Card, PrimaryButton } from "./Screen";
 import { cn, todayIso } from "../lib/format";
 
@@ -294,7 +294,7 @@ export function GroupToolsSheet({
               <input type="checkbox" checked={recVar} onChange={(e) => setRecVar(e.target.checked)} className="size-4 accent-ink" />
               {recVar ? t("phase5.recurringVariable") : t("phase5.recurringFixed")}
             </label>
-            <ErrorNote error={createRec.error} />
+            <ErrorNote error={createRec.error ?? postRec.error ?? toggleRec.error ?? deleteRec.error} />
             <PrimaryButton type="submit" disabled={!recTitle.trim() || (!recVar && !recAmtText.trim()) || createRec.isPending}>
               <PlusIcon size={16} weight="bold" />
               {t("phase5.recurringAdd")}
@@ -388,6 +388,7 @@ export function GroupToolsSheet({
                 );
               })}
             </div>
+            <ErrorNote error={createTurn.error ?? advanceTurn.error ?? deleteTurn.error} />
             <PrimaryButton type="submit" disabled={!turnTitle.trim() || createTurn.isPending}>
               {t("phase5.turnsAdd")}
             </PrimaryButton>
@@ -510,6 +511,8 @@ export function GroupToolsSheet({
           </div>
           {wrapup.isPending ? (
             <Loading />
+          ) : wrapup.isError ? (
+            <LoadError error={wrapup.error} onRetry={() => void wrapup.refetch()} />
           ) : wrapup.data ? (
             <>
               <pre className="whitespace-pre-wrap rounded-card border border-line bg-canvas p-4 font-sans text-sm leading-relaxed text-ink">

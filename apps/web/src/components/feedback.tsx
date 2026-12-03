@@ -1,9 +1,42 @@
 import { ApiError } from "@hisab/api-client";
 import { ArrowClockwiseIcon } from "@phosphor-icons/react";
-import { useEffect, useRef, type ReactNode } from "react";
+import { Component, useEffect, useRef, type ErrorInfo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../lib/format";
 import { LogoArcs } from "./Logo";
+
+export class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean }> {
+  constructor(props: { children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error("[Hisab ErrorBoundary]", error, info);
+  }
+  render() {
+    if (!this.state.hasError) return this.props.children;
+    return (
+      <div className="flex min-h-dvh flex-col items-center justify-center bg-canvas px-6 text-center text-ink">
+        <LogoArcs className="mb-4 size-12 text-ink" />
+        <h1 className="text-xl font-extrabold">Something went wrong</h1>
+        <p className="mt-1 max-w-xs text-sm text-muted">
+          An unexpected view error occurred. Your saved ledger data is safe.
+        </p>
+        <button
+          type="button"
+          onClick={() => window.location.assign("/")}
+          className="mt-5 inline-flex items-center gap-2 rounded-md bg-ink px-5 py-2.5 text-sm font-bold text-canvas"
+        >
+          <ArrowClockwiseIcon size={16} weight="bold" />
+          Reload Hisab
+        </button>
+      </div>
+    );
+  }
+}
 
 export function useErrorText() {
   const { t, i18n } = useTranslation();

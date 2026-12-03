@@ -11,7 +11,7 @@ import { activity, expenses, expenseShares, getDb, kittyContributions, settlemen
 import { ApiError, newId, readRawJson, requireUserId, type ServiceEnv } from "@hisab/service-kit";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import type { Hono } from "hono";
-import { loadTripForUser, loadTripMembers } from "./app";
+import { loadTripForUser, loadTripMembers, MAX_MEMBERS } from "./app";
 
 const VALID_CATEGORIES = new Set<Category>([
   "food",
@@ -130,12 +130,41 @@ export function mountFlatAndImportRoutes(app: Hono<ServiceEnv>) {
           await tx.update(tripMembers).set({ stayDays }).where(eq(tripMembers.id, target.id));
         }
 
-        const ledgerSettlementMinor = finalNetMinor - depositRefundMinor;
-        if (otherMember && ledgerSettlementMinor !== 0) {
+        // 1. Record prorated rent as an actual expense so ledger balances stay mathematically sound
+        if (otherMember && proratedRentMinor > 0) {
+          const rentExpId = newId();
+          const rentDesc = `Move-out prorated rent (${target.name}, ${stayDays}/${daysInMonth} days)`;
+          await tx.insert(expenses).values({
+            id: rentExpId,
+            tripId: g.id,
+            description: rentDesc,
+            category: "rent",
+            currency: g.currency,
+            amount: proratedRentMinor,
+            date: today,
+            splitMode: "exact",
+            splitInputs: { [target.id]: proratedRentMinor },
+            receiptKey: null,
+            fromKitty: false,
+            hiddenFromMember: null,
+            pinTag: "rent",
+            createdBy: userId,
+            createdAt: now,
+            updatedAt: now,
+          });
+          await tx.insert(expenseShares).values([
+            { expenseId: rentExpId, memberId: otherMember.id, paid: proratedRentMinor, owed: 0 },
+            { expenseId: rentExpId, memberId: target.id, paid: 0, owed: proratedRentMinor },
+          ]);
+        }
+
+        // 2. Settle remaining net balance (after rent charge) back to zero
+        const ledgerNetAfterRent = currentLedgerNetMinor - proratedRentMinor;
+        if (otherMember && ledgerNetAfterRent !== 0) {
           const sid = newId();
-          const fromMember = ledgerSettlementMinor < 0 ? target.id : otherMember.id;
-          const toMember = ledgerSettlementMinor < 0 ? otherMember.id : target.id;
-          const amount = Math.abs(ledgerSettlementMinor);
+          const fromMember = ledgerNetAfterRent < 0 ? target.id : otherMember.id;
+          const toMember = ledgerNetAfterRent < 0 ? otherMember.id : target.id;
+          const amount = Math.abs(ledgerNetAfterRent);
           await tx.insert(settlements).values({
             id: sid,
             tripId: g.id,
@@ -158,10 +187,10 @@ export function mountFlatAndImportRoutes(app: Hono<ServiceEnv>) {
               paymentId: sid,
               amount,
               currency: g.currency,
-              fromName: ledgerSettlementMinor < 0 ? target.name : otherMember.name,
-              fromUserId: ledgerSettlementMinor < 0 ? target.userId : otherMember.userId,
-              toName: ledgerSettlementMinor < 0 ? otherMember.name : target.name,
-              toUserId: ledgerSettlementMinor < 0 ? otherMember.userId : target.userId,
+              fromName: ledgerNetAfterRent < 0 ? target.name : otherMember.name,
+              fromUserId: ledgerNetAfterRent < 0 ? target.userId : otherMember.userId,
+              toName: ledgerNetAfterRent < 0 ? otherMember.name : target.name,
+              toUserId: ledgerNetAfterRent < 0 ? otherMember.userId : target.userId,
             },
             createdAt: now,
           });
@@ -216,6 +245,9 @@ export function mountFlatAndImportRoutes(app: Hono<ServiceEnv>) {
           participantNames.push(clean);
         }
       }
+    }
+    if (participantNames.length >= MAX_MEMBERS) {
+      throw new ApiError(409, "group_full");
     }
 
     const now = Date.now();
@@ -282,10 +314,10 @@ export function mountFlatAndImportRoutes(app: Hono<ServiceEnv>) {
         let negSum = 0;
         for (const e of entries) {
           if (e.net > 0) {
-            paidByMember.set(e.memberId, e.net);
+            paidByMember.set(e.memberId, (paidByMember.get(e.memberId) ?? 0) + e.net);
             posSum += e.net;
           } else {
-            owedByMember.set(e.memberId, -e.net);
+            owedByMember.set(e.memberId, (owedByMember.get(e.memberId) ?? 0) + -e.net);
             negSum += -e.net;
           }
         }

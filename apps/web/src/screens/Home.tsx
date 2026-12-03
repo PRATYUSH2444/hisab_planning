@@ -203,13 +203,13 @@ export function Home() {
       key: "add",
       icon: ReceiptIcon,
       label: t("home.actions.add"),
-      to: primaryTrip ? `/trips/${primaryTrip.id}/expenses/new` : "/trips/new",
+      to: primaryTrip ? `/trips/${primaryTrip.id}/expenses/new` : "/expense/new",
     },
     {
       key: "scan",
       icon: CameraIcon,
       label: t("home.actions.scan"),
-      to: primaryTrip ? `/trips/${primaryTrip.id}/expenses/new?scan=1` : "/trips/new",
+      to: primaryTrip ? `/trips/${primaryTrip.id}/expenses/new?scan=1` : "/expense/new?scan=1",
     },
     {
       key: "collections",
@@ -235,7 +235,7 @@ export function Home() {
             <p className="truncate text-base font-extrabold tracking-tight text-ink group-hover:underline">
               {t("home.greeting", { name: firstName(me.name) })}
             </p>
-            <p className="truncate text-xs font-semibold text-saffron-500">{stateGreeting}</p>
+            <p className="truncate text-xs font-semibold text-saffron-700">{stateGreeting}</p>
           </div>
         </Link>
       </div>

@@ -7,6 +7,7 @@ import { useParams } from "react-router";
 import { LanguageToggle } from "../components/LanguageToggle";
 import { LogoMark } from "../components/Logo";
 import { ThemeToggle } from "../components/ThemeToggle";
+import { ErrorNote } from "../components/feedback";
 import { Card, PrimaryButton } from "../components/Screen";
 
 export default function PublicLoan() {
@@ -95,6 +96,7 @@ export default function PublicLoan() {
               </p>
             </div>
 
+            <ErrorNote error={act.error} />
             {loanData.loanStatus === "pending_confirm" ? (
               <div className="grid grid-cols-2 gap-2.5">
                 <button

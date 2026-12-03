@@ -1,10 +1,11 @@
-import { useClaimSession, useLockClaimSession } from "@hisab/api-client";
+import { useClaimSession, useDeleteClaimSession, useLockClaimSession, useTrip } from "@hisab/api-client";
 import { formatMoney } from "@hisab/core";
-import { CheckIcon, CopyIcon, LockIcon } from "@phosphor-icons/react";
-import { useState } from "react";
+import { CheckIcon, CopyIcon, LockIcon, TrashIcon } from "@phosphor-icons/react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useParams, useSearchParams } from "react-router";
-import { LoadError, Loading } from "../components/feedback";
+import { inputClass } from "../components/controls";
+import { ConfirmSheet, ErrorNote, LoadError, Loading } from "../components/feedback";
 import { Card, PrimaryButton, Screen } from "../components/Screen";
 
 export function HostClaimSession() {
@@ -13,16 +14,28 @@ export function HostClaimSession() {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const sessionQuery = useClaimSession(id);
+  const sess = sessionQuery.data;
+  const tripQuery = useTrip(sess?.tripId);
   const lock = useLockClaimSession();
+  const deleteSess = useDeleteClaimSession();
   const [copied, setCopied] = useState(false);
+  const [paidByMemberId, setPaidByMemberId] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const members = tripQuery.data?.members ?? [];
+  useEffect(() => {
+    if (!paidByMemberId && tripQuery.data?.myMemberId) {
+      setPaidByMemberId(tripQuery.data.myMemberId);
+    }
+  }, [paidByMemberId, tripQuery.data?.myMemberId]);
 
   const publicPath = params.get("url");
   const fullUrl = publicPath ? `${window.location.origin}${publicPath}` : null;
 
   if (sessionQuery.isPending) return <Screen back="/"><Loading /></Screen>;
-  if (sessionQuery.isError) return <Screen back="/"><LoadError error={sessionQuery.error} onRetry={() => void sessionQuery.refetch()} /></Screen>;
-
-  const sess = sessionQuery.data;
+  if (sessionQuery.isError || !sess) {
+    return <Screen back="/"><LoadError error={sessionQuery.error} onRetry={() => void sessionQuery.refetch()} /></Screen>;
+  }
 
   const copyLink = async () => {
     if (!fullUrl) return;
@@ -34,13 +47,25 @@ export function HostClaimSession() {
   return (
     <Screen back={`/trips/${sess.tripId}`}>
       <Card className="p-4 space-y-4">
-        <div>
-          <p className="text-xs font-bold uppercase tracking-wider text-muted">{t("finalSpec.claim.claimSessionTitle")}</p>
-          <h1 className="text-xl font-extrabold text-ink">{sess.merchant}</h1>
-          <p className="text-xs text-muted">{t("finalSpec.claim.claimSessionHint")}</p>
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-wider text-muted">{t("finalSpec.claim.claimSessionTitle")}</p>
+            <h1 className="text-xl font-extrabold text-ink">{sess.merchant}</h1>
+            <p className="text-xs text-muted">{t("finalSpec.claim.claimSessionHint")}</p>
+          </div>
+          {!sess.locked && (
+            <button
+              type="button"
+              onClick={() => setConfirmDelete(true)}
+              className="rounded-md p-2 text-muted hover:bg-owe-50 hover:text-owe-600"
+              aria-label={t("common.delete")}
+            >
+              <TrashIcon size={17} />
+            </button>
+          )}
         </div>
 
-        {fullUrl && (
+        {fullUrl ? (
           <div className="flex items-center gap-2 rounded-md border border-line bg-canvas p-2.5">
             <input readOnly value={fullUrl} className="min-w-0 flex-1 bg-transparent font-mono text-xs text-ink focus:outline-none" />
             <button
@@ -52,7 +77,7 @@ export function HostClaimSession() {
               {copied ? t("friends.copiedPayLink") : t("friends.copyPayLink")}
             </button>
           </div>
-        )}
+        ) : null}
 
         <div className="divide-y divide-line overflow-hidden rounded-card border border-line bg-canvas">
           {sess.items.map((item, idx) => {
@@ -74,6 +99,28 @@ export function HostClaimSession() {
           })}
         </div>
 
+        {!sess.locked && members.length > 0 && (
+          <div>
+            <label htmlFor="claim-payer" className="mb-1 block text-xs font-bold uppercase tracking-wider text-muted">
+              {t("expense.paidBy")}
+            </label>
+            <select
+              id="claim-payer"
+              value={paidByMemberId}
+              onChange={(e) => setPaidByMemberId(e.target.value)}
+              className={inputClass}
+            >
+              {members.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        <ErrorNote error={lock.error ?? deleteSess.error} />
+
         {sess.locked ? (
           <PrimaryButton onClick={() => navigate(`/trips/${sess.tripId}`)}>
             {t("finalSpec.claim.lockedBanner")}
@@ -83,7 +130,7 @@ export function HostClaimSession() {
             disabled={lock.isPending}
             onClick={() =>
               lock.mutate(
-                { id: sess.id },
+                { id: sess.id, paidByMemberId: paidByMemberId || undefined },
                 { onSuccess: () => navigate(`/trips/${sess.tripId}`, { replace: true }) },
               )
             }
@@ -93,6 +140,13 @@ export function HostClaimSession() {
           </PrimaryButton>
         )}
       </Card>
+
+      <ConfirmSheet
+        open={confirmDelete}
+        onClose={() => setConfirmDelete(false)}
+        title={t("common.delete")}
+        onConfirm={() => deleteSess.mutate(sess.id, { onSuccess: () => navigate(`/trips/${sess.tripId}`, { replace: true }) })}
+      />
     </Screen>
   );
 }

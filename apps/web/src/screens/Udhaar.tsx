@@ -471,6 +471,8 @@ export function LoanDetail() {
             cancelDeleteLoan.error ??
             confirmLoan.error ??
             rejectLoan.error ??
+            confirmRepayment.error ??
+            rejectRepayment.error ??
             forgive.error
           }
         />
@@ -704,7 +706,7 @@ export function LoanDetail() {
         </div>
       </Sheet>
 
-      {/* Edit Note / Due Date Sheet */}
+      {/* Edit Note / Due Date / Principal (if unconfirmed) Sheet */}
       <Sheet open={editOpen} onClose={() => setEditOpen(false)} label={t("udhaar.editDetails")}>
         <form
           onSubmit={(e: FormEvent) => {

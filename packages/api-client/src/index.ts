@@ -363,9 +363,25 @@ export function useDeleteSettlement(tripId: string) {
   });
 }
 
+export function useUpdateSettlement(tripId: string) {
+  return useMutation({
+    mutationFn: ({ settlementId, input }: { settlementId: string; input: SettlementInput }) =>
+      api("PUT", `/settlements/${settlementId}`, input),
+    onSuccess: () => refresh(tripId),
+  });
+}
+
 export function useAddItinerary(tripId: string) {
   return useMutation({
     mutationFn: (item: Record<string, unknown>) => api<{ id: string }>("POST", `/trips/${tripId}/itinerary`, item),
+    onSuccess: () => refresh(tripId),
+  });
+}
+
+export function useUpdateItinerary(tripId: string) {
+  return useMutation({
+    mutationFn: ({ itemId, patch }: { itemId: string; patch: Record<string, unknown> }) =>
+      api("PATCH", `/itinerary/${itemId}`, patch),
     onSuccess: () => refresh(tripId),
   });
 }
@@ -727,6 +743,14 @@ export function useToggleRecurringBill(tripId: string) {
   });
 }
 
+export function useUpdateRecurringBill(tripId: string) {
+  return useMutation({
+    mutationFn: ({ id, patch }: { id: string; patch: Partial<RecurringBillInput> & { paused?: boolean } }) =>
+      api("PATCH", `/recurring/${id}`, patch),
+    onSuccess: () => refresh(tripId),
+  });
+}
+
 export function useDeleteRecurringBill(tripId: string) {
   return useMutation({
     mutationFn: (id: string) => api("DELETE", `/recurring/${id}`),
@@ -745,6 +769,14 @@ export function useTurnTrackers(tripId: string | undefined) {
 export function useCreateTurnTracker(tripId: string) {
   return useMutation({
     mutationFn: (input: TurnTrackerInput) => api<{ id: string }>("POST", `/trips/${tripId}/turns`, input),
+    onSuccess: () => refresh(tripId),
+  });
+}
+
+export function useUpdateTurnTracker(tripId: string) {
+  return useMutation({
+    mutationFn: ({ id, patch }: { id: string; patch: Partial<TurnTrackerInput> }) =>
+      api("PATCH", `/turns/${id}`, patch),
     onSuccess: () => refresh(tripId),
   });
 }
@@ -843,6 +875,14 @@ export function useCreateContact() {
   });
 }
 
+export function useUpdateContact() {
+  return useMutation({
+    mutationFn: ({ id, patch }: { id: string; patch: Partial<ContactInput> }) =>
+      api<UserContact>("PATCH", `/ledger/contacts/${id}`, patch),
+    onSuccess: () => refresh(),
+  });
+}
+
 export function useDeleteContact() {
   return useMutation({
     mutationFn: (id: string) => api<{ ok: boolean }>("DELETE", `/ledger/contacts/${id}`),
@@ -861,6 +901,22 @@ export function useExpenseComments(expenseId: string | undefined) {
 export function useAddExpenseComment(expenseId: string) {
   return useMutation({
     mutationFn: (body: string) => api<ExpenseComment>("POST", `/expenses/${expenseId}/comments`, { body }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["expenseComments", expenseId] }),
+  });
+}
+
+export function useUpdateExpenseComment(expenseId: string) {
+  return useMutation({
+    mutationFn: ({ commentId, body }: { commentId: string; body: string }) =>
+      api<ExpenseComment>("PATCH", `/expenses/${expenseId}/comments/${commentId}`, { body }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["expenseComments", expenseId] }),
+  });
+}
+
+export function useDeleteExpenseComment(expenseId: string) {
+  return useMutation({
+    mutationFn: (commentId: string) =>
+      api<{ ok: boolean }>("DELETE", `/expenses/${expenseId}/comments/${commentId}`),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["expenseComments", expenseId] }),
   });
 }
@@ -893,6 +949,21 @@ export function useCreateClaimLink() {
   return useMutation({
     mutationFn: (input: CreateClaimLinkInput) =>
       api<{ session: DishClaimSession; token: string; url: string; expiresAt: number }>("POST", "/ledger/claim-links", input),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useClaimSessions(tripId?: string) {
+  return useQuery({
+    queryKey: ["claimSessions", tripId ?? "all"],
+    queryFn: () =>
+      api<DishClaimSession[]>("GET", tripId ? `/ledger/claim-sessions?tripId=${encodeURIComponent(tripId)}` : "/ledger/claim-sessions"),
+  });
+}
+
+export function useDeleteClaimSession() {
+  return useMutation({
+    mutationFn: (id: string) => api<{ ok: boolean }>("DELETE", `/ledger/claim-sessions/${id}`),
     onSuccess: () => refresh(),
   });
 }
@@ -985,6 +1056,29 @@ export function useRejectCollectionContribution(collectionId: string) {
 export function useCloseCollection(collectionId: string) {
   return useMutation({
     mutationFn: () => api<{ ok: boolean }>("POST", `/ledger/collections/${collectionId}/close`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useUpdateCollection(collectionId: string) {
+  return useMutation({
+    mutationFn: (patch: { title?: string; deadline?: string | null; targetAmount?: number | null; perHeadAmount?: number | null }) =>
+      api<{ ok: boolean }>("PATCH", `/ledger/collections/${collectionId}`, patch),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useDeleteCollection() {
+  return useMutation({
+    mutationFn: (collectionId: string) => api<{ ok: boolean }>("DELETE", `/ledger/collections/${collectionId}`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useDeleteCollectionContribution(collectionId: string) {
+  return useMutation({
+    mutationFn: (contribId: string) =>
+      api<{ ok: boolean }>("DELETE", `/ledger/collections/${collectionId}/contributions/${contribId}`),
     onSuccess: () => refresh(),
   });
 }

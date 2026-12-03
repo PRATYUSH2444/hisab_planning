@@ -5,7 +5,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useSearchParams } from "react-router";
 import { Segmented, Switch, inputClass } from "../components/controls";
-import { Loading, Sheet } from "../components/feedback";
+import { EmptyState, LoadError, Loading, Sheet } from "../components/feedback";
 import { PlaceCard } from "../components/PlaceCard";
 import { PrimaryButton, Screen } from "../components/Screen";
 import { cn } from "../lib/format";
@@ -107,28 +107,32 @@ export function Explore() {
       <div className="mt-4 space-y-3">
         {search.isPending ? (
           <Loading />
-        ) : (
-          (search.data ?? [])
-            .filter((p) => !topRatedOnly || p.rating >= 4)
-            .map((p) => (
-              <PlaceCard
-                key={p.placeId}
-                place={p}
-                onAddToPlan={(pl) => {
-                  if (!trips.data?.length) {
-                    navigate("/trips/new");
-                    return;
-                  }
-                  setSelectedPlace(pl);
-                }}
-                onLogExpense={(pl) => {
-                  const tid = trips.data?.[0]?.id;
-                  if (tid) navigate(`/trips/${tid}/expenses/new?desc=${encodeURIComponent(pl.name)}`);
-                  else navigate("/expense/new");
-                }}
-              />
-            ))
-        )}
+        ) : search.isError ? (
+          <LoadError error={search.error} onRetry={() => search.mutate({ query: query.trim() || "Goa", category, vegOnly })} />
+        ) : (() => {
+          const list = (search.data ?? []).filter((p) => !topRatedOnly || p.rating >= 4);
+          if (list.length === 0) {
+            return <EmptyState title={t("explore.title")} text={t("explore.searchPlaceholder")} />;
+          }
+          return list.map((p) => (
+            <PlaceCard
+              key={p.placeId}
+              place={p}
+              onAddToPlan={(pl) => {
+                if (!trips.data?.length) {
+                  navigate("/trips/new");
+                  return;
+                }
+                setSelectedPlace(pl);
+              }}
+              onLogExpense={(pl) => {
+                const tid = trips.data?.[0]?.id;
+                if (tid) navigate(`/trips/${tid}/expenses/new?desc=${encodeURIComponent(pl.name)}`);
+                else navigate(`/expense/new?desc=${encodeURIComponent(pl.name)}`);
+              }}
+            />
+          ));
+        })()}
       </div>
 
       <Sheet open={Boolean(selectedPlace)} onClose={() => setSelectedPlace(null)} label={t("plan.addToPlan")}>

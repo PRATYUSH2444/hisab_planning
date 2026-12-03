@@ -390,7 +390,25 @@ CREATE TABLE IF NOT EXISTS dish_claim_sessions (
   created_at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS dish_claim_trip_idx ON dish_claim_sessions(trip_id, created_at);
+CREATE INDEX IF NOT EXISTS trip_members_user_idx ON trip_members(user_id);
+CREATE INDEX IF NOT EXISTS expenses_receipt_idx ON expenses(receipt_key);
+CREATE INDEX IF NOT EXISTS expenses_deleted_idx ON expenses(trip_id, deleted_at);
+CREATE INDEX IF NOT EXISTS sessions_expires_idx ON sessions(expires_at);
+CREATE INDEX IF NOT EXISTS email_otps_expires_idx ON email_otps(expires_at);
+CREATE INDEX IF NOT EXISTS trips_created_by_idx ON trips(created_by);
+CREATE INDEX IF NOT EXISTS trips_deleted_idx ON trips(deleted_at);
+CREATE INDEX IF NOT EXISTS settlements_from_idx ON settlements(from_member);
+CREATE INDEX IF NOT EXISTS settlements_to_idx ON settlements(to_member);
+CREATE INDEX IF NOT EXISTS settlements_deleted_idx ON settlements(trip_id, deleted_at);
+CREATE INDEX IF NOT EXISTS collections_trip_idx ON collections(trip_id);
+CREATE INDEX IF NOT EXISTS email_outbox_activity_idx ON email_outbox(activity_id);
 `;
+
+function sslOptionForUrl(url: string): "require" | undefined {
+  if (url.includes("sslmode=")) return undefined;
+  if (url.includes("localhost") || url.includes("127.0.0.1")) return undefined;
+  return "require";
+}
 
 let cachedDb: HisabDb | null = null;
 let dbPromise: Promise<HisabDb> | null = null;
@@ -405,7 +423,7 @@ export async function getDb(databaseUrl = process.env.DATABASE_URL): Promise<His
       // and disable named prepared statements when using PgBouncer (-pooler) transaction pooling.
       const unpooledUrl = process.env.DATABASE_URL_UNPOOLED;
       if (unpooledUrl && unpooledUrl.startsWith("postgres")) {
-        const direct = postgres(unpooledUrl, { max: 1, connect_timeout: 15 });
+        const direct = postgres(unpooledUrl, { max: 1, connect_timeout: 15, ssl: sslOptionForUrl(unpooledUrl) });
         try {
           await direct.unsafe(DDL);
         } finally {
@@ -418,6 +436,7 @@ export async function getDb(databaseUrl = process.env.DATABASE_URL): Promise<His
         prepare: !isPooled,
         idle_timeout: 20,
         connect_timeout: 15,
+        ssl: sslOptionForUrl(databaseUrl),
       });
       if (!unpooledUrl || !unpooledUrl.startsWith("postgres")) {
         await client.unsafe(DDL);

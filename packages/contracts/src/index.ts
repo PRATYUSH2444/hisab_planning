@@ -76,6 +76,7 @@ export interface AppConfig {
   emailLogin: boolean;
   passwordLogin: boolean;
   turnstileSiteKey: string | null;
+  vapidPublicKey?: string | null;
 }
 
 export interface Member {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { parseReceiptText, prorateReceiptTaxesAndTips } from "../src/ocr";
+import { normalizeOcrResult, parseReceiptText, prorateReceiptTaxesAndTips } from "../src/ocr";
+import { parseSplitwiseCsv } from "../src/finalFeatures";
 
 describe("Receipt OCR & Itemized Splitting", () => {
   it("parses structured restaurant bill with GST", () => {
@@ -190,5 +191,22 @@ describe("Receipt OCR & Itemized Splitting", () => {
     const r3 = parseReceiptText(uberSms, "INR");
     expect(r3.merchant).toBe("Uber");
     expect(r3.totalMinor).toBe(14500);
+  });
+
+  it("normalizes decimal string minor amounts and escaped CSV quotes safely", () => {
+    const norm = normalizeOcrResult({
+      merchant: "Cafe",
+      items: [{ name: "Latte", qty: 1, priceMinor: "427.00" }],
+      taxMinor: "21.50",
+      totalMinor: "448.50",
+    });
+    expect(norm.items[0]?.priceMinor).toBe(42700);
+    expect(norm.taxMinor).toBe(2150);
+    expect(norm.totalMinor).toBe(44850);
+
+    const csv = 'Date,Description,Category,Cost,Currency,You,Friend\n2026-05-01,"Pizza ""Large""",Food,800,INR,400,-400';
+    const parsed = parseSplitwiseCsv(csv, "INR");
+    expect(parsed[0]?.description).toBe('Pizza "Large"');
+    expect(parsed[0]?.costMinor).toBe(80000);
   });
 });

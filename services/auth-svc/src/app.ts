@@ -3,7 +3,17 @@ import { LANGS, type AppConfig, type Lang, type User } from "@hisab/contracts";
 import { isCurrency } from "@hisab/core";
 import { emailOtps, getDb, publicLinks, sessions, tripMembers, userContacts, users } from "@hisab/db";
 import { emailConfigured, sendLoginCode } from "@hisab/notify-svc";
-import { ApiError, attachErrorHandler, newId, readRawJson, requireUserId, sha256, type ServiceEnv } from "@hisab/service-kit";
+import {
+  ApiError,
+  attachErrorHandler,
+  cacheIncr,
+  clientIpFromReq,
+  newId,
+  readRawJson,
+  requireUserId,
+  sha256,
+  type ServiceEnv,
+} from "@hisab/service-kit";
 import { and, eq, isNull } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
@@ -76,6 +86,38 @@ function nameFromEmail(address: string): string {
   return name || address;
 }
 
+function isHttpsReq(c: Context<ServiceEnv>): boolean {
+  const fwdProto = c.req.header("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  if (fwdProto) return fwdProto === "https";
+  return new URL(c.req.url).protocol === "https:";
+}
+
+async function checkAuthRateLimit(c: Context<ServiceEnv>, bucket: string, limitPerMin: number) {
+  if (process.env.VITEST === "true") return;
+  const ip = clientIpFromReq(c);
+  const minuteBucket = Math.floor(Date.now() / 60_000);
+  const count = await cacheIncr(`rl:auth:${bucket}:${ip}:${minuteBucket}`, 70);
+  if (count > limitPerMin) throw new ApiError(429, "rate_limited");
+}
+
+async function verifyTurnstileIfConfigured(c: Context<ServiceEnv>, token: unknown) {
+  const secret = process.env.CLOUDFLARE_TURNSTILE_SECRET?.trim();
+  if (!secret || process.env.VITEST === "true") return;
+  if (typeof token !== "string" || !token.trim()) throw new ApiError(400, "captcha_required");
+  const form = new URLSearchParams();
+  form.set("secret", secret);
+  form.set("response", token.trim());
+  const ip = clientIpFromReq(c);
+  if (ip && ip !== "unknown") form.set("remoteip", ip);
+  const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+    method: "POST",
+    body: form,
+    signal: AbortSignal.timeout(5000),
+  }).catch(() => null);
+  const json = (res ? await res.json().catch(() => null) : null) as { success?: boolean } | null;
+  if (!json?.success) throw new ApiError(400, "captcha_failed");
+}
+
 async function startSession(c: Context<ServiceEnv>, userId: string): Promise<string> {
   const db = await getDb();
   const token = newId() + newId();
@@ -88,7 +130,7 @@ async function startSession(c: Context<ServiceEnv>, userId: string): Promise<str
   });
   setCookie(c, COOKIE, token, {
     httpOnly: true,
-    secure: new URL(c.req.url).protocol === "https:",
+    secure: isHttpsReq(c),
     sameSite: "Lax",
     path: "/",
     maxAge: SESSION_MS / 1000,
@@ -187,11 +229,14 @@ export function createAuthApp() {
       emailLogin: emailConfigured() || process.env.DEV_LOGIN === "1" || process.env.NODE_ENV !== "production",
       passwordLogin: true,
       turnstileSiteKey: process.env.CLOUDFLARE_TURNSTILE_SITE_KEY ?? null,
+      vapidPublicKey: process.env.VAPID_PUBLIC_KEY?.trim() || null,
     }),
   );
 
   app.post("/auth/register", async (c) => {
+    await checkAuthRateLimit(c, "register", 15);
     const body = await readRawJson(c);
+    await verifyTurnstileIfConfigured(c, body.turnstileToken);
     if (typeof body.email !== "string") throw new ApiError(400, "invalid_email");
     const address = body.email.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) throw new ApiError(400, "invalid_email");
@@ -221,6 +266,7 @@ export function createAuthApp() {
   });
 
   app.post("/auth/login", async (c) => {
+    await checkAuthRateLimit(c, "login", 20);
     const body = await readRawJson(c);
     if (typeof body.email !== "string" || typeof body.password !== "string") {
       throw new ApiError(401, "invalid_credentials");
@@ -228,8 +274,8 @@ export function createAuthApp() {
     const address = body.email.trim().toLowerCase();
     if (!address || !body.password) throw new ApiError(401, "invalid_credentials");
 
-    // Support direct login with advertised demo credentials even on a fresh DB
-    if (address === DEMO_EMAIL && body.password === DEMO_PASS) {
+    // Support direct login with advertised demo credentials unless demo is explicitly disabled
+    if (process.env.DISABLE_DEMO_LOGIN !== "1" && address === DEMO_EMAIL && body.password === DEMO_PASS) {
       const user = await ensureDemoUser(langOf(body.lang));
       const token = await startSession(c, user.id);
       return c.json({ ...toUser(user), token });
@@ -246,6 +292,8 @@ export function createAuthApp() {
   });
 
   app.post("/auth/demo", async (c) => {
+    if (process.env.DISABLE_DEMO_LOGIN === "1") throw new ApiError(403, "demo_disabled");
+    await checkAuthRateLimit(c, "demo", 20);
     const body = (await readRawJson(c).catch(() => ({}))) as Record<string, unknown>;
     const user = await ensureDemoUser(langOf(body.lang));
     const token = await startSession(c, user.id);
@@ -292,7 +340,8 @@ export function createAuthApp() {
       throw new ApiError(401, "apple_token_invalid");
     });
 
-    if (typeof payload.sub !== "string" || typeof payload.email !== "string") {
+    const emailVerified = payload.email_verified === true || payload.email_verified === "true";
+    if (typeof payload.sub !== "string" || typeof payload.email !== "string" || !emailVerified) {
       throw new ApiError(401, "apple_token_invalid");
     }
     const address = payload.email.toLowerCase();
@@ -307,9 +356,11 @@ export function createAuthApp() {
   });
 
   app.post("/auth/email/start", async (c) => {
+    await checkAuthRateLimit(c, "otp_start", 10);
     const dev = process.env.DEV_LOGIN === "1" || process.env.NODE_ENV !== "production";
     if (!emailConfigured() && !dev) throw new ApiError(503, "email_login_unavailable");
     const body = await readRawJson(c);
+    await verifyTurnstileIfConfigured(c, body.turnstileToken);
     if (typeof body.email !== "string") throw new ApiError(400, "invalid_email");
     const address = body.email.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) throw new ApiError(400, "invalid_email");
@@ -397,7 +448,7 @@ export function createAuthApp() {
 
     const avatar = body.avatar === undefined ? u.avatar : body.avatar ? String(body.avatar).slice(0, 64) : null;
     const upiId = body.upiId === undefined ? u.upiId : body.upiId ? String(body.upiId).trim().slice(0, 80) : null;
-    const pushToken = body.pushToken === undefined ? u.pushToken : body.pushToken ? String(body.pushToken).slice(0, 200) : null;
+    const pushToken = body.pushToken === undefined ? u.pushToken : body.pushToken ? String(body.pushToken).trim().slice(0, 2000) : null;
     const monthlyAllowanceMinor =
       body.monthlyAllowanceMinor === undefined
         ? u.monthlyAllowanceMinor
@@ -451,7 +502,7 @@ export function createAuthApp() {
       .where(eq(users.id, userId));
     setCookie(c, COOKIE, "", {
       httpOnly: true,
-      secure: new URL(c.req.url).protocol === "https:",
+      secure: isHttpsReq(c),
       sameSite: "Lax",
       path: "/",
       maxAge: 0,

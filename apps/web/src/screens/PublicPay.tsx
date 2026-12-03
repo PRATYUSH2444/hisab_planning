@@ -18,6 +18,7 @@ import { LanguageToggle } from "../components/LanguageToggle";
 import { LogoMark } from "../components/Logo";
 import { ThemeToggle } from "../components/ThemeToggle";
 import { inputClass } from "../components/controls";
+import { ErrorNote } from "../components/feedback";
 import { Card, PrimaryButton } from "../components/Screen";
 import { cn } from "../lib/format";
 import { extractPaymentScreenshotHint } from "../lib/ocrClient";
@@ -269,6 +270,7 @@ export default function PublicPay() {
                   className={inputClass}
                 />
 
+                <ErrorNote error={submitClaim.error} />
                 <PrimaryButton
                   disabled={!parsedAmount || submitClaim.isPending}
                   onClick={() =>

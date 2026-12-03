@@ -1,11 +1,20 @@
-import { useCreateContact, useFriendLedgers, useLoans } from "@hisab/api-client";
+import {
+  useContacts,
+  useCreateContact,
+  useDeleteContact,
+  useFriendLedgers,
+  useLoans,
+  useUpdateContact,
+} from "@hisab/api-client";
 import { formatMoney } from "@hisab/core";
 import {
   CaretRightIcon,
   CoffeeIcon,
   HandCoinsIcon,
   MagnifyingGlassIcon,
+  PencilSimpleIcon,
   PlusIcon,
+  TrashIcon,
   UserPlusIcon,
   XIcon,
 } from "@phosphor-icons/react";
@@ -25,14 +34,29 @@ export function Friends() {
   const { t, i18n } = useTranslation();
   const friends = useFriendLedgers();
   const loans = useLoans();
+  const contacts = useContacts();
+  const updateContact = useUpdateContact();
+  const deleteContact = useDeleteContact();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<FilterKind>("all");
   const [chaiOpen, setChaiOpen] = useState(false);
   const [addFriendOpen, setAddFriendOpen] = useState(false);
+  const [showAllLoans, setShowAllLoans] = useState(false);
+  const [editContactId, setEditContactId] = useState<string | null>(null);
   const [fName, setFName] = useState("");
   const [fEmail, setFEmail] = useState("");
   const [fPhone, setFPhone] = useState("");
   const createContact = useCreateContact();
+
+  const filteredLoans = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = loans.data ?? [];
+    if (!q) return list;
+    return list.filter((l) => {
+      const other = l.viewerRole === "lender" ? l.borrowerName : l.lenderName;
+      return other.toLowerCase().includes(q) || (l.note ?? "").toLowerCase().includes(q);
+    });
+  }, [loans.data, query]);
 
   const filtered = useMemo(() => {
     const list = friends.data ?? [];
@@ -56,9 +80,9 @@ export function Friends() {
 
   return (
     <Screen tabs>
-      <div className="mb-3 flex items-center justify-between gap-2 px-1">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 px-1">
         <h1 className="text-2xl font-extrabold tracking-tight text-ink">{t("friends.title")}</h1>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => setAddFriendOpen(true)}
@@ -187,13 +211,13 @@ export function Friends() {
       )}
 
       {/* Quick Udhaar Book section */}
-      {(loans.data ?? []).length > 0 && (
+      {filteredLoans.length > 0 && (
         <section>
           <SectionTitle aside={<Link to="/loans/new" className="text-xs font-bold text-ink underline">{t("friends.newUdhaar")}</Link>}>
             {t("udhaar.title")}
           </SectionTitle>
           <Card className="divide-y divide-line overflow-hidden">
-            {(loans.data ?? []).slice(0, 6).map((l) => {
+            {(showAllLoans ? filteredLoans : filteredLoans.slice(0, 6)).map((l) => {
               const other = l.viewerRole === "lender" ? l.borrowerName : l.lenderName;
               const isLent = l.viewerRole === "lender";
               return (
@@ -230,6 +254,15 @@ export function Friends() {
               );
             })}
           </Card>
+          {filteredLoans.length > 6 && !showAllLoans && (
+            <button
+              type="button"
+              onClick={() => setShowAllLoans(true)}
+              className="mt-2 w-full rounded-md border border-line bg-surface py-2 text-xs font-bold text-ink hover:bg-canvas"
+            >
+              Show all ({filteredLoans.length})
+            </button>
+          )}
           {unconfirmedLoans.length > 0 && (
             <p className="mt-2 px-1 text-[11px] text-muted">{t("udhaar.confirmHint")}</p>
           )}
@@ -238,32 +271,55 @@ export function Friends() {
 
       <ChaiTabSheet open={chaiOpen} onClose={() => setChaiOpen(false)} />
 
-      <Sheet open={addFriendOpen} onClose={() => setAddFriendOpen(false)} label={t("finalSpec.friendsExtra.addFriend")}>
+      <Sheet
+        open={addFriendOpen}
+        onClose={() => {
+          setAddFriendOpen(false);
+          setEditContactId(null);
+          setFName("");
+          setFEmail("");
+          setFPhone("");
+        }}
+        label={t("finalSpec.friendsExtra.addFriend")}
+      >
         <form
           onSubmit={(e: FormEvent) => {
             e.preventDefault();
             if (!fName.trim()) return;
-            createContact.mutate(
-              {
-                name: fName.trim(),
-                email: fEmail.trim() || null,
-                phone: fPhone.trim() || null,
-              },
-              {
+            const payload = {
+              name: fName.trim(),
+              email: fEmail.trim() || null,
+              phone: fPhone.trim() || null,
+            };
+            const onDone = () => {
+              setFName("");
+              setFEmail("");
+              setFPhone("");
+              setEditContactId(null);
+            };
+            if (editContactId) {
+              updateContact.mutate({ id: editContactId, patch: payload }, { onSuccess: onDone });
+            } else {
+              createContact.mutate(payload, {
                 onSuccess: () => {
-                  setFName("");
-                  setFEmail("");
-                  setFPhone("");
+                  onDone();
                   setAddFriendOpen(false);
                 },
-              },
-            );
+              });
+            }
           }}
           className="space-y-4"
         >
           <div className="flex items-center justify-between">
             <h2 className="text-lg font-extrabold">{t("finalSpec.friendsExtra.addFriend")}</h2>
-            <button type="button" onClick={() => setAddFriendOpen(false)} className="text-muted hover:text-ink">
+            <button
+              type="button"
+              onClick={() => {
+                setAddFriendOpen(false);
+                setEditContactId(null);
+              }}
+              className="text-muted hover:text-ink"
+            >
               <XIcon size={18} weight="bold" />
             </button>
           </div>
@@ -276,12 +332,54 @@ export function Friends() {
           <Field label={t("finalSpec.friendsExtra.friendPhone")} htmlFor="add-f-phone">
             <input id="add-f-phone" type="tel" value={fPhone} onChange={(e) => setFPhone(e.target.value)} className={inputClass} />
           </Field>
-          <ErrorNote error={createContact.error} />
-          <PrimaryButton type="submit" disabled={!fName.trim() || createContact.isPending}>
+          <ErrorNote error={createContact.error ?? updateContact.error ?? deleteContact.error} />
+          <PrimaryButton type="submit" disabled={!fName.trim() || createContact.isPending || updateContact.isPending}>
             <UserPlusIcon size={16} weight="bold" />
-            {t("finalSpec.friendsExtra.addFriend")}
+            {editContactId ? t("common.save") : t("finalSpec.friendsExtra.addFriend")}
           </PrimaryButton>
         </form>
+
+        {(contacts.data ?? []).length > 0 && (
+          <div className="mt-5 border-t border-line pt-4">
+            <p className="mb-2 text-xs font-bold uppercase tracking-wider text-muted">
+              Saved contacts ({contacts.data!.length})
+            </p>
+            <div className="max-h-48 divide-y divide-line overflow-y-auto rounded-md border border-line bg-canvas">
+              {(contacts.data ?? []).map((ct) => (
+                <div key={ct.id} className="flex items-center justify-between gap-2 px-3 py-2">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-bold text-ink">{ct.name}</p>
+                    {(ct.email || ct.phone) && (
+                      <p className="truncate text-xs text-muted">{[ct.email, ct.phone].filter(Boolean).join(" · ")}</p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditContactId(ct.id);
+                      setFName(ct.name);
+                      setFEmail(ct.email ?? "");
+                      setFPhone(ct.phone ?? "");
+                    }}
+                    className="rounded p-1.5 text-muted hover:text-ink"
+                    aria-label={t("common.save")}
+                  >
+                    <PencilSimpleIcon size={14} weight="bold" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deleteContact.isPending}
+                    onClick={() => deleteContact.mutate(ct.id)}
+                    className="rounded p-1.5 text-muted hover:text-owe-600"
+                    aria-label={t("common.delete")}
+                  >
+                    <TrashIcon size={14} weight="bold" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </Sheet>
     </Screen>
   );

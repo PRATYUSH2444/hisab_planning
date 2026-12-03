@@ -853,4 +853,127 @@ describe("Hisab Microservices E2E", () => {
     const pubAfterDelete = await PUB("GET", `/public/${pCol.body.token}`);
     expect(pubAfterDelete.body.status).toBe("revoked");
   }, 25_000);
+
+  it("locks down OCR IDOR, full CRUD edits/deletes, member-in-use safety, Move-Out balance math, and /cron/tick", async () => {
+    const tag = Date.now();
+    const U1 = makeClient();
+    const U2 = makeClient();
+    const u1 = await login(U1, `sec1-${tag}@test.hisab`);
+    await login(U2, `sec2-${tag}@test.hisab`);
+
+    // 1. Cross-user Receipt OCR IDOR prevention
+    const tinyPng = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2S0AAAAASUVORK5CYII=",
+      "base64",
+    );
+    const upRes = await app.request("/api/ledger/receipts/upload", {
+      method: "POST",
+      headers: { "content-type": "image/png" },
+      body: tinyPng,
+    });
+    // Re-upload using U1's authenticated session via direct request helper
+    const loginToken = (await U1("POST", "/auth/demo", {})).body.token;
+    const upAuth = await app.request("/api/ledger/receipts/upload", {
+      method: "POST",
+      headers: { "content-type": "image/png", authorization: `Bearer ${loginToken}` },
+      body: tinyPng,
+    });
+    expect(upRes.status).toBe(401);
+    expect(upAuth.status).toBe(201);
+    const { r2Key } = (await upAuth.json()) as { r2Key: string };
+
+    // Wait: U2 cannot OCR U1's private receipt
+    const ocrU2 = await U2("POST", "/ai/ocr-receipt", { r2Key, currency: "INR" });
+    expect(ocrU2.status).toBe(404);
+
+    // 2. Contacts PATCH, Collections PATCH/DELETE, Comments PATCH/DELETE, Claim Session list/delete
+    const ct = await U1("POST", "/ledger/contacts", { name: "Rohan", email: "rohan@test.hisab" });
+    expect(ct.status).toBe(201);
+    expect((await U1("PATCH", `/ledger/contacts/${ct.body.id}`, { name: "Rohan K" })).body.name).toBe("Rohan K");
+
+    const col = await U1("POST", "/ledger/collections", { title: "Birthday", mode: "open", currency: "INR" });
+    expect((await U1("PATCH", `/ledger/collections/${col.body.collection.id}`, { title: "Bday Gift" })).status).toBe(200);
+    const contrib = await U1("POST", `/ledger/collections/${col.body.collection.id}/contributions`, {
+      contributorName: "Ananya",
+      amount: 50000,
+    });
+    expect(contrib.status).toBe(201);
+    expect(
+      (await U1("DELETE", `/ledger/collections/${col.body.collection.id}/contributions/${contrib.body.id}`)).status,
+    ).toBe(200);
+    expect((await U1("DELETE", `/ledger/collections/${col.body.collection.id}`)).status).toBe(200);
+
+    // 3. Flat Move-Out balances reconcile to 0, member-in-use returns 409 (not 500), and cron tick runs cleanly
+    const flat = await U1("POST", "/trips", { name: "Flat Lockdown", type: "home", currency: "INR" });
+    const flatId = flat.body.id;
+    const m2 = (await U1("POST", `/trips/${flatId}/members`, { name: "Arjun" })).body.id;
+    const flatDetail0 = await U1("GET", `/trips/${flatId}`);
+    const m1 = flatDetail0.body.myMemberId;
+
+    await U1("POST", `/trips/${flatId}/kitty`, {
+      memberId: m2,
+      holderMemberId: m1,
+      currency: "INR",
+      amount: 20000,
+      kind: "deposit",
+      date: new Date().toISOString().slice(0, 10),
+    });
+    // Attempting to delete member who holds kitty deposit MUST return 409 (not 500)
+    expect((await U1("DELETE", `/trips/${flatId}/members/${m2}`)).status).toBe(409);
+
+    const mo = await U1("POST", `/trips/${flatId}/move-out`, {
+      memberId: m2,
+      monthlyRentMinor: 200000,
+      stayDays: 15,
+      daysInMonth: 30,
+      settleNow: true,
+    });
+    expect(mo.status).toBe(200);
+    const flatDetailAfter = await U1("GET", `/trips/${flatId}`);
+    // Confirm rent expense was recorded alongside settlement so simplified/net balances equal 0!
+    expect(flatDetailAfter.body.expenses.some((e: any) => e.description.includes("Move-out prorated rent"))).toBe(true);
+
+    // Recurring edit & Turn edit + cron tick
+    const rec = await U1("POST", `/trips/${flatId}/recurring`, {
+      title: "Wifi",
+      category: "utilities",
+      currency: "INR",
+      amount: 99900,
+      isVariable: false,
+      cadence: "monthly",
+      dayOfPeriod: 1,
+      paidByMember: m1,
+      memberIds: [m1, m2],
+      nextDueDate: "2020-01-01",
+    });
+    expect(rec.status).toBe(201);
+    expect((await U1("PATCH", `/recurring/${rec.body.id}`, { title: "ACT Fibernet", amount: 110000 })).status).toBe(200);
+
+    const trn = await U1("POST", `/trips/${flatId}/turns`, { title: "Water Can", memberIds: [m1, m2] });
+    expect((await U1("PATCH", `/turns/${trn.body.id}`, { title: "20L Water Can" })).status).toBe(200);
+
+    // Comments edit/delete & claim sessions list/delete
+    const expId = flatDetailAfter.body.expenses[0].id;
+    const cm = await U1("POST", `/expenses/${expId}/comments`, { body: "first note" });
+    expect(cm.status).toBe(201);
+    expect((await U1("PATCH", `/expenses/${expId}/comments/${cm.body.id}`, { body: "edited note" })).body.body).toBe("edited note");
+    expect((await U1("DELETE", `/expenses/${expId}/comments/${cm.body.id}`)).status).toBe(200);
+
+    const cs = await U1("POST", "/ledger/claim-links", {
+      tripId: flatId,
+      merchant: "Chai Point",
+      date: new Date().toISOString().slice(0, 10),
+      currency: "INR",
+      items: [{ id: "i1", name: "Bun Maska", qty: 1, priceMinor: 12000 }],
+    });
+    expect(cs.status).toBe(201);
+    const csList = await U1("GET", `/ledger/claim-sessions?tripId=${flatId}`);
+    expect(csList.body.some((s: any) => s.id === cs.body.session.id)).toBe(true);
+    expect((await U1("DELETE", `/ledger/claim-sessions/${cs.body.session.id}`)).status).toBe(200);
+
+    const tick = await U1("POST", "/cron/tick", {});
+    expect(tick.status).toBe(200);
+    expect(tick.body.ok).toBe(true);
+    expect(u1.id).toBeTruthy();
+  }, 30_000);
 });

@@ -59,13 +59,47 @@ export function attachErrorHandler<T extends { Variables: Record<string, unknown
 }
 
 export function requireUserId(c: ServiceCtx): string {
-  const userId = c.get("userId") || c.req.header("x-user-id");
+  const ctxUserId = c.get("userId");
+  if (ctxUserId) return ctxUserId;
+  const internalSecret = process.env.INTERNAL_SERVICE_SECRET;
+  const canTrustHeader =
+    process.env.VITEST === "true" ||
+    (internalSecret && c.req.header("x-internal-secret") === internalSecret);
+  const userId = canTrustHeader ? c.req.header("x-user-id") : undefined;
   if (!userId) throw new ApiError(401, "not_signed_in");
   return userId;
 }
 
+export function clientIpFromReq(c: { req: { header: (k: string) => string | undefined } }): string {
+  const fwd = c.req.header("x-forwarded-for");
+  if (fwd) return fwd.split(",")[0]!.trim();
+  return c.req.header("cf-connecting-ip") || c.req.header("x-real-ip") || "unknown";
+}
+
+export function escapeHtml(s: string): string {
+  return s
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
 /** Simple in-memory / Redis-ready cache helper for places & rate limits. */
 const memCache = new Map<string, { value: string; expiresAt: number }>();
+const MEM_CACHE_MAX = 5000;
+
+function pruneMemCache(now = Date.now()) {
+  if (memCache.size < MEM_CACHE_MAX) return;
+  for (const [k, v] of memCache.entries()) {
+    if (v.expiresAt <= now) memCache.delete(k);
+  }
+  while (memCache.size >= MEM_CACHE_MAX) {
+    const first = memCache.keys().next().value;
+    if (!first) break;
+    memCache.delete(first);
+  }
+}
 
 export async function cacheGet(key: string): Promise<string | null> {
   const url = process.env.UPSTASH_REDIS_REST_URL;
@@ -74,6 +108,7 @@ export async function cacheGet(key: string): Promise<string | null> {
     try {
       const res = await fetch(`${url}/get/${encodeURIComponent(key)}`, {
         headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(4000),
       });
       const json = (await res.json()) as { result: string | null };
       return json.result;
@@ -98,11 +133,50 @@ export async function cacheSet(key: string, value: string, ttlSeconds: number): 
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         body: JSON.stringify({ value, ex: ttlSeconds }),
+        signal: AbortSignal.timeout(4000),
       });
       return;
     } catch {
       return;
     }
   }
-  memCache.set(key, { value, expiresAt: Date.now() + ttlSeconds * 1000 });
+  const now = Date.now();
+  pruneMemCache(now);
+  memCache.set(key, { value, expiresAt: now + ttlSeconds * 1000 });
+}
+
+export async function cacheIncr(key: string, ttlSeconds: number): Promise<number> {
+  const url = process.env.UPSTASH_REDIS_REST_URL;
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
+  if (url && token) {
+    try {
+      const res = await fetch(`${url}/incr/${encodeURIComponent(key)}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(4000),
+      });
+      const json = (await res.json()) as { result?: number };
+      const count = Number(json.result ?? 1);
+      if (count === 1) {
+        void fetch(`${url}/expire/${encodeURIComponent(key)}/${ttlSeconds}`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(4000),
+        }).catch(() => {});
+      }
+      return count;
+    } catch {
+      // fallback to local memory if Redis temporarily unreachable
+    }
+  }
+  const now = Date.now();
+  const hit = memCache.get(key);
+  if (!hit || hit.expiresAt <= now) {
+    pruneMemCache(now);
+    memCache.set(key, { value: "1", expiresAt: now + ttlSeconds * 1000 });
+    return 1;
+  }
+  const next = (Number(hit.value) || 0) + 1;
+  hit.value = String(next);
+  return next;
 }
