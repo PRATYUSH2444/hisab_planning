@@ -436,7 +436,6 @@ CREATE INDEX IF NOT EXISTS trips_deleted_idx ON trips(deleted_at);
 CREATE INDEX IF NOT EXISTS settlements_from_idx ON settlements(from_member);
 CREATE INDEX IF NOT EXISTS settlements_to_idx ON settlements(to_member);
 CREATE INDEX IF NOT EXISTS settlements_deleted_idx ON settlements(trip_id, deleted_at);
-CREATE INDEX IF NOT EXISTS collections_trip_idx ON collections(trip_id);
 CREATE INDEX IF NOT EXISTS email_outbox_activity_idx ON email_outbox(activity_id);
 ALTER TABLE user_contacts ADD COLUMN IF NOT EXISTS pinned BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE user_contacts ADD COLUMN IF NOT EXISTS muted BOOLEAN NOT NULL DEFAULT false;
@@ -482,6 +481,28 @@ CREATE TABLE IF NOT EXISTS friend_activity (
 CREATE INDEX IF NOT EXISTS friend_activity_owner_friend_idx ON friend_activity(owner_id, friend_key, created_at);
 `;
 
+// Increment whenever DDL above changes so existing Postgres databases apply the update once.
+const PG_SCHEMA_VERSION = 1;
+
+async function ensurePgSchema(sql: postgres.Sql): Promise<void> {
+  const existing = await sql<{ tbl: string | null }[]>`SELECT to_regclass('public._hisab_schema_meta') AS tbl`;
+  if (existing[0]?.tbl) {
+    const rows = await sql<{ version: number }[]>`SELECT version FROM _hisab_schema_meta WHERE id = 1`;
+    if ((rows[0]?.version ?? 0) >= PG_SCHEMA_VERSION) {
+      return;
+    }
+  }
+  await sql.unsafe(DDL);
+  await sql.unsafe(
+    "CREATE TABLE IF NOT EXISTS _hisab_schema_meta (id INTEGER PRIMARY KEY, version INTEGER NOT NULL, updated_at BIGINT NOT NULL)",
+  );
+  await sql`
+    INSERT INTO _hisab_schema_meta (id, version, updated_at)
+    VALUES (1, ${PG_SCHEMA_VERSION}, ${Date.now()})
+    ON CONFLICT (id) DO UPDATE SET version = EXCLUDED.version, updated_at = EXCLUDED.updated_at
+  `;
+}
+
 function sslOptionsForUrl(url: string): { ssl?: "require" } {
   // Never pass `{ ssl: undefined }` into postgres.js: `"ssl" in opts` would overwrite URL `?sslmode=require`.
   if (url.includes("sslmode=")) return {};
@@ -502,9 +523,14 @@ export async function getDb(databaseUrl = process.env.DATABASE_URL): Promise<His
       // and disable named prepared statements when using PgBouncer (-pooler) transaction pooling.
       const unpooledUrl = process.env.DATABASE_URL_UNPOOLED;
       if (unpooledUrl && unpooledUrl.startsWith("postgres")) {
-        const direct = postgres(unpooledUrl, { max: 1, connect_timeout: 15, ...sslOptionsForUrl(unpooledUrl) });
+        const direct = postgres(unpooledUrl, {
+          max: 1,
+          connect_timeout: 15,
+          onnotice: () => {},
+          ...sslOptionsForUrl(unpooledUrl),
+        });
         try {
-          await direct.unsafe(DDL);
+          await ensurePgSchema(direct);
         } finally {
           await direct.end();
         }
@@ -515,10 +541,11 @@ export async function getDb(databaseUrl = process.env.DATABASE_URL): Promise<His
         prepare: !isPooled,
         idle_timeout: 20,
         connect_timeout: 15,
+        onnotice: () => {},
         ...sslOptionsForUrl(databaseUrl),
       });
       if (!unpooledUrl || !unpooledUrl.startsWith("postgres")) {
-        await client.unsafe(DDL);
+        await ensurePgSchema(client);
       }
       cachedDb = drizzlePg(client, { schema });
       return cachedDb;
