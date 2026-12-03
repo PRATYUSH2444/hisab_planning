@@ -1297,7 +1297,40 @@ describe("Hisab Microservices E2E", () => {
     expect((await ORG("DELETE", `/ledger/collections/${colId}`)).status).toBe(200);
     expect((await ORG("GET", `/ledger/collections/${colId}`)).status).toBe(404);
     expect((await ORG("POST", `/ledger/collections/${colId}/restore`)).status).toBe(200);
-    expect((await ORG("GET", `/ledger/collections/${colId}`)).status).toBe(200);
+    const restoredCol = await ORG("GET", `/ledger/collections/${colId}`);
+    expect(restoredCol.status).toBe(200);
+    expect(restoredCol.body.publicTokenUrl).toBe(`/c/${token}`);
+
+    // 10. Repeated share-link calls reuse the canonical active token without duplicates,
+    //     rotate: true replaces it atomically, and public-links cleanup leaves zero dupes.
+    const sh1 = await ORG("POST", `/ledger/collections/${colId}/share-link`);
+    const sh2 = await ORG("POST", `/ledger/collections/${colId}/share-link`);
+    expect(sh1.status).toBe(201);
+    expect(sh2.status).toBe(201);
+    expect(sh1.body.token).toBe(token);
+    expect(sh2.body.token).toBe(token);
+
+    let orgLinks = await ORG("GET", "/ledger/public-links");
+    expect(orgLinks.status).toBe(200);
+    const activeForCol = orgLinks.body.filter(
+      (lnk: any) => lnk.kind === "collection" && lnk.targetId === colId && !lnk.revokedAt,
+    );
+    expect(activeForCol).toHaveLength(1);
+    expect(activeForCol[0].shareUrl).toBe(`/c/${token}`);
+
+    const rotated = await ORG("POST", `/ledger/collections/${colId}/share-link`, { rotate: true });
+    expect(rotated.status).toBe(201);
+    expect(rotated.body.token).not.toBe(token);
+    orgLinks = await ORG("GET", "/ledger/public-links");
+    const activeAfterRotate = orgLinks.body.filter(
+      (lnk: any) => lnk.kind === "collection" && lnk.targetId === colId && !lnk.revokedAt,
+    );
+    expect(activeAfterRotate).toHaveLength(1);
+    expect(activeAfterRotate[0].shareUrl).toBe(`/c/${rotated.body.token}`);
+
+    const cleanRes = await ORG("POST", "/ledger/public-links/cleanup", {});
+    expect(cleanRes.status).toBe(200);
+    expect(cleanRes.body.revokedCount).toBe(0);
     expect(contribUser.id).toBeTruthy();
   }, 30_000);
 });

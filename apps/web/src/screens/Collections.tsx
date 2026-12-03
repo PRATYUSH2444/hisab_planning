@@ -806,12 +806,24 @@ export function CollectionDetail() {
 
   const col = colQuery.data;
 
+  useEffect(() => {
+    if (!col) return;
+    if (col.publicTokenUrl) {
+      setShareUrl(`${window.location.origin}${col.publicTokenUrl}`);
+    } else {
+      setShareUrl(null);
+    }
+  }, [col?.id, col?.publicTokenUrl]);
+
+  const effectiveShareUrl =
+    shareUrl ?? (col?.publicTokenUrl ? `${window.location.origin}${col.publicTokenUrl}` : null);
+
   const ensureShareUrl = (cb?: (url: string) => void) => {
-    if (shareUrl) {
-      cb?.(shareUrl);
+    if (effectiveShareUrl) {
+      cb?.(effectiveShareUrl);
       return;
     }
-    if (!col) return;
+    if (!col || shareLink.isPending) return;
     shareLink.mutate(col.id, {
       onSuccess: (res) => {
         const full = `${window.location.origin}${res.url}`;
@@ -2087,7 +2099,7 @@ export function CollectionDetail() {
         open={qrOpen}
         onClose={() => setQrOpen(false)}
         col={col}
-        shareUrl={shareUrl}
+        shareUrl={effectiveShareUrl}
         onGenerateShareUrl={() => ensureShareUrl()}
       />
 

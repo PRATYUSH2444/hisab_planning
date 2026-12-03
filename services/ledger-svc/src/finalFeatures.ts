@@ -81,6 +81,7 @@ import {
   runWithIdempotency,
   setNoIndexHeaders,
 } from "./friendMoney";
+import { ensureCanonicalPublicLink, sealShareToken, unsealShareToken } from "./publicLinkHelpers";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const todayIso = () => new Date().toISOString().slice(0, 10);
@@ -827,6 +828,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     const sessionId = newId();
     const now = Date.now();
     const expiresAt = now + 7 * DAY_MS;
+    const sealedToken = await sealShareToken(rawToken);
 
     await db.transaction(async (tx) => {
       await tx.insert(dishClaimSessions).values({
@@ -859,7 +861,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
         ownerId: userId,
         targetType: "claim_session",
         targetId: sessionId,
-        meta: { merchant: body.merchant, tripId: body.tripId },
+        meta: { merchant: body.merchant, tripId: body.tripId, sealedToken },
         expiresAt,
         revokedAt: null,
         createdAt: now,
@@ -1369,6 +1371,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       const now = Date.now();
       const expiresAt = collectionExpiryMs(body.deadline, now);
       const emoji = resolveOccasionEmoji(body.occasion, body.emoji);
+      const sealedToken = await sealShareToken(rawToken);
 
       await db.transaction(async (tx) => {
         await tx.insert(collections).values({
@@ -1399,7 +1402,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
           ownerId: userId,
           targetType: "collection",
           targetId: id,
-          meta: { title: body.title, currency: body.currency },
+          meta: { title: body.title, currency: body.currency, sealedToken },
           expiresAt,
           revokedAt: null,
           createdAt: now,
@@ -1452,7 +1455,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     const { role, memberRows } = await resolveRole(db, row, userId);
     if (!role) throw new ApiError(404, "not_found");
 
-    const [[owner], contribs, inviteeRows, tripRow] = await Promise.all([
+    const [[owner], contribs, inviteeRows, tripRow, linkRow] = await Promise.all([
       db.select().from(users).where(eq(users.id, row.ownerId)),
       db
         .select()
@@ -1465,24 +1468,37 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
         .where(eq(collectionInvitees.collectionId, row.id))
         .orderBy(asc(collectionInvitees.createdAt)),
       row.tripId ? db.select().from(trips).where(and(eq(trips.id, row.tripId), isNull(trips.deletedAt))) : Promise.resolve([]),
+      row.tokenHash
+        ? db
+            .select()
+            .from(publicLinks)
+            .where(and(eq(publicLinks.tokenHash, row.tokenHash), isNull(publicLinks.revokedAt)))
+        : Promise.resolve([]),
     ]);
 
-    return c.json<Collection>(
-      summarizeCollection(
-        row,
-        owner?.name ?? "Organiser",
-        owner?.upiId ?? null,
-        owner?.paymentRail ?? (owner?.upiId ? "upi" : null),
-        contribs.map(mapContribution),
-        {
-          viewerId: userId,
-          tripName: tripRow[0]?.name ?? null,
-          invitees: inviteeRows.map(mapInvitee),
-          members: memberRows,
-          role,
-        },
-      ),
+    const activeLink = linkRow[0];
+    const resolvedToken =
+      activeLink && activeLink.expiresAt >= Date.now() ? await unsealShareToken(activeLink.meta) : null;
+
+    const col = summarizeCollection(
+      row,
+      owner?.name ?? "Organiser",
+      owner?.upiId ?? null,
+      owner?.paymentRail ?? (owner?.upiId ? "upi" : null),
+      contribs.map(mapContribution),
+      {
+        viewerId: userId,
+        tripName: tripRow[0]?.name ?? null,
+        invitees: inviteeRows.map(mapInvitee),
+        members: memberRows,
+        role,
+      },
     );
+    if (resolvedToken) {
+      col.publicTokenUrl = `/c/${resolvedToken}`;
+    }
+
+    return c.json<Collection>(col);
   });
 
   app.get("/ledger/collections/:id/items", async (c) => {
@@ -1547,28 +1563,25 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     const row = (await db.select().from(collections).where(eq(collections.id, id)))[0];
     if (!row || row.ownerId !== userId) throw new ApiError(404, "not_found");
 
-    const rawToken = newId();
-    const tokenHash = await sha256(rawToken);
+    const rawBody = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    const rotate = Boolean(rawBody && rawBody.rotate === true);
     const now = Date.now();
     const expiresAt = collectionExpiryMs(row.deadline, now);
 
-    await db.transaction(async (tx) => {
-      await tx.insert(publicLinks).values({
-        tokenHash,
-        kind: "collection",
-        ownerId: userId,
-        targetType: "collection",
-        targetId: row.id,
-        meta: { title: row.title, currency: row.currency },
-        expiresAt,
-        revokedAt: null,
-        createdAt: now,
-        lastAccessedAt: null,
-      });
-      await tx.update(collections).set({ tokenHash }).where(eq(collections.id, row.id));
+    const link = await ensureCanonicalPublicLink({
+      db,
+      ownerId: userId,
+      kind: "collection",
+      targetType: "collection",
+      targetId: row.id,
+      expiresAt,
+      meta: { title: row.title, currency: row.currency },
+      preferredTokenHash: row.tokenHash,
+      rotate,
+      syncCollectionTokenHash: true,
     });
 
-    return c.json({ token: rawToken, url: `/c/${rawToken}`, expiresAt }, 201);
+    return c.json({ token: link.token, url: link.url, expiresAt: link.expiresAt }, 201);
   });
 
   app.post("/ledger/collections/:id/create-group", async (c) => {
@@ -1767,9 +1780,10 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
 
     const now = Date.now();
     await db.transaction(async (tx) => {
-      if (row.tokenHash) {
-        await tx.update(publicLinks).set({ revokedAt: now }).where(eq(publicLinks.tokenHash, row.tokenHash));
-      }
+      await tx
+        .update(publicLinks)
+        .set({ revokedAt: now })
+        .where(and(eq(publicLinks.targetType, "collection"), eq(publicLinks.targetId, row.id), isNull(publicLinks.revokedAt)));
       await tx.update(collections).set({ deletedAt: now }).where(eq(collections.id, row.id));
     });
     const audience = await collectionAudienceUserIds(db, row);
@@ -2095,6 +2109,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     const tokenHash = await sha256(rawToken);
     const now = Date.now();
     const expiresAt = collectionExpiryMs(row.deadline, now);
+    const sealedToken = await sealShareToken(rawToken);
     const existingInvitees = await db.select().from(collectionInvitees).where(eq(collectionInvitees.collectionId, row.id));
 
     await db.transaction(async (tx) => {
@@ -2126,7 +2141,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
         ownerId: userId,
         targetType: "collection",
         targetId: newColId,
-        meta: { title: `${row.title} (Copy)`, currency: row.currency },
+        meta: { title: `${row.title} (Copy)`, currency: row.currency, sealedToken },
         expiresAt,
         revokedAt: null,
         createdAt: now,
@@ -2435,6 +2450,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       const nextColId = newId();
       const rawToken = newId();
       const tokenHash = await sha256(rawToken);
+      const sealedToken = await sealShareToken(rawToken);
       await db.transaction(async (tx) => {
         await tx.insert(collectionContributions).values({
           id: newId(),
@@ -2485,7 +2501,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
           ownerId: userId,
           targetType: "collection",
           targetId: nextColId,
-          meta: { title: `Carryover · ${row.title}`, currency: row.currency },
+          meta: { title: `Carryover · ${row.title}`, currency: row.currency, sealedToken },
           expiresAt: collectionExpiryMs(null, now),
           revokedAt: null,
           createdAt: now,

@@ -604,6 +604,7 @@ export interface PublicLinkSummary {
   targetType: string;
   targetId: string;
   label: string;
+  shareUrl?: string | null;
   expiresAt: number;
   revokedAt: number | null;
   createdAt: number;

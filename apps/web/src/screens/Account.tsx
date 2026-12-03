@@ -18,6 +18,7 @@ import {
   BellIcon,
   CaretRightIcon,
   CheckIcon,
+  CopyIcon,
   DownloadSimpleIcon,
   LinkSimpleIcon,
   PencilSimpleIcon,
@@ -33,9 +34,9 @@ import { useTranslation } from "react-i18next";
 import { Link, useNavigate } from "react-router";
 import { Avatar } from "../components/Avatar";
 import { AvatarPicker } from "../components/AvatarPicker";
-import { Field, Segmented, Switch, inputClass } from "../components/controls";
+import { Button, Field, IconButton, MetaChip, Segmented, SegmentedControl, Switch, inputClass } from "../components/controls";
 import { CurrencyPicker } from "../components/CurrencyPicker";
-import { ConfirmSheet, ErrorNote, Sheet } from "../components/feedback";
+import { ConfirmSheet, ErrorNote, Sheet, showSnackbar } from "../components/feedback";
 import { Card, PrimaryButton, Screen, SectionTitle } from "../components/Screen";
 import { RAIL_LABEL, cn, defaultRailForCurrency, railPlaceholder } from "../lib/format";
 import { useTheme } from "../lib/theme";
@@ -76,6 +77,7 @@ export function Account() {
   const [importOpen, setImportOpen] = useState(false);
   const [linksOpen, setLinksOpen] = useState(false);
   const [linkFilter, setLinkFilter] = useState<"all" | "active" | "inactive">("active");
+  const [copiedTokenId, setCopiedTokenId] = useState<string | null>(null);
   const [csvName, setCsvName] = useState("");
   const [csvText, setCsvText] = useState("");
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
@@ -595,114 +597,173 @@ export function Account() {
       </Sheet>
 
       <Sheet open={linksOpen} onClose={() => setLinksOpen(false)} label={t("publicLinksManage.title")}>
-        <div className="space-y-3.5">
-          <div className="flex items-center justify-between border-b border-line pb-3">
-            <div className="flex items-center gap-2">
-              <span className="inline-flex size-8 items-center justify-center rounded-md border border-line bg-surface">
-                <LinkSimpleIcon size={17} weight="bold" className="text-saffron-400" />
-              </span>
-              <h2 className="text-lg font-extrabold text-ink">{t("publicLinksManage.manage")}</h2>
-            </div>
-            <button
-              type="button"
-              onClick={() => setLinksOpen(false)}
-              aria-label={t("common.close")}
-              className="inline-flex size-8 items-center justify-center rounded-md border border-line bg-surface text-muted hover:text-ink"
-            >
-              <XIcon size={16} weight="bold" />
-            </button>
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex gap-1.5">
-              {(["active", "all", "inactive"] as const).map((f) => (
-                <button
-                  key={f}
-                  type="button"
-                  onClick={() => setLinkFilter(f)}
-                  className={cn(
-                    "rounded-full border px-3 py-1 text-xs font-bold transition",
-                    linkFilter === f ? "border-ink bg-ink text-canvas" : "border-line bg-surface text-muted hover:text-ink",
-                  )}
+        {(() => {
+          const allLinks = publicLinks.data ?? [];
+          const now = Date.now();
+          const activeLinks = allLinks.filter((lnk) => !lnk.revokedAt && lnk.expiresAt >= now);
+          const inactiveLinks = allLinks.filter((lnk) => Boolean(lnk.revokedAt) || lnk.expiresAt < now);
+          const filtered =
+            linkFilter === "active" ? activeLinks : linkFilter === "inactive" ? inactiveLinks : allLinks;
+
+          const seenTargets = new Set<string>();
+          let cleanupCandidateCount = 0;
+          for (const lnk of allLinks) {
+            if (lnk.revokedAt) continue;
+            if (lnk.expiresAt < now) {
+              cleanupCandidateCount += 1;
+              continue;
+            }
+            const targetKey = `${lnk.kind}:${lnk.targetType}:${lnk.targetId}`;
+            if (seenTargets.has(targetKey)) {
+              cleanupCandidateCount += 1;
+            } else {
+              seenTargets.add(targetKey);
+            }
+          }
+
+          const dateFmt = new Intl.DateTimeFormat(i18n.language === "hi" ? "hi-IN" : "en-IN", {
+            day: "numeric",
+            month: "short",
+            year: "numeric",
+          });
+
+          return (
+            <div className="space-y-3.5">
+              <div className="flex items-center justify-between border-b border-line pb-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="inline-flex size-9 items-center justify-center rounded-[12px] border border-line bg-surface">
+                    <LinkSimpleIcon size={18} weight="bold" className="text-saffron-400" />
+                  </span>
+                  <h2 className="text-lg font-extrabold text-ink">{t("publicLinksManage.manage")}</h2>
+                </div>
+                <IconButton ariaLabel={t("common.close")} variant="ghost" onClick={() => setLinksOpen(false)}>
+                  <XIcon size={20} weight="regular" />
+                </IconButton>
+              </div>
+
+              <SegmentedControl
+                label={t("publicLinksManage.manage")}
+                value={linkFilter}
+                onChange={setLinkFilter}
+                options={[
+                  { value: "active", label: t("publicLinksManage.filterActive"), count: activeLinks.length },
+                  { value: "all", label: t("publicLinksManage.filterAll"), count: allLinks.length },
+                  { value: "inactive", label: t("publicLinksManage.filterInactive"), count: inactiveLinks.length },
+                ]}
+              />
+
+              {cleanupCandidateCount > 0 && (
+                <Button
+                  variant="secondary"
+                  className="w-full"
+                  disabled={cleanupLinks.isPending}
+                  onClick={() =>
+                    cleanupLinks.mutate(undefined, {
+                      onSuccess: (res) => {
+                        showSnackbar({
+                          message:
+                            res.revokedCount > 0
+                              ? t("publicLinksManage.cleanupDone", { count: res.revokedCount })
+                              : t("publicLinksManage.cleanupNone"),
+                        });
+                      },
+                    })
+                  }
                 >
-                  {f === "all"
-                    ? t("publicLinksManage.filterAll")
-                    : f === "active"
-                      ? t("publicLinksManage.filterActive")
-                      : t("publicLinksManage.filterInactive")}
-                </button>
-              ))}
-            </div>
-            {(publicLinks.data ?? []).length > 1 && (
-              <button
-                type="button"
-                disabled={cleanupLinks.isPending}
-                onClick={() => cleanupLinks.mutate()}
-                className="rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink transition hover:border-ink/40"
-              >
-                {t("publicLinksManage.cleanupStale")}
-              </button>
-            )}
-          </div>
-          <div className="max-h-[55dvh] space-y-2 overflow-y-auto overscroll-contain pr-0.5">
-            {publicLinks.isError ? (
-              <div className="p-2"><ErrorNote error={publicLinks.error} /></div>
-            ) : (() => {
-              const now = Date.now();
-              const filtered = (publicLinks.data ?? []).filter((lnk) => {
-                const active = !lnk.revokedAt && lnk.expiresAt >= now;
-                if (linkFilter === "active") return active;
-                if (linkFilter === "inactive") return !active;
-                return true;
-              });
-              if (filtered.length === 0) {
-                return <p className="py-10 text-center text-sm text-muted">{t("publicLinksManage.empty")}</p>;
-              }
-              return filtered.map((lnk) => {
-                const isRevoked = Boolean(lnk.revokedAt);
-                const isExpired = lnk.expiresAt < now;
-                const statusText = isRevoked
-                  ? t("publicLinksManage.revoked")
-                  : isExpired
-                    ? t("publicLinksManage.expired")
-                    : t("publicLinksManage.active");
-                return (
-                  <div
-                    key={lnk.tokenId}
-                    className="flex items-center gap-3 rounded-card border border-line bg-surface p-3.5 shadow-card"
-                  >
-                    <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-line bg-canvas text-muted">
-                      <LinkSimpleIcon size={16} weight="bold" />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <p className="truncate text-sm font-bold text-ink">{lnk.label}</p>
-                        <span className="shrink-0 rounded border border-line bg-canvas px-1.5 py-0.5 text-[10px] font-bold uppercase text-muted">
-                          {lnk.kind}
-                        </span>
-                      </div>
-                      <p className="mt-0.5 text-xs text-muted">
-                        <span className={cn("font-semibold", !isRevoked && !isExpired && "text-owed-700")}>
-                          {statusText}
-                        </span>{" "}
-                        · {new Date(lnk.expiresAt).toLocaleDateString()}
-                      </p>
-                    </div>
-                    {!isRevoked && !isExpired && (
-                      <button
-                        type="button"
-                        disabled={revokeLink.isPending}
-                        onClick={() => revokeLink.mutate(lnk.tokenId)}
-                        className="shrink-0 rounded-md border border-owe-300/50 bg-canvas px-3 py-1.5 text-xs font-bold text-owe-600 transition hover:bg-owe-50"
-                      >
-                        {t("publicLinksManage.revoke")}
-                      </button>
-                    )}
+                  {t("publicLinksManage.cleanupCount", { count: cleanupCandidateCount })}
+                </Button>
+              )}
+
+              <div className="max-h-[54dvh] space-y-2.5 overflow-y-auto overscroll-contain pr-0.5">
+                {publicLinks.isError ? (
+                  <div className="p-2">
+                    <ErrorNote error={publicLinks.error} />
                   </div>
-                );
-              });
-            })()}
-          </div>
-        </div>
+                ) : filtered.length === 0 ? (
+                  <p className="py-10 text-center text-sm text-muted">{t("publicLinksManage.empty")}</p>
+                ) : (
+                  filtered.map((lnk) => {
+                    const isRevoked = Boolean(lnk.revokedAt);
+                    const isExpired = lnk.expiresAt < now;
+                    const isActive = !isRevoked && !isExpired;
+                    const statusText = isRevoked
+                      ? t("publicLinksManage.revoked")
+                      : isExpired
+                        ? t("publicLinksManage.expired")
+                        : t("publicLinksManage.active");
+                    const kindLabel = t(`publicLinksManage.kinds.${lnk.kind}`, { defaultValue: lnk.kind });
+
+                    return (
+                      <div
+                        key={lnk.tokenId}
+                        className="flex items-center gap-3 rounded-[18px] border border-line bg-surface p-3.5 shadow-card"
+                      >
+                        <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-[12px] border border-line bg-canvas text-muted">
+                          <LinkSimpleIcon size={18} weight="regular" />
+                        </span>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center gap-1.5">
+                            <p className="truncate text-sm font-bold text-ink">{lnk.label}</p>
+                            <MetaChip tone="neutral" className="h-6 px-2 text-[11px]">
+                              {kindLabel}
+                            </MetaChip>
+                          </div>
+                          <p className="text-xs text-muted">
+                            <span
+                              className={cn(
+                                "font-semibold",
+                                isActive ? "text-owed-700" : isExpired && !isRevoked ? "text-saffron-700" : "text-muted",
+                              )}
+                            >
+                              {statusText}
+                            </span>{" "}
+                            · {dateFmt.format(new Date(lnk.expiresAt))}
+                          </p>
+                        </div>
+                        {isActive && (
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {lnk.shareUrl && (
+                              <IconButton
+                                ariaLabel={t("publicLinksManage.copyLink")}
+                                variant="secondary"
+                                className="size-10 min-h-10 min-w-10 rounded-[12px]"
+                                onClick={async () => {
+                                  const full = `${window.location.origin}${lnk.shareUrl}`;
+                                  await navigator.clipboard?.writeText(full).catch(() => {});
+                                  setCopiedTokenId(lnk.tokenId);
+                                  showSnackbar({ message: t("publicLinksManage.linkCopied") });
+                                  setTimeout(() => setCopiedTokenId((prev) => (prev === lnk.tokenId ? null : prev)), 1800);
+                                }}
+                              >
+                                {copiedTokenId === lnk.tokenId ? (
+                                  <CheckIcon size={17} weight="bold" className="text-owed-700" />
+                                ) : (
+                                  <CopyIcon size={17} weight="regular" />
+                                )}
+                              </IconButton>
+                            )}
+                            <button
+                              type="button"
+                              disabled={revokeLink.isPending}
+                              onClick={() =>
+                                revokeLink.mutate(lnk.tokenId, {
+                                  onSuccess: () => showSnackbar({ message: t("publicLinksManage.revokedToast") }),
+                                })
+                              }
+                              className="min-h-10 shrink-0 rounded-[12px] border border-owe-300/40 bg-owe-50 px-3 text-xs font-bold text-owe-600 transition hover:opacity-90 disabled:opacity-45"
+                            >
+                              {t("publicLinksManage.revoke")}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          );
+        })()}
       </Sheet>
 
       <AvatarPicker

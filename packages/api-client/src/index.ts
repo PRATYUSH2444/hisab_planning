@@ -677,6 +677,11 @@ export function useCancelDeleteLoan() {
 export function useShareLoanLink() {
   return useMutation({
     mutationFn: (loanId: string) => api<{ token: string; url: string }>("POST", `/ledger/loans/${loanId}/share-link`),
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["publicLinks"] }),
+        queryClient.invalidateQueries({ queryKey: ["loan"] }),
+      ]),
   });
 }
 
@@ -1057,6 +1062,11 @@ export function useShareCollectionLink() {
   return useMutation({
     mutationFn: (collectionId: string) =>
       api<{ token: string; url: string; expiresAt: number }>("POST", `/ledger/collections/${collectionId}/share-link`),
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["publicLinks"] }),
+        queryClient.invalidateQueries({ queryKey: ["collection"] }),
+      ]),
   });
 }
 
