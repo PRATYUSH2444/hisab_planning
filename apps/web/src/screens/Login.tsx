@@ -287,7 +287,10 @@ export function Login() {
         {/* Hero Brand & Subtle 4-Pillar Strip */}
         <div className="mb-5 text-center">
           <LogoMark size={52} className="mx-auto mb-3.5 rounded-md border border-line/40 shadow-float" />
-          <h1 className="text-3xl font-extrabold tracking-tight text-ink">{t("app.name")}</h1>
+          <h1 className="text-3xl font-extrabold tracking-tight text-ink">
+            {t("app.name").toLowerCase()}
+            <span className="text-saffron-400">.</span>
+          </h1>
           <p className="mx-auto mt-1.5 max-w-xs text-xs font-medium leading-relaxed text-muted">{t("app.tagline")}</p>
           <p className="mt-1.5 text-[11px] font-bold tracking-wide text-saffron-700">
             {t("finalSpec.onboarding.splashTagline")}

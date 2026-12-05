@@ -1,7 +1,7 @@
 const en = {
   app: {
     name: "Hisab",
-    tagline: "Money shouldn't complicate relationships.",
+    tagline: "Every expense has a story. Every rupee has a place.",
   },
   nav: {
     main: "Main navigation",
@@ -1179,7 +1179,7 @@ const en = {
       replayTourDesc: "Replay welcome intro & quick guided tour",
     },
     onboarding: {
-      splashTagline: "Spend together. Stay sorted.",
+      splashTagline: "Track it. Split it. Settle it.",
       tapAnywhere: "Tap anywhere to continue",
       welcomeSkip: "Skip",
       welcomeBack: "Back",
@@ -1190,8 +1190,8 @@ const en = {
         everydayBody: "Had chai, lunch, or shared a ride? Log it in 3 seconds — no group, no spreadsheet, no forgotten rupees.",
         groupsTitle: "Never ask awkwardly again",
         groupsBody: "Skip uncomfortable follow-up texts. Share a polite payment link or reminder so everyone knows where things stand.",
-        collectTitle: "From ₹10 chai to group trips",
-        collectBody: "Split trip outings, monthly flat rent, or group gift pots fairly with automatic settlement totals.",
+        collectTitle: "Track it. Split it. Settle it.",
+        collectBody: "Hisab makes managing shared and personal expenses effortless, from a ₹10 chai to a group vacation.",
         fairTitle: "Spend together. Stay sorted.",
         fairBody: "One clear record of who paid and what's owed, with private receipts and 1-tap UPI settlement.",
       },
