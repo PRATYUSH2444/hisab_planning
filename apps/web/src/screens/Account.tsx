@@ -374,49 +374,46 @@ export function Account() {
       </Card>
 
       <SectionTitle>{t("account.notifications")}</SectionTitle>
-      <Card className="divide-y divide-line">
+      <Card className="divide-y divide-line overflow-hidden">
         {NOTIFICATIONS.map(({ key, field }) => (
           <div key={key} className="flex items-center justify-between gap-4 px-4 py-3.5">
-            <span className="font-medium">{t(`account.notif.${key}`)}</span>
+            <span className="font-medium text-ink">{t(`account.notif.${key}`)}</span>
             <Switch checked={me[field]} onChange={(v) => update.mutate({ [field]: v })} label={t(`account.notif.${key}`)} />
           </div>
         ))}
-        <div className="flex items-center justify-between gap-3 px-4 py-3.5">
-          <div className="min-w-0">
+        <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+          <div className="min-w-0 flex-1">
             <p className="flex items-center gap-1.5 font-medium text-ink">
-              <BellIcon size={16} weight="duotone" className="text-saffron-700" />
-              {t("finalSpec.accountExtra.webPushTitle")}
+              <BellIcon size={16} weight="duotone" className="shrink-0 text-saffron-400" />
+              <span className="truncate">{t("finalSpec.accountExtra.webPushTitle")}</span>
             </p>
-            <p className="text-xs text-muted">{pushNote || t("finalSpec.accountExtra.webPushDesc")}</p>
+            <p className="mt-0.5 line-clamp-2 text-xs text-muted">
+              {pushNote || t("finalSpec.accountExtra.webPushDesc")}
+            </p>
           </div>
-          <button
-            type="button"
+          <Switch
+            checked={pushActive}
             disabled={pushBusy}
-            onClick={() => void toggleWebPush()}
-            className={cn(
-              "shrink-0 rounded-md px-3 py-1.5 text-xs font-bold transition",
-              pushActive ? "border border-line bg-canvas text-ink" : "bg-ink text-canvas",
-            )}
-          >
-            {pushActive ? t("finalSpec.accountExtra.webPushDisable") : t("finalSpec.accountExtra.webPushEnable")}
-          </button>
+            onChange={() => void toggleWebPush()}
+            label={t("finalSpec.accountExtra.webPushTitle")}
+          />
         </div>
       </Card>
 
       <SectionTitle>{t("finalSpec.accountExtra.mySpendTitle")}</SectionTitle>
       <Card className="space-y-3 p-4">
         <div className="grid grid-cols-2 gap-3">
-          <div className="rounded-md border border-line bg-canvas p-3">
-            <p className="text-[11px] font-bold uppercase text-muted">
+          <div className="flex flex-col justify-between gap-1.5 rounded-md border border-line bg-canvas p-3">
+            <p className="text-[11px] font-bold uppercase leading-snug text-muted">
               {t("finalSpec.accountExtra.thisMonth", { month: mySpend.data?.month ?? new Date().toISOString().slice(0, 7) })}
             </p>
-            <p className="num mt-0.5 text-xl font-extrabold text-ink">
+            <p className="num text-xl font-extrabold text-ink">
               {formatMoney(mySpend.data?.spentThisMonthByCurrency[me.currency] ?? 0, me.currency, i18n.language)}
             </p>
           </div>
-          <div className="rounded-md border border-line bg-canvas p-3">
-            <p className="text-[11px] font-bold uppercase text-muted">{t("finalSpec.accountExtra.allTime")}</p>
-            <p className="num mt-0.5 text-xl font-extrabold text-ink">
+          <div className="flex flex-col justify-between gap-1.5 rounded-md border border-line bg-canvas p-3">
+            <p className="text-[11px] font-bold uppercase leading-snug text-muted">{t("finalSpec.accountExtra.allTime")}</p>
+            <p className="num text-xl font-extrabold text-ink">
               {formatMoney(mySpend.data?.totalSpentAllTimeByCurrency[me.currency] ?? 0, me.currency, i18n.language)}
             </p>
           </div>

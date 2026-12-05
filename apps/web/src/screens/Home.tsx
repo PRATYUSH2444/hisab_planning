@@ -280,17 +280,17 @@ export function Home() {
 
       {/* First-Time Gentle Receive Setup Nudge (UPI / Bank / QR) */}
       {!me.upiId && !me.paymentQrKey && (
-        <Card className="mt-4 border-saffron-400/50 bg-saffron-100/40 p-3.5">
+        <Card className="mt-4 border-saffron-400/50 bg-saffron-100/40 p-4">
           <div className="flex items-start justify-between gap-2">
-            <div>
-              <p className="text-xs font-extrabold text-ink">{t("finalSpec.chrome.upiPromptTitle")}</p>
-              <p className="mt-0.5 text-[11px] text-muted">{t("finalSpec.chrome.upiPromptBody")}</p>
+            <div className="min-w-0">
+              <p className="text-sm font-extrabold text-ink">{t("finalSpec.chrome.upiPromptTitle")}</p>
+              <p className="mt-0.5 text-xs leading-relaxed text-muted">{t("finalSpec.chrome.upiPromptBody")}</p>
             </div>
-            <Link to="/account" className="shrink-0 text-[11px] font-bold text-saffron-700 underline">
+            <Link to="/account" className="shrink-0 text-xs font-bold text-saffron-700 underline">
               QR
             </Link>
           </div>
-          <div className="mt-2.5 flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]">
+          <div className="mt-3 flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]">
             {PAYMENT_RAILS.filter((r) => r !== "other").map((r) => (
               <button
                 key={r}
@@ -415,164 +415,166 @@ export function Home() {
       {/* CHHOTA HOME: Offline pending tabs + Quick Tab launch / Repeat last tab + Monthly Recap */}
       {mode === "chhota" && (
         <>
-          {queuedTabs.length > 0 && (
-            <div className="mb-3 space-y-2">
-              <div
-                role="status"
-                className="flex items-center gap-2 rounded-[14px] border border-saffron-400/40 bg-saffron-100 px-3.5 py-2.5 text-xs font-bold text-saffron-700"
-              >
-                <WarningCircleIcon size={18} className="shrink-0" />
-                <span>{t("quickTab.offlineBanner")}</span>
-              </div>
-              {queuedTabs.map((qt) => {
-                const cur = qt.payload.currency ?? main;
-                const sumMinor = qt.payload.entries.reduce(
-                  (s, e) => s + (e.amountMinor ?? e.amount_minor ?? 0),
-                  0,
-                );
-                return (
-                  <div
-                    key={qt.localId}
-                    className="flex items-center justify-between gap-2 rounded-[14px] border border-line bg-surface px-3.5 py-2.5"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate text-xs font-bold text-ink">
-                        {qt.friendNames.map(firstName).join(", ")} · {t(`quickTab.categories.${qt.payload.category}`)}
-                      </p>
-                      <p className="text-[11px] font-medium text-saffron-700">{t("quickTab.offlinePendingChip")}</p>
+          <div className="mt-4 space-y-4">
+            {queuedTabs.length > 0 && (
+              <div className="space-y-2">
+                <div
+                  role="status"
+                  className="flex items-center gap-2 rounded-[14px] border border-saffron-400/40 bg-saffron-100 px-3.5 py-2.5 text-xs font-bold text-saffron-700"
+                >
+                  <WarningCircleIcon size={18} className="shrink-0" />
+                  <span>{t("quickTab.offlineBanner")}</span>
+                </div>
+                {queuedTabs.map((qt) => {
+                  const cur = qt.payload.currency ?? main;
+                  const sumMinor = qt.payload.entries.reduce(
+                    (s, e) => s + (e.amountMinor ?? e.amount_minor ?? 0),
+                    0,
+                  );
+                  return (
+                    <div
+                      key={qt.localId}
+                      className="flex items-center justify-between gap-2 rounded-[14px] border border-line bg-surface px-3.5 py-2.5"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-bold text-ink">
+                          {qt.friendNames.map(firstName).join(", ")} · {t(`quickTab.categories.${qt.payload.category}`)}
+                        </p>
+                        <p className="text-[11px] font-medium text-saffron-700">{t("quickTab.offlinePendingChip")}</p>
+                      </div>
+                      <span className="num text-sm font-bold text-ink">{formatMoney(sumMinor, cur, lang)}</span>
                     </div>
-                    <span className="num text-sm font-bold text-ink">{formatMoney(sumMinor, cur, lang)}</span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
+                  );
+                })}
+              </div>
+            )}
 
-          {quickSuggestions.data?.repeatLast ? (() => {
-            const rep = quickSuggestions.data.repeatLast!;
-            const CatIcon = CATEGORY_ICON[rep.category] ?? CoffeeIcon;
-            const totalRep = rep.entries.reduce((s, e) => s + e.amountMinor, 0);
-            const namesLabel = rep.entries.map((e) => firstName(e.friendName)).join(", ");
-            return (
-              <Card className="space-y-3 p-4">
+            {quickSuggestions.data?.repeatLast ? (() => {
+              const rep = quickSuggestions.data.repeatLast!;
+              const CatIcon = CATEGORY_ICON[rep.category] ?? CoffeeIcon;
+              const totalRep = rep.entries.reduce((s, e) => s + e.amountMinor, 0);
+              const namesLabel = rep.entries.map((e) => firstName(e.friendName)).join(", ");
+              return (
+                <Card className="space-y-3 p-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-saffron-400 text-zinc-950">
+                        <CatIcon size={20} weight="bold" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-extrabold text-ink">{t("quickTab.repeatLastTitle")}</p>
+                        <p className="truncate text-xs text-muted">
+                          {t("quickTab.repeatLastSub", {
+                            category: t(`quickTab.categories.${rep.category}`),
+                            friends: namesLabel,
+                          })}
+                        </p>
+                      </div>
+                    </div>
+                    <span
+                      className={cn(
+                        "num shrink-0 text-base font-extrabold",
+                        rep.direction === "i_paid" ? "text-owed-700" : "text-owe-600",
+                      )}
+                    >
+                      {formatMoney(totalRep, rep.currency, lang)}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <Button
+                      variant="secondary"
+                      icon={<ArrowCounterClockwiseIcon size={18} weight="bold" />}
+                      onClick={openRepeatLastTab}
+                    >
+                      {t("quickTab.repeatLastBtn")}
+                    </Button>
+                    <Button
+                      variant="primary"
+                      icon={<PlusIcon size={18} weight="bold" />}
+                      onClick={openQuickTabFresh}
+                    >
+                      {t("quickTab.title")}
+                    </Button>
+                  </div>
+                </Card>
+              );
+            })() : (
+              <Card className="p-4">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex min-w-0 items-center gap-3">
                     <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-saffron-400 text-zinc-950">
-                      <CatIcon size={20} weight="bold" />
+                      <CoffeeIcon size={20} weight="bold" />
                     </span>
                     <div className="min-w-0">
-                      <p className="truncate text-sm font-extrabold text-ink">{t("quickTab.repeatLastTitle")}</p>
-                      <p className="truncate text-xs text-muted">
-                        {t("quickTab.repeatLastSub", {
-                          category: t(`quickTab.categories.${rep.category}`),
-                          friends: namesLabel,
-                        })}
-                      </p>
+                      <p className="truncate text-base font-extrabold text-ink">{t("quickTab.title")}</p>
+                      <p className="truncate text-xs text-muted">{t("quickTab.tagline")}</p>
                     </div>
                   </div>
-                  <span
-                    className={cn(
-                      "num shrink-0 text-base font-extrabold",
-                      rep.direction === "i_paid" ? "text-owed-700" : "text-owe-600",
-                    )}
-                  >
-                    {formatMoney(totalRep, rep.currency, lang)}
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <Button
-                    variant="secondary"
-                    icon={<ArrowCounterClockwiseIcon size={18} weight="bold" />}
-                    onClick={openRepeatLastTab}
-                  >
-                    {t("quickTab.repeatLastBtn")}
-                  </Button>
                   <Button
                     variant="primary"
+                    className="shrink-0"
                     icon={<PlusIcon size={18} weight="bold" />}
                     onClick={openQuickTabFresh}
                   >
-                    {t("quickTab.title")}
+                    {t("quickTab.ctaLogShort")}
                   </Button>
                 </div>
               </Card>
-            );
-          })() : (
-            <Card className="p-4">
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex min-w-0 items-center gap-3">
-                  <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-saffron-400 text-zinc-950">
-                    <CoffeeIcon size={20} weight="bold" />
-                  </span>
-                  <div className="min-w-0">
-                    <p className="truncate text-base font-extrabold text-ink">{t("quickTab.title")}</p>
-                    <p className="truncate text-xs text-muted">{t("quickTab.tagline")}</p>
-                  </div>
-                </div>
-                <Button
-                  variant="primary"
-                  className="shrink-0"
-                  icon={<PlusIcon size={18} weight="bold" />}
-                  onClick={openQuickTabFresh}
-                >
-                  {t("quickTab.ctaLogShort")}
-                </Button>
-              </div>
-            </Card>
-          )}
+            )}
 
-          {quickSuggestions.data?.monthlyRecap && quickSuggestions.data.monthlyRecap.topCategoryTotalMinor > 0 && (() => {
-            const recap = quickSuggestions.data.monthlyRecap!;
-            const RecapIcon = CATEGORY_ICON[recap.topCategory] ?? CoffeeIcon;
-            return (
-              <div className="mt-3 flex items-center justify-between gap-3 rounded-[20px] border border-line bg-surface px-4 py-3 shadow-card">
-                <div className="flex min-w-0 items-center gap-3">
-                  <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full border border-line bg-canvas text-ink">
-                    <RecapIcon size={20} weight="regular" />
-                  </span>
-                  <div className="min-w-0">
-                    <p className="text-sm font-bold leading-snug text-ink">
-                      {t("quickTab.monthlyRecapBody", {
-                        amount: formatMoney(recap.topCategoryTotalMinor, recap.currency, lang),
-                        category: t(`quickTab.categories.${recap.topCategory}`).toLowerCase(),
-                      })}
-                    </p>
-                    <p className="text-xs text-muted">{t("quickTab.monthlyRecapSub", { count: recap.count })}</p>
-                  </div>
-                </div>
-                <MetaChip tone="neutral">{formatMoney(recap.totalMinor, recap.currency, lang)}</MetaChip>
-              </div>
-            );
-          })()}
-
-          {/* Compact My Spend Spotlight */}
-          {mySpend.data && (() => {
-            const monthSpent = mySpend.data.spentThisMonthByCurrency[main] ?? 0;
-            const budget = me.monthlyAllowanceMinor;
-            const pct = budget && budget > 0 ? Math.min(100, Math.round((monthSpent / budget) * 100)) : null;
-            return (
-              <Link
-                to="/account"
-                className="mt-4 flex items-center justify-between gap-3 rounded-card border border-line bg-surface px-4 py-3 shadow-card transition hover:border-ink/40"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-[11px] font-bold uppercase tracking-wider text-muted">
-                      {t("finalSpec.accountExtra.thisMonth", { month: mySpend.data.month })}
-                    </p>
-                    {pct !== null && <span className="num text-[11px] font-bold text-saffron-700">{pct}%</span>}
-                  </div>
-                  <p className="num mt-0.5 text-lg font-extrabold text-ink">{formatMoney(monthSpent, main, lang)}</p>
-                  {pct !== null && (
-                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-canvas">
-                      <div className="h-full rounded-full bg-saffron-400" style={{ width: `${pct}%` }} />
+            {quickSuggestions.data?.monthlyRecap && quickSuggestions.data.monthlyRecap.topCategoryTotalMinor > 0 && (() => {
+              const recap = quickSuggestions.data.monthlyRecap!;
+              const RecapIcon = CATEGORY_ICON[recap.topCategory] ?? CoffeeIcon;
+              return (
+                <div className="flex items-center justify-between gap-3 rounded-[20px] border border-line bg-surface px-4 py-3 shadow-card">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full border border-line bg-canvas text-ink">
+                      <RecapIcon size={20} weight="regular" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold leading-snug text-ink">
+                        {t("quickTab.monthlyRecapBody", {
+                          amount: formatMoney(recap.topCategoryTotalMinor, recap.currency, lang),
+                          category: t(`quickTab.categories.${recap.topCategory}`).toLowerCase(),
+                        })}
+                      </p>
+                      <p className="text-xs text-muted">{t("quickTab.monthlyRecapSub", { count: recap.count })}</p>
                     </div>
-                  )}
+                  </div>
+                  <MetaChip tone="neutral">{formatMoney(recap.totalMinor, recap.currency, lang)}</MetaChip>
                 </div>
-                <ArrowRightIcon size={16} weight="bold" className="shrink-0 text-muted" />
-              </Link>
-            );
-          })()}
+              );
+            })()}
+
+            {/* Compact My Spend Spotlight */}
+            {mySpend.data && (() => {
+              const monthSpent = mySpend.data.spentThisMonthByCurrency[main] ?? 0;
+              const budget = me.monthlyAllowanceMinor;
+              const pct = budget && budget > 0 ? Math.min(100, Math.round((monthSpent / budget) * 100)) : null;
+              return (
+                <Link
+                  to="/account"
+                  className="flex items-center justify-between gap-3 rounded-card border border-line bg-surface px-4 py-3.5 shadow-card transition hover:border-ink/40"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-muted">
+                        {t("finalSpec.accountExtra.thisMonth", { month: mySpend.data.month })}
+                      </p>
+                      {pct !== null && <span className="num text-[11px] font-bold text-saffron-700">{pct}%</span>}
+                    </div>
+                    <p className="num mt-0.5 text-lg font-extrabold text-ink">{formatMoney(monthSpent, main, lang)}</p>
+                    {pct !== null && (
+                      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-canvas">
+                        <div className="h-full rounded-full bg-saffron-400" style={{ width: `${pct}%` }} />
+                      </div>
+                    )}
+                  </div>
+                  <ArrowRightIcon size={16} weight="bold" className="shrink-0 text-muted" />
+                </Link>
+              );
+            })()}
+          </div>
 
           <SectionTitle
             aside={
