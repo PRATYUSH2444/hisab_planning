@@ -89,6 +89,7 @@ export interface AppConfig {
   appleClientId: string | null;
   emailLogin: boolean;
   passwordLogin: boolean;
+  demoLogin?: boolean;
   turnstileSiteKey: string | null;
   vapidPublicKey?: string | null;
 }

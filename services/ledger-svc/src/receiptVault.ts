@@ -1,35 +1,120 @@
-import { createHmac } from "node:crypto";
-import { expenses, getDb, receiptBlobs, tripMembers } from "@hisab/db";
+import { createHash, createHmac } from "node:crypto";
+import { del as vercelDel, get as vercelGet, put as vercelPut } from "@vercel/blob";
+import {
+  collectionContributions,
+  collections,
+  dishClaimSessions,
+  expenses,
+  getDb,
+  receiptBlobs,
+  tripMembers,
+  users,
+} from "@hisab/db";
 import { ApiError } from "@hisab/service-kit";
-import { and, eq, isNotNull, isNull, lt } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, lt } from "drizzle-orm";
 
 const ALLOWED_RECEIPT_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const MAX_RECEIPT_BYTES = 10 * 1024 * 1024;
 const UNDO_PURGE_MS = 7 * 24 * 60 * 60 * 1000;
+const ORPHAN_SWEEP_MS = 24 * 60 * 60 * 1000;
 const SIGNED_URL_TTL_MS = 10 * 60 * 1000;
 
-let cachedFallbackSecret: string | null = null;
-function getSigningSecret(): string {
-  const configured = process.env.RECEIPT_SIGNING_SECRET || process.env.AUTH_SECRET;
+let cachedDevSecret: string | null = null;
+
+export function getReceiptSigningSecret(): string {
+  const configured = process.env.RECEIPT_SIGNING_SECRET?.trim() || process.env.AUTH_SECRET?.trim();
   if (configured) return configured;
-  if (!cachedFallbackSecret) {
-    if (process.env.DATABASE_URL) {
-      if (process.env.NODE_ENV === "production") {
-        console.warn("[receiptVault] RECEIPT_SIGNING_SECRET / AUTH_SECRET not set; deriving secret from DATABASE_URL.");
-      }
-      cachedFallbackSecret = createHmac("sha256", "hisab-receipt-vault").update(process.env.DATABASE_URL).digest("hex");
-    } else {
-      cachedFallbackSecret = "hisab-dev-receipt-signing-secret";
-    }
+  if (process.env.NODE_ENV === "production" && process.env.VITEST !== "true") {
+    throw new Error("[receiptVault] RECEIPT_SIGNING_SECRET (or AUTH_SECRET) must be set in production.");
   }
-  return cachedFallbackSecret;
+  if (!cachedDevSecret) {
+    cachedDevSecret = "hisab-dev-receipt-signing-secret";
+  }
+  return cachedDevSecret;
+}
+
+function getR2Config(): {
+  accountId: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  bucket: string;
+} | null {
+  const accountId = process.env.R2_ACCOUNT_ID?.trim();
+  const accessKeyId = process.env.R2_ACCESS_KEY_ID?.trim();
+  const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY?.trim();
+  const bucket = process.env.R2_BUCKET?.trim();
+  if (accountId && accessKeyId && secretAccessKey && bucket) {
+    return { accountId, accessKeyId, secretAccessKey, bucket };
+  }
+  return null;
+}
+
+function sha256Hex(data: Uint8Array | string): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+function hmacSha256Raw(key: Buffer | string, msg: string): Buffer {
+  return createHmac("sha256", key).update(msg).digest();
+}
+
+async function r2SignedFetch(
+  method: "PUT" | "GET" | "DELETE",
+  objectKey: string,
+  body?: Uint8Array,
+  contentType?: string,
+): Promise<Response> {
+  const cfg = getR2Config();
+  if (!cfg) throw new Error("R2 not configured");
+
+  const now = new Date();
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+  const dateStamp = amzDate.slice(0, 8);
+  const host = `${cfg.accountId}.r2.cloudflarestorage.com`;
+  const cleanKey = objectKey.replace(/^\/+/, "");
+  const canonicalUri = `/${cfg.bucket}/${cleanKey.split("/").map(encodeURIComponent).join("/")}`;
+  const payloadHash = sha256Hex(body ?? new Uint8Array(0));
+
+  const headersMap: Record<string, string> = {
+    host,
+    "x-amz-content-sha256": payloadHash,
+    "x-amz-date": amzDate,
+  };
+  if (contentType) headersMap["content-type"] = contentType;
+
+  const sortedKeys = Object.keys(headersMap).sort();
+  const canonicalHeaders = sortedKeys.map((k) => `${k}:${headersMap[k]}\n`).join("");
+  const signedHeaders = sortedKeys.join(";");
+  const canonicalRequest = `${method}\n${canonicalUri}\n\n${canonicalHeaders}\n${signedHeaders}\n${payloadHash}`;
+  const credentialScope = `${dateStamp}/auto/s3/aws4_request`;
+  const stringToSign = `AWS4-HMAC-SHA256\n${amzDate}\n${credentialScope}\n${sha256Hex(canonicalRequest)}`;
+
+  const kDate = hmacSha256Raw(`AWS4${cfg.secretAccessKey}`, dateStamp);
+  const kRegion = hmacSha256Raw(kDate, "auto");
+  const kService = hmacSha256Raw(kRegion, "s3");
+  const kSigning = hmacSha256Raw(kService, "aws4_request");
+  const signature = createHmac("sha256", kSigning).update(stringToSign).digest("hex");
+
+  const authorization = `AWS4-HMAC-SHA256 Credential=${cfg.accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
+  const reqHeaders: Record<string, string> = {
+    "x-amz-content-sha256": payloadHash,
+    "x-amz-date": amzDate,
+    Authorization: authorization,
+  };
+  if (contentType) reqHeaders["Content-Type"] = contentType;
+
+  return fetch(`https://${host}${canonicalUri}`, {
+    method,
+    headers: reqHeaders,
+    body: body ? Buffer.from(body) : undefined,
+    signal: AbortSignal.timeout(15_000),
+  });
 }
 
 async function hmacHex(message: string): Promise<string> {
   const enc = new TextEncoder();
   const key = await crypto.subtle.importKey(
     "raw",
-    enc.encode(getSigningSecret()),
+    enc.encode(getReceiptSigningSecret()),
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"],
@@ -61,33 +146,65 @@ export async function putReceiptBlob(params: {
     throw new ApiError(400, "invalid_receipt_size");
   }
 
-  let storedPayload = Buffer.from(params.bytes).toString("base64");
-  const blobToken = process.env.BLOB_READ_WRITE_TOKEN;
-  if (blobToken) {
-    const res = await fetch(`https://blob.vercel-storage.com/${params.key}`, {
-      method: "PUT",
-      headers: {
-        Authorization: `Bearer ${blobToken}`,
-        "x-content-type": mime,
-        "x-add-random-suffix": "0",
-      },
-      body: Buffer.from(params.bytes),
-    });
-    if (!res.ok) {
-      throw new ApiError(502, "blob_upload_failed");
-    }
-    const json = (await res.json()) as { url?: string };
-    if (!json.url) throw new ApiError(502, "blob_upload_failed");
-    storedPayload = `blob:${json.url}`;
+  const contentHash = sha256Hex(params.bytes);
+  const db = await getDb();
+
+  // Content-hash deduplication per uploader
+  const existing = (
+    await db
+      .select({ key: receiptBlobs.key })
+      .from(receiptBlobs)
+      .where(
+        and(
+          eq(receiptBlobs.uploadedBy, params.uploadedBy),
+          eq(receiptBlobs.sha256, contentHash),
+          isNull(receiptBlobs.deletedAt),
+        ),
+      )
+      .limit(1)
+  )[0];
+  if (existing) {
+    return { r2Key: existing.key };
   }
 
-  const db = await getDb();
+  let storageProvider: "postgres" | "vercel_blob" | "r2" = "postgres";
+  let objectUrl: string | null = null;
+  let bytesB64: string | null = Buffer.from(params.bytes).toString("base64");
+
+  const r2Cfg = getR2Config();
+  const blobToken = process.env.BLOB_READ_WRITE_TOKEN?.trim();
+
+  if (r2Cfg) {
+    const res = await r2SignedFetch("PUT", params.key, params.bytes, mime);
+    if (!res.ok) throw new ApiError(502, "r2_upload_failed");
+    storageProvider = "r2";
+    objectUrl = `r2:${params.key}`;
+    bytesB64 = null;
+  } else if (blobToken) {
+    const access = process.env.BLOB_ACCESS?.trim().toLowerCase() === "public" ? "public" : "private";
+    const uploaded = await vercelPut(params.key, Buffer.from(params.bytes), {
+      access,
+      contentType: mime,
+      addRandomSuffix: false,
+      allowOverwrite: true,
+      token: blobToken,
+      abortSignal: AbortSignal.timeout(15_000),
+    }).catch(() => null);
+    if (!uploaded?.url) throw new ApiError(502, "blob_upload_failed");
+    storageProvider = "vercel_blob";
+    objectUrl = uploaded.url;
+    bytesB64 = null;
+  }
+
   await db
     .insert(receiptBlobs)
     .values({
       key: params.key,
       contentType: mime,
-      bytesB64: storedPayload,
+      storageProvider,
+      objectUrl,
+      bytesB64,
+      sha256: contentHash,
       sizeBytes: params.bytes.byteLength,
       uploadedBy: params.uploadedBy,
       createdAt: Date.now(),
@@ -95,7 +212,6 @@ export async function putReceiptBlob(params: {
     })
     .onConflictDoNothing();
 
-  // Opportunistic purge of blobs whose undo window expired
   void purgeExpiredReceipts().catch(() => {});
 
   return { r2Key: params.key };
@@ -111,14 +227,50 @@ export async function getReceiptBytes(key: string): Promise<{ contentType: strin
   )[0];
   if (!row) return null;
 
-  if (row.bytesB64.startsWith("blob:")) {
-    const url = row.bytesB64.slice(5);
-    const res = await fetch(url);
+  if (row.storageProvider === "r2" || row.objectUrl?.startsWith("r2:")) {
+    const objKey = (row.objectUrl ?? `r2:${row.key}`).slice(3);
+    const res = await r2SignedFetch("GET", objKey);
     if (!res.ok) return null;
-    const arr = new Uint8Array(await res.arrayBuffer());
-    return { contentType: row.contentType, bytes: arr };
+    return { contentType: row.contentType, bytes: new Uint8Array(await res.arrayBuffer()) };
   }
 
+  if (row.storageProvider === "vercel_blob" && row.objectUrl) {
+    const blobToken = process.env.BLOB_READ_WRITE_TOKEN?.trim();
+    if (blobToken) {
+      const primaryAccess =
+        row.objectUrl.includes(".private.") || process.env.BLOB_ACCESS?.trim().toLowerCase() !== "public"
+          ? "private"
+          : "public";
+      const res = await vercelGet(row.objectUrl, {
+        access: primaryAccess,
+        token: blobToken,
+        abortSignal: AbortSignal.timeout(15_000),
+      }).catch(() => null);
+      if (res && res.statusCode === 200 && res.stream) {
+        return { contentType: row.contentType, bytes: new Uint8Array(await new Response(res.stream).arrayBuffer()) };
+      }
+      const fallback = await vercelGet(row.objectUrl, {
+        access: primaryAccess === "private" ? "public" : "private",
+        token: blobToken,
+        abortSignal: AbortSignal.timeout(15_000),
+      }).catch(() => null);
+      if (fallback && fallback.statusCode === 200 && fallback.stream) {
+        return { contentType: row.contentType, bytes: new Uint8Array(await new Response(fallback.stream).arrayBuffer()) };
+      }
+      return null;
+    }
+    const res = await fetch(row.objectUrl, { signal: AbortSignal.timeout(15_000) });
+    if (!res.ok) return null;
+    return { contentType: row.contentType, bytes: new Uint8Array(await res.arrayBuffer()) };
+  }
+
+  if (row.bytesB64?.startsWith("blob:")) {
+    const res = await fetch(row.bytesB64.slice(5), { signal: AbortSignal.timeout(15_000) });
+    if (!res.ok) return null;
+    return { contentType: row.contentType, bytes: new Uint8Array(await res.arrayBuffer()) };
+  }
+
+  if (!row.bytesB64) return null;
   return {
     contentType: row.contentType,
     bytes: new Uint8Array(Buffer.from(row.bytesB64, "base64")),
@@ -127,20 +279,50 @@ export async function getReceiptBytes(key: string): Promise<{ contentType: strin
 
 export async function userCanAccessReceipt(key: string, userId: string): Promise<boolean> {
   const db = await getDb();
-  const blob = (await db.select().from(receiptBlobs).where(and(eq(receiptBlobs.key, key), isNull(receiptBlobs.deletedAt))))[0];
+  const blob = (
+    await db.select().from(receiptBlobs).where(and(eq(receiptBlobs.key, key), isNull(receiptBlobs.deletedAt)))
+  )[0];
   if (!blob) return false;
   if (blob.uploadedBy === userId) return true;
 
-  const linked = await db
-    .select({ tripId: expenses.tripId })
-    .from(expenses)
-    .where(and(eq(expenses.receiptKey, key), isNull(expenses.deletedAt)));
-  if (linked.length === 0) return false;
+  const [linkedExp, linkedDish, linkedCol, qrUsers] = await Promise.all([
+    db.select({ tripId: expenses.tripId }).from(expenses).where(and(eq(expenses.receiptKey, key), isNull(expenses.deletedAt))),
+    db.select({ tripId: dishClaimSessions.tripId }).from(dishClaimSessions).where(eq(dishClaimSessions.receiptKey, key)),
+    db
+      .select({ collectionId: collectionContributions.collectionId })
+      .from(collectionContributions)
+      .where(and(eq(collectionContributions.receiptKey, key), isNull(collectionContributions.deletedAt))),
+    db.select({ id: users.id }).from(users).where(eq(users.paymentQrKey, key)).limit(1),
+  ]);
 
-  const myTripIds = new Set(
-    (await db.select({ tripId: tripMembers.tripId }).from(tripMembers).where(eq(tripMembers.userId, userId))).map((r) => r.tripId),
-  );
-  return linked.some((e) => myTripIds.has(e.tripId));
+  if (qrUsers.length > 0) return true;
+
+  const tripIdsNeeded = [...new Set([...linkedExp.map((e) => e.tripId), ...linkedDish.map((d) => d.tripId)])];
+  if (tripIdsNeeded.length > 0) {
+    const myTripHit = await db
+      .select({ tripId: tripMembers.tripId })
+      .from(tripMembers)
+      .where(and(eq(tripMembers.userId, userId), inArray(tripMembers.tripId, tripIdsNeeded)))
+      .limit(1);
+    if (myTripHit.length > 0) return true;
+  }
+
+  if (linkedCol.length > 0) {
+    const colHit = await db
+      .select({ id: collections.id })
+      .from(collections)
+      .where(
+        and(
+          inArray(collections.id, linkedCol.map((c) => c.collectionId)),
+          eq(collections.ownerId, userId),
+          isNull(collections.deletedAt),
+        ),
+      )
+      .limit(1);
+    if (colHit.length > 0) return true;
+  }
+
+  return false;
 }
 
 export async function createSignedReceiptUrl(key: string, userId: string): Promise<{ url: string; expiresAt: number }> {
@@ -184,21 +366,27 @@ export async function deleteReceiptNow(key: string, userId: string): Promise<voi
     const canAccess = await userCanAccessReceipt(key, userId);
     if (!canAccess) throw new ApiError(404, "not_found");
   }
-  await removeBlobRow(blob.key, blob.bytesB64);
+  await removeBlobRow(blob.key, blob.storageProvider, blob.objectUrl, blob.bytesB64);
 }
 
-async function removeBlobRow(key: string, bytesB64: string): Promise<void> {
-  const blobToken = process.env.BLOB_READ_WRITE_TOKEN;
-  if (blobToken && bytesB64.startsWith("blob:")) {
-    const url = bytesB64.slice(5);
-    await fetch(`https://blob.vercel-storage.com/delete`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${blobToken}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ urls: [url] }),
-    }).catch(() => {});
+async function removeBlobRow(
+  key: string,
+  storageProvider: string,
+  objectUrl: string | null,
+  bytesB64: string | null,
+): Promise<void> {
+  if (storageProvider === "r2" || objectUrl?.startsWith("r2:")) {
+    const objKey = (objectUrl ?? `r2:${key}`).slice(3);
+    await r2SignedFetch("DELETE", objKey).catch(() => {});
+  } else {
+    const blobToken = process.env.BLOB_READ_WRITE_TOKEN?.trim();
+    const targetUrl = objectUrl ?? (bytesB64?.startsWith("blob:") ? bytesB64.slice(5) : null);
+    if (blobToken && targetUrl) {
+      await vercelDel(targetUrl, {
+        token: blobToken,
+        abortSignal: AbortSignal.timeout(10_000),
+      }).catch(() => {});
+    }
   }
   const db = await getDb();
   await db.delete(receiptBlobs).where(eq(receiptBlobs.key, key));
@@ -208,12 +396,58 @@ export async function purgeExpiredReceipts(): Promise<number> {
   const cutoff = Date.now() - UNDO_PURGE_MS;
   const db = await getDb();
   const expired = await db
-    .select({ key: receiptBlobs.key, bytesB64: receiptBlobs.bytesB64 })
+    .select({
+      key: receiptBlobs.key,
+      storageProvider: receiptBlobs.storageProvider,
+      objectUrl: receiptBlobs.objectUrl,
+      bytesB64: receiptBlobs.bytesB64,
+    })
     .from(receiptBlobs)
     .where(and(isNotNull(receiptBlobs.deletedAt), lt(receiptBlobs.deletedAt, cutoff)))
-    .limit(20);
+    .limit(50);
   for (const row of expired) {
-    await removeBlobRow(row.key, row.bytesB64);
+    await removeBlobRow(row.key, row.storageProvider, row.objectUrl, row.bytesB64);
   }
   return expired.length;
+}
+
+/**
+ * Sweeps unlinked orphan uploads older than `ORPHAN_SWEEP_MS` (default 24h).
+ */
+export async function purgeOrphanedReceipts(maxAgeMs = ORPHAN_SWEEP_MS): Promise<number> {
+  const cutoff = Date.now() - maxAgeMs;
+  const db = await getDb();
+  const candidates = await db
+    .select({
+      key: receiptBlobs.key,
+      storageProvider: receiptBlobs.storageProvider,
+      objectUrl: receiptBlobs.objectUrl,
+      bytesB64: receiptBlobs.bytesB64,
+    })
+    .from(receiptBlobs)
+    .where(and(isNull(receiptBlobs.deletedAt), lt(receiptBlobs.createdAt, cutoff)))
+    .limit(50);
+  if (candidates.length === 0) return 0;
+
+  const keys = candidates.map((c) => c.key);
+  const [expRefs, colRefs, dishRefs, qrRefs] = await Promise.all([
+    db.select({ key: expenses.receiptKey }).from(expenses).where(inArray(expenses.receiptKey, keys)),
+    db
+      .select({ key: collectionContributions.receiptKey })
+      .from(collectionContributions)
+      .where(inArray(collectionContributions.receiptKey, keys)),
+    db.select({ key: dishClaimSessions.receiptKey }).from(dishClaimSessions).where(inArray(dishClaimSessions.receiptKey, keys)),
+    db.select({ key: users.paymentQrKey }).from(users).where(inArray(users.paymentQrKey, keys)),
+  ]);
+
+  const activeSet = new Set(
+    [...expRefs, ...colRefs, ...dishRefs, ...qrRefs].map((r) => r.key).filter((k): k is string => Boolean(k)),
+  );
+  let swept = 0;
+  for (const c of candidates) {
+    if (activeSet.has(c.key)) continue;
+    await removeBlobRow(c.key, c.storageProvider, c.objectUrl, c.bytesB64);
+    swept += 1;
+  }
+  return swept;
 }

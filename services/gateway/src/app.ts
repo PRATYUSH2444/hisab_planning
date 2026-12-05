@@ -7,7 +7,7 @@ import { createTripApp } from "@hisab/trip-svc";
 import {
   ApiError,
   attachErrorHandler,
-  recentSyncEvents,
+  recentSyncEventsAsync,
   subscribeSyncEvents,
   type ServiceEnv,
   type SyncMessage,
@@ -134,8 +134,11 @@ export function createGatewayApp() {
   app.get("/api/events/stream", (c) => {
     const userId = c.get("userId");
     if (!userId) return c.json({ error: "not_signed_in" }, 401);
+    c.header("Cache-Control", "no-cache, no-transform");
+    c.header("X-Accel-Buffering", "no");
     return streamSSE(c, async (stream) => {
       let alive = true;
+      let lastTs = Number(c.req.query("since") ?? "0") || Date.now();
       const send = (event: string, data: unknown) => {
         if (!alive) return;
         void stream.writeSSE({ event, data: JSON.stringify(data) }).catch(() => {
@@ -143,8 +146,18 @@ export function createGatewayApp() {
         });
       };
       send("ready", { ts: Date.now() });
-      const unsubscribe = subscribeSyncEvents(userId, (ev) => send("sync", ev));
-      const heartbeat = setInterval(() => send("ping", { ts: Date.now() }), 25_000);
+      const replay = await recentSyncEventsAsync(userId, lastTs);
+      for (const ev of replay) {
+        if (ev.ts > lastTs) lastTs = ev.ts;
+        send("sync", ev);
+      }
+      const unsubscribe = subscribeSyncEvents(userId, (ev) => {
+        if (ev.ts > lastTs) lastTs = ev.ts;
+        send("sync", ev);
+      });
+      const heartbeat = setInterval(() => {
+        send("ping", { ts: Date.now() });
+      }, 15_000);
       await new Promise<void>((resolve) => {
         stream.onAbort(() => {
           alive = false;
@@ -161,7 +174,7 @@ export function createGatewayApp() {
     if (!userId) return c.json({ error: "not_signed_in" }, 401);
     c.header("Cache-Control", "no-store");
     const since = Number(c.req.query("since") ?? "0") || 0;
-    const queued = recentSyncEvents(userId, since);
+    const queued = await recentSyncEventsAsync(userId, since);
     if (queued.length > 0) {
       return c.json({ ts: queued[queued.length - 1]!.ts, events: queued });
     }

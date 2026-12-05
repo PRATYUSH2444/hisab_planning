@@ -625,26 +625,13 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     const result = await runWithIdempotency(idemKey, userId, `chillar_maaf_${key}`, async () => {
       const db = await getDb();
       const id = newId();
-      const tokenHash = `chillar:${id}`;
       const now = Date.now();
       const targetUserId = friend.userId ?? userId;
       const claimFriendKey = friend.userId ? `u:${userId}` : friend.friendKey;
       await db.transaction(async (tx) => {
-        await tx.insert(publicLinks).values({
-          tokenHash,
-          kind: "pay",
-          ownerId: userId,
-          targetType: "chillar_maaf",
-          targetId: friend.friendKey,
-          meta: { friendName: friend.name, currency },
-          expiresAt: now + 7 * DAY_MS,
-          revokedAt: now,
-          createdAt: now,
-          lastAccessedAt: null,
-        });
         await tx.insert(payClaims).values({
           id,
-          tokenHash,
+          tokenHash: null,
           fromUserId: userId,
           fromName: friend.userId ? ctx.viewer.name : friend.name,
           toUserId: targetUserId,
@@ -854,7 +841,6 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
         selections: [],
         locked: false,
         appliedExpenseId: null,
-        tokenHash,
         createdAt: now,
       });
 
@@ -1036,7 +1022,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     await db.transaction(async (tx) => {
       const lockedRows = await tx
         .update(dishClaimSessions)
-        .set({ locked: true, appliedExpenseId: expId })
+        .set({ locked: true })
         .where(and(eq(dishClaimSessions.id, sess.id), eq(dishClaimSessions.locked, false)))
         .returning();
       if (lockedRows.length === 0) {
@@ -1061,6 +1047,11 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
         createdAt: now,
         updatedAt: now,
       });
+
+      await tx
+        .update(dishClaimSessions)
+        .set({ appliedExpenseId: expId })
+        .where(eq(dishClaimSessions.id, sess.id));
 
       await tx.insert(expenseShares).values(
         shares
@@ -1101,9 +1092,17 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     await loadTripForUser(sess.tripId, userId);
     if (sess.locked) throw new ApiError(409, "session_locked");
     await db.transaction(async (tx) => {
-      if (sess.tokenHash) {
-        await tx.update(publicLinks).set({ revokedAt: Date.now() }).where(eq(publicLinks.tokenHash, sess.tokenHash));
-      }
+      await tx
+        .update(publicLinks)
+        .set({ revokedAt: Date.now() })
+        .where(
+          and(
+            eq(publicLinks.kind, "claim"),
+            eq(publicLinks.targetType, "claim_session"),
+            eq(publicLinks.targetId, id),
+            isNull(publicLinks.revokedAt),
+          ),
+        );
       await tx.delete(dishClaimSessions).where(eq(dishClaimSessions.id, id));
     });
     return c.json({ ok: true });
@@ -1273,7 +1272,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     const activeIds = rows.map((r) => r.id);
     const ownerIds = [...new Set(rows.map((r) => r.ownerId))];
     const tripIds = [...new Set(rows.map((r) => r.tripId).filter((t): t is string => Boolean(t)))];
-    const [ownerRows, tripRows, contribRows, inviteeRows, memberRows] = await Promise.all([
+    const [ownerRows, tripRows, contribRows, inviteeRows, memberRows, activeLinks] = await Promise.all([
       db.select().from(users).where(inArray(users.id, ownerIds)),
       tripIds.length > 0
         ? db
@@ -1292,7 +1291,26 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
         .where(inArray(collectionInvitees.collectionId, activeIds))
         .orderBy(asc(collectionInvitees.createdAt)),
       db.select().from(collectionMembers).where(inArray(collectionMembers.collectionId, activeIds)),
+      db
+        .select()
+        .from(publicLinks)
+        .where(
+          and(
+            eq(publicLinks.kind, "collection"),
+            eq(publicLinks.targetType, "collection"),
+            inArray(publicLinks.targetId, activeIds),
+            isNull(publicLinks.revokedAt),
+          ),
+        ),
     ]);
+
+    const nowMs = Date.now();
+    const urlByColId = new Map<string, string>();
+    for (const l of activeLinks) {
+      if (l.expiresAt < nowMs || urlByColId.has(l.targetId)) continue;
+      const rawTok = await unsealShareToken(l.meta);
+      if (rawTok) urlByColId.set(l.targetId, `/c/${rawTok}`);
+    }
 
     const roleMemberUids = [...new Set(memberRows.map((m) => m.userId))];
     const roleUsers = roleMemberUids.length > 0 ? await db.select().from(users).where(inArray(users.id, roleMemberUids)) : [];
@@ -1336,7 +1354,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
             : colMembers.some((m) => m.userId === userId)
               ? colMembers.find((m) => m.userId === userId)!.role
               : "contributor";
-        return summarizeCollection(
+        const summarized = summarizeCollection(
           r,
           owner?.name ?? "Organiser",
           owner?.upiId ?? null,
@@ -1350,6 +1368,9 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
             role: myRole,
           },
         );
+        const pubUrl = urlByColId.get(r.id);
+        if (pubUrl) summarized.publicTokenUrl = pubUrl;
+        return summarized;
       }),
     );
   });
@@ -1393,11 +1414,17 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
           startDate: body.startDate ?? null,
           deadline: body.deadline ?? null,
           status: "open",
-          tokenHash,
           createdAt: now,
           closedAt: null,
           reopenUntil: null,
           deletedAt: null,
+        });
+        await tx.insert(collectionMembers).values({
+          id: newId(),
+          collectionId: id,
+          userId,
+          role: "organiser",
+          createdAt: now,
         });
         await tx.insert(publicLinks).values({
           tokenHash,
@@ -1471,12 +1498,18 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
         .where(eq(collectionInvitees.collectionId, row.id))
         .orderBy(asc(collectionInvitees.createdAt)),
       row.tripId ? db.select().from(trips).where(and(eq(trips.id, row.tripId), isNull(trips.deletedAt))) : Promise.resolve([]),
-      row.tokenHash
-        ? db
-            .select()
-            .from(publicLinks)
-            .where(and(eq(publicLinks.tokenHash, row.tokenHash), isNull(publicLinks.revokedAt)))
-        : Promise.resolve([]),
+      db
+        .select()
+        .from(publicLinks)
+        .where(
+          and(
+            eq(publicLinks.kind, "collection"),
+            eq(publicLinks.targetType, "collection"),
+            eq(publicLinks.targetId, row.id),
+            isNull(publicLinks.revokedAt),
+          ),
+        )
+        .orderBy(desc(publicLinks.createdAt)),
     ]);
 
     const activeLink = linkRow[0];
@@ -1579,9 +1612,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       targetId: row.id,
       expiresAt,
       meta: { title: row.title, currency: row.currency },
-      preferredTokenHash: row.tokenHash,
       rotate,
-      syncCollectionTokenHash: true,
     });
 
     return c.json({ token: link.token, url: link.url, expiresAt: link.expiresAt }, 201);
@@ -1762,11 +1793,18 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
         .update(collections)
         .set({ title, description, occasion, emoji, surprise, startDate, deadline, targetAmount, perHeadAmount, tripId })
         .where(eq(collections.id, id));
-      if (row.tokenHash && body.deadline !== undefined) {
+      if (body.deadline !== undefined) {
         await tx
           .update(publicLinks)
           .set({ expiresAt: collectionExpiryMs(deadline) })
-          .where(eq(publicLinks.tokenHash, row.tokenHash));
+          .where(
+            and(
+              eq(publicLinks.kind, "collection"),
+              eq(publicLinks.targetType, "collection"),
+              eq(publicLinks.targetId, row.id),
+              isNull(publicLinks.revokedAt),
+            ),
+          );
       }
     });
     const audience = await collectionAudienceUserIds(db, { ...row, tripId });
@@ -1804,8 +1842,38 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
 
     await db.transaction(async (tx) => {
       await tx.update(collections).set({ deletedAt: null }).where(eq(collections.id, row.id));
-      if (row.tokenHash) {
-        await tx.update(publicLinks).set({ revokedAt: null }).where(eq(publicLinks.tokenHash, row.tokenHash));
+      const existingActive = await tx
+        .select({ tokenHash: publicLinks.tokenHash })
+        .from(publicLinks)
+        .where(
+          and(
+            eq(publicLinks.ownerId, row.ownerId),
+            eq(publicLinks.kind, "collection"),
+            eq(publicLinks.targetType, "collection"),
+            eq(publicLinks.targetId, row.id),
+            isNull(publicLinks.revokedAt),
+          ),
+        )
+        .limit(1);
+      if (existingActive.length === 0) {
+        const latestRevoked = (
+          await tx
+            .select({ tokenHash: publicLinks.tokenHash })
+            .from(publicLinks)
+            .where(
+              and(
+                eq(publicLinks.ownerId, row.ownerId),
+                eq(publicLinks.kind, "collection"),
+                eq(publicLinks.targetType, "collection"),
+                eq(publicLinks.targetId, row.id),
+              ),
+            )
+            .orderBy(desc(publicLinks.createdAt))
+            .limit(1)
+        )[0];
+        if (latestRevoked) {
+          await tx.update(publicLinks).set({ revokedAt: null }).where(eq(publicLinks.tokenHash, latestRevoked.tokenHash));
+        }
       }
     });
     publishSyncEvent([userId], { kind: "collection", resourceId: row.id, action: "restored" });
@@ -1837,6 +1905,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       note: body.note ?? null,
       receiptKey: body.receiptKey ?? null,
       inviteeId: body.inviteeId ?? null,
+      entryKind: isSpend ? "spend" : "contribution",
       isSpend,
       status: "confirmed",
       createdAt: now,
@@ -2088,12 +2157,17 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
         .update(collections)
         .set({ status: "open", closedAt: null, reopenUntil: null, deadline: nextDeadline })
         .where(eq(collections.id, row.id));
-      if (row.tokenHash) {
-        await tx
-          .update(publicLinks)
-          .set({ expiresAt: collectionExpiryMs(nextDeadline, now), revokedAt: null })
-          .where(eq(publicLinks.tokenHash, row.tokenHash));
-      }
+      await tx
+        .update(publicLinks)
+        .set({ expiresAt: collectionExpiryMs(nextDeadline, now) })
+        .where(
+          and(
+            eq(publicLinks.kind, "collection"),
+            eq(publicLinks.targetType, "collection"),
+            eq(publicLinks.targetId, row.id),
+            isNull(publicLinks.revokedAt),
+          ),
+        );
     });
     const audience = await collectionAudienceUserIds(db, row);
     publishSyncEvent(audience, { kind: "collection", resourceId: row.id, action: "reopened" });
@@ -2132,11 +2206,17 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
         startDate: todayIso(),
         deadline: row.deadline && row.deadline >= todayIso() ? row.deadline : null,
         status: "open",
-        tokenHash,
         createdAt: now,
         closedAt: null,
         reopenUntil: null,
         deletedAt: null,
+      });
+      await tx.insert(collectionMembers).values({
+        id: newId(),
+        collectionId: newColId,
+        userId,
+        role: "organiser",
+        createdAt: now,
       });
       await tx.insert(publicLinks).values({
         tokenHash,
@@ -2431,6 +2511,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
             note: "Equal surplus refund",
             receiptKey: null,
             inviteeId: null,
+            entryKind: "refund",
             isSpend: true,
             status: "confirmed",
             createdAt: now,
@@ -2466,6 +2547,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
           note: "Carried into follow-up collection",
           receiptKey: null,
           inviteeId: null,
+          entryKind: "carryover",
           isSpend: true,
           status: "confirmed",
           createdAt: now,
@@ -2492,11 +2574,17 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
           startDate: todayIso(),
           deadline: null,
           status: "open",
-          tokenHash,
           createdAt: now,
           closedAt: null,
           reopenUntil: null,
           deletedAt: null,
+        });
+        await tx.insert(collectionMembers).values({
+          id: newId(),
+          collectionId: nextColId,
+          userId,
+          role: "organiser",
+          createdAt: now,
         });
         await tx.insert(publicLinks).values({
           tokenHash,
@@ -2521,6 +2609,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
           note: `From ${row.title}`,
           receiptKey: null,
           inviteeId: null,
+          entryKind: "carryover",
           isSpend: false,
           status: "confirmed",
           createdAt: now,
@@ -2586,6 +2675,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
         note: raw.note ?? null,
         receiptKey: raw.receiptKey ?? null,
         inviteeId: raw.inviteeId ?? null,
+        entryKind: "contribution",
         isSpend: false,
         status: "pending",
         createdAt: now,

@@ -1,5 +1,5 @@
 import type { PublicLinkKind } from "@hisab/contracts";
-import { collections, getDb, publicLinks } from "@hisab/db";
+import { getDb, publicLinks } from "@hisab/db";
 import { newId, sha256 } from "@hisab/service-kit";
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 
@@ -29,14 +29,14 @@ function fromBase64Url(str: string): Uint8Array | null {
 async function getSealKey(): Promise<SealKey> {
   if (!cachedSealKey) {
     cachedSealKey = (async () => {
-      const secret =
-        process.env.RECEIPT_SIGNING_SECRET ||
-        process.env.AUTH_SECRET ||
-        process.env.DATABASE_URL ||
-        "hisab-dev-public-link-seal";
+      const secret = process.env.RECEIPT_SIGNING_SECRET?.trim() || process.env.AUTH_SECRET?.trim();
+      if (!secret && process.env.NODE_ENV === "production" && process.env.VITEST !== "true") {
+        throw new Error("[publicLinkHelpers] RECEIPT_SIGNING_SECRET (or AUTH_SECRET) must be set in production.");
+      }
+      const keyMaterial = secret || "hisab-dev-public-link-seal";
       const material = await crypto.subtle.digest(
         "SHA-256",
-        new TextEncoder().encode(`${secret}:hisab-public-link-v1`),
+        new TextEncoder().encode(`${keyMaterial}:hisab-public-link-v1`),
       );
       return crypto.subtle.importKey("raw", material, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
     })();
@@ -53,7 +53,7 @@ export async function sealShareToken(rawToken: string): Promise<string> {
   return `v1.${toBase64Url(iv)}.${toBase64Url(cipher)}`;
 }
 
-/** Decrypts a sealed share token from publicLinks.meta; returns null for legacy rows without sealedToken. */
+/** Decrypts a sealed share token from publicLinks.meta; returns null if unreadable or legacy. */
 export async function unsealShareToken(meta: Record<string, unknown> | null | undefined): Promise<string | null> {
   const sealed = meta && typeof meta.sealedToken === "string" ? meta.sealedToken : null;
   if (!sealed || !sealed.startsWith("v1.")) return null;
@@ -72,6 +72,24 @@ export async function unsealShareToken(meta: Record<string, unknown> | null | un
   } catch {
     return null;
   }
+}
+
+/**
+ * Converts a canonical friendKey to an opaque target_id for `public_links` so raw email PII
+ * is never persisted in `public_links.target_id`.
+ */
+export async function toOpaqueTargetId(kind: PublicLinkKind, rawTargetId: string): Promise<string> {
+  if (kind !== "pay" || !rawTargetId.startsWith("e:")) return rawTargetId;
+  const hash = await sha256(rawTargetId.slice(2).trim().toLowerCase());
+  return `eh:${hash.slice(0, 24)}`;
+}
+
+export async function friendTargetMatches(targetId: string, friendKey: string): Promise<boolean> {
+  if (targetId === friendKey) return true;
+  if (targetId.startsWith("eh:") && friendKey.startsWith("e:")) {
+    return targetId === (await toOpaqueTargetId("pay", friendKey));
+  }
+  return false;
 }
 
 /** Builds the public share path for any supported PublicLinkKind. */
@@ -101,13 +119,11 @@ export async function ensureCanonicalPublicLink(params: {
   targetId: string;
   expiresAt: number;
   meta: Record<string, unknown>;
-  preferredTokenHash?: string | null;
   rotate?: boolean;
-  syncCollectionTokenHash?: boolean;
 }): Promise<{ token: string; url: string; tokenHash: string; expiresAt: number; reused: boolean }> {
   const now = Date.now();
-  const { db, ownerId, kind, targetType, targetId, expiresAt, meta, preferredTokenHash, rotate, syncCollectionTokenHash } =
-    params;
+  const { db, ownerId, kind, targetType, targetId: rawTargetId, expiresAt, meta, rotate } = params;
+  const targetId = await toOpaqueTargetId(kind, rawTargetId);
 
   if (!rotate) {
     const activeRows = await db
@@ -124,29 +140,19 @@ export async function ensureCanonicalPublicLink(params: {
       )
       .orderBy(desc(publicLinks.createdAt));
 
-    const ordered = preferredTokenHash
-      ? [
-          ...activeRows.filter((r) => r.tokenHash === preferredTokenHash),
-          ...activeRows.filter((r) => r.tokenHash !== preferredTokenHash),
-        ]
-      : activeRows;
-
-    for (const candidate of ordered) {
+    for (const candidate of activeRows) {
       if (candidate.expiresAt < now) continue;
       const rawToken = await unsealShareToken(candidate.meta);
       if (!rawToken) continue;
 
       const extraDupes = activeRows.filter((r) => r.tokenHash !== candidate.tokenHash).map((r) => r.tokenHash);
-      if (extraDupes.length > 0 || candidate.expiresAt !== expiresAt || (syncCollectionTokenHash && preferredTokenHash !== candidate.tokenHash)) {
+      if (extraDupes.length > 0 || candidate.expiresAt !== expiresAt) {
         await db.transaction(async (tx) => {
           if (extraDupes.length > 0) {
             await tx.update(publicLinks).set({ revokedAt: now }).where(inArray(publicLinks.tokenHash, extraDupes));
           }
           if (candidate.expiresAt !== expiresAt) {
             await tx.update(publicLinks).set({ expiresAt }).where(eq(publicLinks.tokenHash, candidate.tokenHash));
-          }
-          if (syncCollectionTokenHash) {
-            await tx.update(collections).set({ tokenHash: candidate.tokenHash }).where(eq(collections.id, targetId));
           }
         });
       }
@@ -190,9 +196,6 @@ export async function ensureCanonicalPublicLink(params: {
       createdAt: now,
       lastAccessedAt: null,
     });
-    if (syncCollectionTokenHash) {
-      await tx.update(collections).set({ tokenHash }).where(eq(collections.id, targetId));
-    }
   });
 
   return {

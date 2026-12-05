@@ -9,6 +9,9 @@
     ".": "./src/index.ts"
   },
   "scripts": {
+    "migrate": "node ./migrate.mjs",
+    "migrate:status": "node ./migrate.mjs --status",
+    "migrate:reset": "node ./migrate.mjs --reset",
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit"
   },

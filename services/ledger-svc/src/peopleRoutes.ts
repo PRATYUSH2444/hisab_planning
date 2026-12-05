@@ -1302,7 +1302,6 @@ export function mountPeopleRoutes(app: Hono<ServiceEnv>) {
           dueDate: null,
           confirmedByCounterparty: true,
           status: "active",
-          confirmTokenHash: null,
           createdAt: now,
           updatedAt: now,
           deletedAt: null,

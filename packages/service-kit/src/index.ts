@@ -195,11 +195,56 @@ const syncHistory = new Map<string, SyncMessage[]>();
 const SYNC_HISTORY_TTL_MS = 90_000;
 const SYNC_HISTORY_MAX = 30;
 
+function redisCreds(): { url: string; token: string } | null {
+  const url = process.env.UPSTASH_REDIS_REST_URL?.trim();
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim();
+  return url && token ? { url, token } : null;
+}
+
 export function recentSyncEvents(userId: string, sinceTs: number): SyncMessage[] {
   const cutoff = Math.max(sinceTs, Date.now() - SYNC_HISTORY_TTL_MS);
   const items = syncHistory.get(userId);
   if (!items || items.length === 0) return [];
   return items.filter((ev) => ev.ts > cutoff);
+}
+
+/**
+ * Multi-instance-safe sync event reader: merges local memory with Upstash Redis when configured.
+ */
+export async function recentSyncEventsAsync(userId: string, sinceTs: number): Promise<SyncMessage[]> {
+  const cutoff = Math.max(sinceTs, Date.now() - SYNC_HISTORY_TTL_MS);
+  const local = recentSyncEvents(userId, cutoff);
+  const creds = redisCreds();
+  if (!creds) return local;
+
+  try {
+    const key = `sync:u:${userId}`;
+    const res = await fetch(`${creds.url}/lrange/${encodeURIComponent(key)}/0/${SYNC_HISTORY_MAX - 1}`, {
+      headers: { Authorization: `Bearer ${creds.token}` },
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) return local;
+    const json = (await res.json()) as { result?: string[] };
+    const merged = [...local];
+    const seen = new Set(local.map((e) => `${e.ts}:${e.kind}:${e.resourceId ?? ""}:${e.action}`));
+    for (const raw of json.result ?? []) {
+      try {
+        const parsed = JSON.parse(raw) as SyncMessage;
+        if (parsed && typeof parsed.ts === "number" && parsed.ts > cutoff) {
+          const sig = `${parsed.ts}:${parsed.kind}:${parsed.resourceId ?? ""}:${parsed.action}`;
+          if (!seen.has(sig)) {
+            seen.add(sig);
+            merged.push(parsed);
+          }
+        }
+      } catch {
+        // ignore malformed cached entry
+      }
+    }
+    return merged.sort((a, b) => a.ts - b.ts);
+  } catch {
+    return local;
+  }
 }
 
 export function subscribeSyncEvents(userId: string, listener: SyncListener): () => void {
@@ -223,7 +268,7 @@ export function publishSyncEvent(
 ): void {
   const now = event.ts ?? Date.now();
   const payload: SyncMessage = { ...event, ts: now };
-  const uniq = new Set(userIds.filter(Boolean));
+  const uniq = [...new Set(userIds.filter(Boolean))];
   const minKeep = now - SYNC_HISTORY_TTL_MS;
   for (const uid of uniq) {
     const hist = (syncHistory.get(uid) ?? []).filter((e) => e.ts >= minKeep);
@@ -240,5 +285,24 @@ export function publishSyncEvent(
         // ignore listener failure so other subscribers still receive events
       }
     }
+  }
+
+  const creds = redisCreds();
+  if (creds && uniq.length > 0) {
+    const serialized = JSON.stringify(payload);
+    const ttlSec = Math.ceil(SYNC_HISTORY_TTL_MS / 1000);
+    const commands: Array<Array<string | number>> = [];
+    for (const uid of uniq) {
+      const key = `sync:u:${uid}`;
+      commands.push(["LPUSH", key, serialized]);
+      commands.push(["LTRIM", key, 0, SYNC_HISTORY_MAX - 1]);
+      commands.push(["EXPIRE", key, ttlSec]);
+    }
+    void fetch(`${creds.url}/pipeline`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${creds.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(commands),
+      signal: AbortSignal.timeout(3000),
+    }).catch(() => {});
   }
 }

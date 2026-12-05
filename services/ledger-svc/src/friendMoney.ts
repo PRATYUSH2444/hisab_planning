@@ -63,11 +63,20 @@ import { and, desc, eq, inArray, isNull, lte, or } from "drizzle-orm";
 import type { Hono } from "hono";
 import { loadPublicClaimDetail, loadPublicCollectionDetail } from "./finalFeatures";
 import { materializeFixedRecurringForTrips } from "./phase5";
-import { ensureCanonicalPublicLink, publicLinkPath, sealShareToken, unsealShareToken } from "./publicLinkHelpers";
+import {
+  ensureCanonicalPublicLink,
+  friendTargetMatches,
+  publicLinkPath,
+  sealShareToken,
+  toOpaqueTargetId,
+  unsealShareToken,
+} from "./publicLinkHelpers";
 import { createSignedKeyUrl, getReceiptBytes } from "./receiptVault";
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 const UNDO_WINDOW_MS = 7 * DAY_MS;
+
+const IDEM_TTL_MS = 30 * DAY_MS;
 
 export async function runWithIdempotency<T extends Record<string, unknown>>(
   key: string | undefined,
@@ -77,23 +86,38 @@ export async function runWithIdempotency<T extends Record<string, unknown>>(
 ): Promise<{ status: number; body: T }> {
   if (!key) return exec();
   const db = await getDb();
-  const scopedKey = `${scope}:${userId}:${key}`;
-  const existing = (await db.select().from(idempotencyKeys).where(eq(idempotencyKeys.key, scopedKey)))[0];
-  if (existing) {
+  const existing = (
+    await db
+      .select()
+      .from(idempotencyKeys)
+      .where(
+        and(
+          eq(idempotencyKeys.userId, userId),
+          eq(idempotencyKeys.scope, scope),
+          eq(idempotencyKeys.idempotencyKey, key),
+        ),
+      )
+  )[0];
+  if (existing && existing.expiresAt > Date.now()) {
     return { status: existing.statusCode, body: existing.response as T };
   }
   const result = await exec();
+  const now = Date.now();
   await db
     .insert(idempotencyKeys)
     .values({
-      key: scopedKey,
       userId,
       scope,
+      idempotencyKey: key,
       statusCode: result.status,
       response: result.body,
-      createdAt: Date.now(),
+      createdAt: now,
+      expiresAt: now + IDEM_TTL_MS,
     })
-    .onConflictDoNothing();
+    .onConflictDoUpdate({
+      target: [idempotencyKeys.userId, idempotencyKeys.scope, idempotencyKeys.idempotencyKey],
+      set: { statusCode: result.status, response: result.body, createdAt: now, expiresAt: now + IDEM_TTL_MS },
+    });
   return result;
 }
 
@@ -550,6 +574,7 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
     const expiresAt = now + days * DAY_MS;
 
     const db = await getDb();
+    const opaqueTargetId = await toOpaqueTargetId("pay", friend.friendKey);
     const overrideAmountMinor = raw.amount ?? null;
     const existingActive = await db
       .select()
@@ -558,7 +583,7 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
         and(
           eq(publicLinks.ownerId, userId),
           eq(publicLinks.kind, "pay"),
-          eq(publicLinks.targetId, friend.friendKey),
+          eq(publicLinks.targetId, opaqueTargetId),
           isNull(publicLinks.revokedAt),
           isNull(publicLinks.lastAccessedAt),
         ),
@@ -578,7 +603,6 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
     }
 
     const sealedToken = await sealShareToken(rawToken);
-    // Auto-revoke older unopened active pay links for the same friend so repeated taps don't bloat shared links.
     await db
       .update(publicLinks)
       .set({ revokedAt: now })
@@ -586,7 +610,7 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
         and(
           eq(publicLinks.ownerId, userId),
           eq(publicLinks.kind, "pay"),
-          eq(publicLinks.targetId, friend.friendKey),
+          eq(publicLinks.targetId, opaqueTargetId),
           isNull(publicLinks.revokedAt),
           isNull(publicLinks.lastAccessedAt),
         ),
@@ -596,7 +620,7 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
       kind: "pay",
       ownerId: userId,
       targetType: "friend",
-      targetId: friend.friendKey,
+      targetId: opaqueTargetId,
       meta: {
         currency: raw.currency,
         friendName: friend.name,
@@ -617,32 +641,15 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
     const userId = requireUserId(c);
     const db = await getDb();
     const now = Date.now();
-    const [rows, ownedCols] = await Promise.all([
-      db
-        .select()
-        .from(publicLinks)
-        .where(and(eq(publicLinks.ownerId, userId), isNull(publicLinks.revokedAt)))
-        .orderBy(desc(publicLinks.createdAt)),
-      db
-        .select({ id: collections.id, tokenHash: collections.tokenHash })
-        .from(collections)
-        .where(and(eq(collections.ownerId, userId), isNull(collections.deletedAt))),
-    ]);
-
-    const preferredColHashes = new Set(
-      ownedCols.map((col) => col.tokenHash).filter((h): h is string => Boolean(h)),
-    );
-    const colCurrentHash = new Map(ownedCols.map((col) => [col.id, col.tokenHash]));
-    const ordered = [...rows].sort((a, b) => {
-      const aPref = a.kind === "collection" && preferredColHashes.has(a.tokenHash) && a.expiresAt >= now ? 1 : 0;
-      const bPref = b.kind === "collection" && preferredColHashes.has(b.tokenHash) && b.expiresAt >= now ? 1 : 0;
-      if (aPref !== bPref) return bPref - aPref;
-      return b.createdAt - a.createdAt;
-    });
+    const rows = await db
+      .select()
+      .from(publicLinks)
+      .where(and(eq(publicLinks.ownerId, userId), isNull(publicLinks.revokedAt)))
+      .orderBy(desc(publicLinks.createdAt));
 
     const keptByTarget = new Map<string, string>();
     const toRevoke: string[] = [];
-    for (const r of ordered) {
+    for (const r of rows) {
       if (r.expiresAt < now) {
         toRevoke.push(r.tokenHash);
         continue;
@@ -655,18 +662,9 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
       }
     }
 
-    await db.transaction(async (tx) => {
-      if (toRevoke.length > 0) {
-        await tx.update(publicLinks).set({ revokedAt: now }).where(inArray(publicLinks.tokenHash, toRevoke));
-      }
-      for (const [targetKey, keptHash] of keptByTarget.entries()) {
-        if (!targetKey.startsWith("collection:collection:")) continue;
-        const colId = targetKey.slice("collection:collection:".length);
-        if (colCurrentHash.get(colId) !== keptHash) {
-          await tx.update(collections).set({ tokenHash: keptHash }).where(eq(collections.id, colId));
-        }
-      }
-    });
+    if (toRevoke.length > 0) {
+      await db.update(publicLinks).set({ revokedAt: now }).where(inArray(publicLinks.tokenHash, toRevoke));
+    }
 
     return c.json({ ok: true, revokedCount: toRevoke.length });
   });
@@ -1072,7 +1070,6 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
           dueDate: raw.dueDate ?? null,
           confirmedByCounterparty: false,
           status: "pending_confirm",
-          confirmTokenHash,
           createdAt: now,
           updatedAt: now,
           deletedAt: null,
@@ -1450,7 +1447,6 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
       targetId: row.id,
       expiresAt: now + 30 * DAY_MS,
       meta: { counterpartyName, currency: row.currency },
-      preferredTokenHash: row.confirmTokenHash,
       rotate,
     });
 
@@ -1475,6 +1471,14 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
       }
       await db.transaction(async (tx) => {
         await tx.update(loans).set({ deletedAt: now, updatedAt: now }).where(eq(loans.id, id));
+        await tx
+          .update(loanRepayments)
+          .set({ status: "cancelled", resolvedAt: now })
+          .where(and(eq(loanRepayments.loanId, id), eq(loanRepayments.status, "pending")));
+        await tx
+          .update(publicLinks)
+          .set({ revokedAt: now })
+          .where(and(eq(publicLinks.kind, "loan"), eq(publicLinks.targetType, "loan"), eq(publicLinks.targetId, id), isNull(publicLinks.revokedAt)));
         await tx.insert(loanEvents).values({
           id: newId(),
           loanId: id,
@@ -1499,6 +1503,14 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
     if (remainingMinor === 0) {
       await db.transaction(async (tx) => {
         await tx.update(loans).set({ deletedAt: now, updatedAt: now }).where(eq(loans.id, id));
+        await tx
+          .update(loanRepayments)
+          .set({ status: "cancelled", resolvedAt: now })
+          .where(and(eq(loanRepayments.loanId, id), eq(loanRepayments.status, "pending")));
+        await tx
+          .update(publicLinks)
+          .set({ revokedAt: now })
+          .where(and(eq(publicLinks.kind, "loan"), eq(publicLinks.targetType, "loan"), eq(publicLinks.targetId, id), isNull(publicLinks.revokedAt)));
         await tx.insert(loanEvents).values({
           id: newId(),
           loanId: id,
@@ -1526,6 +1538,14 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
             .update(loans)
             .set({ deletedAt: now, deleteRequestedBy: null, deleteRequestedAt: null, updatedAt: now })
             .where(eq(loans.id, id));
+          await tx
+            .update(loanRepayments)
+            .set({ status: "cancelled", resolvedAt: now })
+            .where(and(eq(loanRepayments.loanId, id), eq(loanRepayments.status, "pending")));
+          await tx
+            .update(publicLinks)
+            .set({ revokedAt: now })
+            .where(and(eq(publicLinks.kind, "loan"), eq(publicLinks.targetType, "loan"), eq(publicLinks.targetId, id), isNull(publicLinks.revokedAt)));
           await tx.insert(loanEvents).values({
             id: newId(),
             loanId: id,
@@ -1566,6 +1586,14 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
     // Single-party offline record with no counterparty account/email (creator owns the record)
     await db.transaction(async (tx) => {
       await tx.update(loans).set({ deletedAt: now, updatedAt: now }).where(eq(loans.id, id));
+      await tx
+        .update(loanRepayments)
+        .set({ status: "cancelled", resolvedAt: now })
+        .where(and(eq(loanRepayments.loanId, id), eq(loanRepayments.status, "pending")));
+      await tx
+        .update(publicLinks)
+        .set({ revokedAt: now })
+        .where(and(eq(publicLinks.kind, "loan"), eq(publicLinks.targetType, "loan"), eq(publicLinks.targetId, id), isNull(publicLinks.revokedAt)));
       await tx.insert(loanEvents).values({
         id: newId(),
         loanId: id,
@@ -1596,6 +1624,14 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
         .update(loans)
         .set({ deletedAt: now, deleteRequestedBy: null, deleteRequestedAt: null, updatedAt: now })
         .where(eq(loans.id, id));
+      await tx
+        .update(loanRepayments)
+        .set({ status: "cancelled", resolvedAt: now })
+        .where(and(eq(loanRepayments.loanId, id), eq(loanRepayments.status, "pending")));
+      await tx
+        .update(publicLinks)
+        .set({ revokedAt: now })
+        .where(and(eq(publicLinks.kind, "loan"), eq(publicLinks.targetType, "loan"), eq(publicLinks.targetId, id), isNull(publicLinks.revokedAt)));
       await tx.insert(loanEvents).values({
         id: newId(),
         loanId: id,
@@ -1940,7 +1976,18 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
     if (link.kind === "pay") {
       const ctx = await loadViewerFriendContext(link.ownerId);
       const currency = typeof link.meta?.currency === "string" ? link.meta.currency : ctx.viewer.currency;
-      const friend = ctx.aggregated.find((f) => f.friendKey === link.targetId);
+      const metaFriendKey = typeof link.meta?.friendKey === "string" ? link.meta.friendKey : null;
+      let friend = ctx.aggregated.find(
+        (f) => f.friendKey === link.targetId || (metaFriendKey !== null && f.friendKey === metaFriendKey),
+      );
+      if (!friend) {
+        for (const candidate of ctx.aggregated) {
+          if (await friendTargetMatches(link.targetId, candidate.friendKey)) {
+            friend = candidate;
+            break;
+          }
+        }
+      }
       const liveAmount = friend?.nets[currency] ?? 0;
       const override = typeof link.meta?.overrideAmountMinor === "number" ? link.meta.overrideAmountMinor : null;
       const amountDueMinor = Math.max(0, liveAmount > 0 ? liveAmount : override ?? 0);
@@ -2073,13 +2120,14 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
       const id = newId();
       const now = Date.now();
 
+      const claimFriendKey = typeof link.meta?.friendKey === "string" ? link.meta.friendKey : link.targetId;
       await db.insert(payClaims).values({
         id,
         tokenHash,
         fromUserId: null,
         fromName: payerName,
         toUserId: link.ownerId,
-        friendKey: link.targetId,
+        friendKey: claimFriendKey,
         currency,
         amount: raw.amount,
         method: raw.method ?? "upi",

@@ -438,6 +438,12 @@ export function createTripApp() {
               throw new ApiError(400, "invalid_input");
             })();
 
+    const nextStart = parseOptDate(body.startDate, g.startDate);
+    const nextEnd = parseOptDate(body.endDate, g.endDate);
+    if (nextStart && nextEnd && nextEnd < nextStart) {
+      throw new ApiError(400, "invalid_date_range");
+    }
+
     const patch = {
       name: typeof body.name === "string" && body.name.trim() ? body.name.trim().slice(0, 60) : g.name,
       type: GROUP_TYPES.includes(body.type as GroupType) ? (body.type as GroupType) : g.type,
@@ -445,8 +451,8 @@ export function createTripApp() {
       currency: nextCurrency,
       budgetMinor: nextBudget,
       simplify: typeof body.simplify === "boolean" ? body.simplify : g.simplify,
-      startDate: parseOptDate(body.startDate, g.startDate),
-      endDate: parseOptDate(body.endDate, g.endDate),
+      startDate: nextStart,
+      endDate: nextEnd,
     };
     await db.update(trips).set(patch).where(eq(trips.id, g.id));
     return c.json({});

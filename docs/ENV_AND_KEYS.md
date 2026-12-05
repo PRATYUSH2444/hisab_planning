@@ -1,36 +1,40 @@
 # Environment Variables, API Keys & Secrets
 
-Copy `.env.example` to `.env` for local development. Never commit real secrets to Git.
+Copy `.env.example` to `.env` for local development. Service-specific templates also exist in `services/*/.env.example`, `apps/web/.env.example`, and `apps/mobile/.env.example`. Never commit real `.env` files, database credentials, or `.dump` backups to Git.
 
 ---
 
 ## Complete Inventory
 
-| Variable | Service / Provider | Required In | Purpose |
-|---|---|---|---|
-| `DATABASE_URL` | **Neon / Supabase (PostgreSQL)** | All DB services | Primary PostgreSQL connection string |
-| `UPSTASH_REDIS_REST_URL` | **Upstash Redis** | `gateway`, `discovery-svc`, `auth-svc` | Caching (Places/Reviews), rate limiting, Pub/Sub |
-| `UPSTASH_REDIS_REST_TOKEN` | **Upstash Redis** | `gateway`, `discovery-svc`, `auth-svc` | Auth token for Upstash REST |
-| `QSTASH_TOKEN` | **Upstash QStash** | `trip-svc`, `ledger-svc`, `notify-svc` | Async event bus publishing & verification |
-| `QSTASH_CURRENT_SIGNING_KEY` | **Upstash QStash** | `notify-svc` | Verify incoming queue webhook signatures |
-| `QSTASH_NEXT_SIGNING_KEY` | **Upstash QStash** | `notify-svc` | Key rotation for QStash |
-| `R2_ACCOUNT_ID` | **Cloudflare R2** | `ledger-svc`, `ai-svc` | S3-compatible endpoint for receipt/bill storage |
-| `R2_ACCESS_KEY_ID` | **Cloudflare R2** | `ledger-svc`, `ai-svc` | R2 access key |
-| `R2_SECRET_ACCESS_KEY` | **Cloudflare R2** | `ledger-svc`, `ai-svc` | R2 secret key |
-| `R2_BUCKET` | **Cloudflare R2** | `ledger-svc`, `ai-svc` | Bucket name (e.g. `hisab-vault`) |
-| `GOOGLE_CLIENT_ID` | **Google Cloud Auth** | `auth-svc`, `apps/web`, `apps/mobile` | Google Sign-In OAuth client ID |
-| `APPLE_CLIENT_ID` | **Apple Developer** | `auth-svc`, `apps/mobile` | Sign in with Apple Service/Bundle ID |
-| `APPLE_TEAM_ID` | **Apple Developer** | `auth-svc` | Apple 10-char Team ID |
-| `APPLE_KEY_ID` | **Apple Developer** | `auth-svc` | Sign in with Apple Key ID |
-| `APPLE_PRIVATE_KEY` | **Apple Developer** | `auth-svc` | `.p8` private key for Apple JWT verification |
-| `RESEND_API_KEY` | **Resend** | `auth-svc`, `notify-svc` | Email OTP codes + notifications + daily digest |
-| `EMAIL_FROM` | **Resend** | `auth-svc`, `notify-svc` | Sender address (e.g. `Hisab <hello@hisab.app>`) |
-| `CLOUDFLARE_TURNSTILE_SECRET` | **Cloudflare Turnstile** | `gateway`, `auth-svc` | Bot protection on `/auth/email/start` |
-| `GEMINI_API_KEY` | **Google AI Studio** | `ai-svc`, `discovery-svc` | AI Concierge, Review Summarizer, Vision OCR |
-| `GOOGLE_PLACES_API_KEY` | **Google Maps Platform** | `discovery-svc` | Places Search (New), Details, Photos, Reviews |
-| `RAZORPAY_KEY_ID` | **Razorpay** | `gateway`, Future Booking | Payment gateway key ID (Phase 6+ / Checkout) |
-| `RAZORPAY_KEY_SECRET` | **Razorpay** | `gateway`, Future Booking | Payment gateway secret |
-| `RAZORPAY_WEBHOOK_SECRET` | **Razorpay** | `gateway`, Future Booking | Webhook signature verification |
-| `EXPO_ACCESS_TOKEN` | **Expo EAS** | `notify-svc` | Sending iOS/Android Push Notifications |
-| `INTERNAL_SERVICE_SECRET` | **Internal** | All Services | Shared secret for service-to-service HTTP calls |
-| `DEV_LOGIN` | **Local Only** | `auth-svc` | Set to `1` locally to return OTP `devCode` in JSON |
+| Variable | Provider / Component | Services | Local Dev | Production (Render / Vercel) |
+|---|---|---|---|---|
+| `NODE_ENV` | Runtime | All | `development` | `production` |
+| `PORT` | Runtime | Gateway / Svc | `3000` (Gateway) | Auto-set (`10000` on Render) |
+| `APP_URL` | Origin / CORS / Links | `gateway`, `ledger-svc`, `notify-svc` | `http://localhost:5173` | `https://your-app.vercel.app` |
+| `WEB_URL` / `ALLOWED_ORIGINS` / `CORS_ORIGIN` | CORS Extra Origins | `gateway`, `notify-svc` | Optional | Comma-separated web domains |
+| `DATABASE_URL` | **Neon PostgreSQL (Pooled)** | All DB services | Empty = embedded PGlite | **Required** (`-pooler` Neon URI) |
+| `DATABASE_URL_UNPOOLED` | **Neon PostgreSQL (Direct)** | `@hisab/db` CLI | Empty = embedded PGlite | **Required** for `db:migrate` / `db:reset` |
+| `DB_POOL_MAX` | `postgres` Pool | `@hisab/db` | `10` | `10` (or `20` on dedicated tier) |
+| `AUTO_MIGRATE` | Migration Runner | `@hisab/db` | Auto in non-prod | `0` (Render `startCommand` runs `migrate.mjs`) |
+| `PGLITE_DIR` | PGlite Local Storage | `@hisab/db` | Optional dir path | Unused in Postgres mode |
+| `RECEIPT_SIGNING_SECRET` | HMAC / Sealed Tokens | `ledger-svc` | Optional in dev | **Required** (`openssl rand -hex 32`) |
+| `AUTH_SECRET` | Fallback Secret | `ledger-svc` | Optional | Optional fallback if `RECEIPT_SIGNING_SECRET` unset |
+| `CRON_SECRET` | Cron Auth (`POST /api/cron/tick`) | `gateway` | Set for cron testing | **Required** (must match GitHub Actions secret) |
+| `INTERNAL_SERVICE_SECRET` | Inter-service Auth | `service-kit` | Optional | **Required** if services split across hosts |
+| `DEV_LOGIN` | OTP Dev Bypass | `gateway`, `auth-svc` | `1` | **Unset / `0`** |
+| `DISABLE_DEMO_LOGIN` | Demo Login Gate | `auth-svc` | `0` | **`1` (recommended)** |
+| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` | **Cloudflare R2 (Recommended Private Vault)** | `ledger-svc` | Empty = Postgres blob | **Recommended** for private receipt/QR storage |
+| `BLOB_READ_WRITE_TOKEN`, `BLOB_ACCESS` | **Vercel Blob (Private/Public)** | `ledger-svc`, `notify-svc` | Empty = Postgres blob | Use if not using R2 (`BLOB_ACCESS=private` default) |
+| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | **Upstash Redis** | `service-kit`, `auth-svc`, `discovery-svc` | Empty = in-memory ring | **Recommended** for rate limits & multi-instance SSE/poll |
+| `RESEND_API_KEY` | **Resend** | `auth-svc`, `notify-svc` | Empty = disabled | **Required** for OTP & digest emails |
+| `EMAIL_FROM` | **Resend** | `auth-svc`, `notify-svc` | Optional | **Required** (`Hisab <noreply@yourdomain.com>` on verified domain) |
+| `NOTIFY_DAILY_LIMIT` | Email Budget Cap | `notify-svc` | `90` | `90` (or match Resend tier) |
+| `GOOGLE_CLIENT_ID` | Google OAuth | `auth-svc` | Optional | Required for Google Sign-In |
+| `APPLE_CLIENT_ID` | Sign in with Apple | `auth-svc` | Optional | Required for iOS Apple Sign-In |
+| `CLOUDFLARE_TURNSTILE_SITE_KEY`, `CLOUDFLARE_TURNSTILE_SECRET` | Cloudflare Turnstile | `auth-svc` | Optional | Recommended bot protection on OTP start |
+| `GEMINI_API_KEY` | Google AI Studio | `ai-svc`, `discovery-svc` | Optional (regex OCR fallback) | Required for Gemini OCR/concierge |
+| `GOOGLE_PLACES_API_KEY` | Google Maps Platform | `discovery-svc` | Optional (mock fallback) | Required for live Places search |
+| `EXPO_ACCESS_TOKEN` | Expo Push | `notify-svc` | Optional | Required for Expo mobile push |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Web Push | `auth-svc`, `notify-svc` | Optional | Required for browser push subscriptions |
+| `VITE_API_URL`, `API_PROXY_TARGET` | Vite Frontend | `apps/web` | `API_PROXY_TARGET=http://localhost:3000` | Unset (uses Vercel rewrite) or Gateway URL |
+| `EXPO_PUBLIC_API_URL` | Expo Mobile App | `apps/mobile` | `http://localhost:3000/api` | `https://your-gateway.onrender.com/api` |

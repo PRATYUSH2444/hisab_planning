@@ -10,6 +10,9 @@
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
+    "db:migrate": "pnpm --filter @hisab/db migrate",
+    "db:status": "pnpm --filter @hisab/db migrate:status",
+    "db:reset": "pnpm --filter @hisab/db migrate:reset",
     "clean": "turbo run clean"
   },
   "devDependencies": {

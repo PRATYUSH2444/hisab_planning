@@ -230,6 +230,7 @@ export function createAuthApp() {
       appleClientId: process.env.APPLE_CLIENT_ID?.trim() || null,
       emailLogin: emailConfigured() || process.env.DEV_LOGIN === "1" || process.env.NODE_ENV !== "production",
       passwordLogin: true,
+      demoLogin: process.env.DISABLE_DEMO_LOGIN !== "1",
       turnstileSiteKey: process.env.CLOUDFLARE_TURNSTILE_SITE_KEY ?? null,
       vapidPublicKey: process.env.VAPID_PUBLIC_KEY?.trim() || null,
     }),
@@ -506,7 +507,15 @@ export function createAuthApp() {
       notifyExpense: typeof body.notifyExpense === "boolean" ? body.notifyExpense : u.notifyExpense,
       notifyPayment: typeof body.notifyPayment === "boolean" ? body.notifyPayment : u.notifyPayment,
     };
-    await db.update(users).set(patch).where(eq(users.id, u.id));
+    await db.transaction(async (tx) => {
+      await tx.update(users).set(patch).where(eq(users.id, u.id));
+      if (u.paymentQrKey && u.paymentQrKey !== paymentQrKey) {
+        await tx
+          .update(receiptBlobs)
+          .set({ deletedAt: Date.now() })
+          .where(eq(receiptBlobs.key, u.paymentQrKey));
+      }
+    });
     return c.json(toUser({ ...u, ...patch }));
   });
 
@@ -514,28 +523,37 @@ export function createAuthApp() {
     const userId = requireUserId(c);
     const db = await getDb();
     const now = Date.now();
-    await db.delete(sessions).where(eq(sessions.userId, userId));
-    await db.delete(userContacts).where(eq(userContacts.userId, userId));
-    await db.update(publicLinks).set({ revokedAt: now }).where(eq(publicLinks.ownerId, userId));
-    await db
-      .update(users)
-      .set({
-        email: `deleted.${userId}@deleted.hisab`,
-        name: "Deleted user",
-        passwordHash: null,
-        googleSub: null,
-        appleSub: null,
-        avatar: null,
-        upiId: null,
-        paymentRail: null,
-        paymentQrKey: null,
-        pushToken: null,
-        monthlyAllowanceMinor: null,
-        notifyGroup: false,
-        notifyExpense: false,
-        notifyPayment: false,
-      })
-      .where(eq(users.id, userId));
+    await db.transaction(async (tx) => {
+      const existing = (await tx.select({ paymentQrKey: users.paymentQrKey }).from(users).where(eq(users.id, userId)))[0];
+      await tx.delete(sessions).where(eq(sessions.userId, userId));
+      await tx.delete(userContacts).where(eq(userContacts.userId, userId));
+      await tx
+        .update(publicLinks)
+        .set({ revokedAt: now })
+        .where(and(eq(publicLinks.ownerId, userId), isNull(publicLinks.revokedAt)));
+      if (existing?.paymentQrKey) {
+        await tx.update(receiptBlobs).set({ deletedAt: now }).where(eq(receiptBlobs.key, existing.paymentQrKey));
+      }
+      await tx
+        .update(users)
+        .set({
+          email: `deleted.${userId}@deleted.hisab`,
+          name: "Deleted user",
+          passwordHash: null,
+          googleSub: null,
+          appleSub: null,
+          avatar: null,
+          upiId: null,
+          paymentRail: null,
+          paymentQrKey: null,
+          pushToken: null,
+          monthlyAllowanceMinor: null,
+          notifyGroup: false,
+          notifyExpense: false,
+          notifyPayment: false,
+        })
+        .where(eq(users.id, userId));
+    });
     setCookie(c, COOKIE, "", {
       httpOnly: true,
       secure: isHttpsReq(c),

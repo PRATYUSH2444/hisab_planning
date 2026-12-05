@@ -2,6 +2,8 @@ import type { ActivityData, ActivityType, Lang } from "@hisab/contracts";
 import { advanceRecurringDate, formatMoney, splitByWeights } from "@hisab/core";
 import {
   activity,
+  collectionContributions,
+  dishClaimSessions,
   emailDaily,
   emailOtps,
   emailOutbox,
@@ -12,6 +14,7 @@ import {
   loans,
   nudgeLogs,
   publicLinks,
+  receiptBlobs,
   recurringBills,
   sessions,
   tripMembers,
@@ -26,11 +29,14 @@ import {
   readRawJson,
   type ServiceEnv,
 } from "@hisab/service-kit";
-import { and, desc, eq, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, lt, lte, or, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { sendNotification, setVapidDetails, type PushSubscription } from "web-push";
 
-const NOTIFY_DAILY_LIMIT = 80;
+const getNotifyDailyLimit = () => Math.max(1, Number(process.env.NOTIFY_DAILY_LIMIT ?? "80") || 80);
+const MAX_EMAIL_ATTEMPTS = 5;
+const UNDO_RECEIPT_PURGE_MS = 7 * 24 * 60 * 60 * 1000;
+const ORPHAN_RECEIPT_PURGE_MS = 24 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -69,36 +75,48 @@ export function emailConfigured(): boolean {
   return Boolean(process.env.RESEND_API_KEY);
 }
 
-async function sendEmail(to: string, mail: { subject: string; html: string; text: string }): Promise<boolean> {
-  if (!process.env.RESEND_API_KEY) return false;
+async function sendEmail(
+  to: string,
+  mail: { subject: string; html: string; text: string },
+): Promise<{ ok: boolean; error?: string }> {
+  if (!process.env.RESEND_API_KEY) return { ok: false, error: "resend_api_key_missing" };
   const from = process.env.EMAIL_FROM ?? "Hisab <hello@hisab.app>";
-  const res = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ from, to: [to], ...mail }),
-    signal: AbortSignal.timeout(8000),
-  }).catch(() => null);
-  if (!res?.ok) return false;
+  let res: Response;
+  try {
+    res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ from, to: [to], ...mail }),
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message.slice(0, 200) : "network_error" };
+  }
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    return { ok: false, error: `http_${res.status}:${errText.slice(0, 140)}` };
+  }
   const db = await getDb();
   await db
     .insert(emailDaily)
     .values({ day: today(), count: 1 })
     .onConflictDoUpdate({ target: emailDaily.day, set: { count: sql`${emailDaily.count} + 1` } });
-  return true;
+  return { ok: true };
 }
 
 export async function sendLoginCode(to: string, code: string, lang: Lang): Promise<boolean> {
   const hi = lang === "hi";
   const subject = hi ? `${code} आपका हिसाब लॉगिन कोड है` : `${code} is your Hisab login code`;
   const intro = hi
-    ? "साइन इन करने के लिए यह कोड डालें। यह 10 मिनट में समाप्त हो जाएगा।"
+    ? "साइन इन करने लिए यह कोड डालें। यह 10 मिनट में समाप्त हो जाएगा।"
     : "Enter this code to sign in. It expires in 10 minutes.";
   const html = `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px;color:#16152B">
     <p style="font-size:22px;font-weight:800;color:#2B2A7A">${hi ? "हिसाब" : "Hisab"}</p>
     <p>${intro}</p>
     <p style="font-size:34px;font-weight:800;letter-spacing:8px;color:#2B2A7A">${escapeHtml(code)}</p>
   </div>`;
-  return sendEmail(to, { subject, html, text: `${intro}\n\n${code}` });
+  const res = await sendEmail(to, { subject, html, text: `${intro}\n\n${code}` });
+  return res.ok;
 }
 
 export async function sendExpoPush(tokens: string[], title: string, body: string) {
@@ -218,24 +236,49 @@ export async function processNotificationEvent(ev: NotifyEventPayload) {
   await dispatchPushToUsers(rows, "Hisab", pushSummary, tripUrl);
 
   if (!emailConfigured()) return;
+  const dailyLimit = getNotifyDailyLimit();
   const now = Date.now();
   const daily = await db.select().from(emailDaily).where(eq(emailDaily.day, today()));
   let sentCount = daily[0]?.count ?? 0;
 
   for (const u of rows) {
     const outboxId = newId();
-    await db.insert(emailOutbox).values({ id: outboxId, userId: u.id, activityId: ev.activityId, createdAt: now });
-    if (sentCount < NOTIFY_DAILY_LIMIT) {
-      const amt = ev.data.amount && ev.data.currency ? formatMoney(ev.data.amount, ev.data.currency, u.lang) : "";
-      const summary = `${ev.actorName} updated ${ev.tripName}${amt ? ` (${amt})` : ""}`;
-      const ok = await sendEmail(u.email, {
+    const amt = ev.data.amount && ev.data.currency ? formatMoney(ev.data.amount, ev.data.currency, u.lang) : "";
+    const summary = `${ev.actorName} updated ${ev.tripName}${amt ? ` (${amt})` : ""}`;
+    await db.insert(emailOutbox).values({
+      id: outboxId,
+      userId: u.id,
+      activityId: ev.activityId,
+      kind: "activity_digest",
+      recipientEmail: u.email,
+      subject: summary,
+      payload: { title: ev.tripName, body: summary, url: tripUrl },
+      attempts: 0,
+      nextAttemptAt: now,
+      lastError: null,
+      createdAt: now,
+    });
+    if (sentCount < dailyLimit) {
+      const sendRes = await sendEmail(u.email, {
         subject: summary,
         html: buildActionEmailHtml(ev.tripName, summary, tripUrl),
         text: `${summary}\n\nOpen: ${appBaseUrl()}${tripUrl}`,
       });
-      if (ok) {
+      if (sendRes.ok) {
         sentCount += 1;
-        await db.update(emailOutbox).set({ sentAt: Date.now() }).where(eq(emailOutbox.id, outboxId));
+        await db
+          .update(emailOutbox)
+          .set({ sentAt: Date.now(), attempts: 1, lastError: null })
+          .where(eq(emailOutbox.id, outboxId));
+      } else {
+        await db
+          .update(emailOutbox)
+          .set({
+            attempts: 1,
+            nextAttemptAt: Date.now() + 5 * 60_000,
+            lastError: sendRes.error ?? "send_failed",
+          })
+          .where(eq(emailOutbox.id, outboxId));
       }
     }
   }
@@ -265,21 +308,74 @@ export async function notifyUsersDirect(params: {
   await dispatchPushToUsers(rows, params.title, params.body, params.url ?? "/");
 
   if (!emailConfigured()) return;
+  const dailyLimit = getNotifyDailyLimit();
+  const now = Date.now();
   const daily = await db.select().from(emailDaily).where(eq(emailDaily.day, today()));
   let sentCount = daily[0]?.count ?? 0;
 
   for (const u of rows) {
-    if (sentCount >= NOTIFY_DAILY_LIMIT) break;
+    const outboxId = newId();
     const subject = params.emailSubject ?? params.title;
     const fullLink = params.url
       ? (params.url.startsWith("http") ? params.url : `${appBaseUrl()}${params.url.startsWith("/") ? params.url : `/${params.url}`}`)
       : appBaseUrl();
-    const ok = await sendEmail(u.email, {
+    await db.insert(emailOutbox).values({
+      id: outboxId,
+      userId: u.id,
+      activityId: null,
+      kind: "direct_notice",
+      recipientEmail: u.email,
+      subject,
+      payload: { title: params.title, body: params.body, url: params.url ?? "/" },
+      attempts: 0,
+      nextAttemptAt: now,
+      lastError: null,
+      createdAt: now,
+    });
+    if (sentCount >= dailyLimit) continue;
+    const sendRes = await sendEmail(u.email, {
       subject,
       html: buildActionEmailHtml(params.title, params.body, params.url),
       text: `${params.title}\n${params.body}\n\nOpen: ${fullLink}`,
     });
-    if (ok) sentCount += 1;
+    if (sendRes.ok) {
+      sentCount += 1;
+      await db
+        .update(emailOutbox)
+        .set({ sentAt: Date.now(), attempts: 1, lastError: null })
+        .where(eq(emailOutbox.id, outboxId));
+    } else {
+      await db
+        .update(emailOutbox)
+        .set({
+          attempts: 1,
+          nextAttemptAt: Date.now() + 5 * 60_000,
+          lastError: sendRes.error ?? "send_failed",
+        })
+        .where(eq(emailOutbox.id, outboxId));
+    }
+  }
+}
+
+async function deleteExternalBlobIfNeeded(row: {
+  storageProvider: string;
+  objectUrl: string | null;
+  bytesB64: string | null;
+}) {
+  const blobToken = process.env.BLOB_READ_WRITE_TOKEN?.trim();
+  const url =
+    row.storageProvider === "vercel_blob"
+      ? row.objectUrl
+      : row.bytesB64?.startsWith("blob:")
+        ? row.bytesB64.slice(5)
+        : null;
+  if (blobToken && url) {
+    await fetch("https://blob.vercel-storage.com/delete", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${blobToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ urls: [url] }),
+      signal: AbortSignal.timeout(10_000),
+    }).catch(() => {});
   }
 }
 
@@ -288,12 +384,64 @@ async function runMaintenanceAndScheduleTick() {
   const now = Date.now();
   const curDay = today();
 
-  // 1. Prune expired auth/idempotency/nudge/link records
+  // 1. Prune expired auth/idempotency/nudge/revoked-link/receipt records
   await db.delete(sessions).where(lt(sessions.expiresAt, now));
   await db.delete(emailOtps).where(lt(emailOtps.expiresAt, now));
-  await db.delete(idempotencyKeys).where(lt(idempotencyKeys.createdAt, now - 30 * DAY_MS));
-  await db.delete(publicLinks).where(lt(publicLinks.expiresAt, now - 90 * DAY_MS));
+  await db.delete(idempotencyKeys).where(lt(idempotencyKeys.expiresAt, now));
+  await db
+    .delete(publicLinks)
+    .where(or(lt(publicLinks.expiresAt, now - 90 * DAY_MS), lt(publicLinks.revokedAt, now - 7 * DAY_MS)));
   await db.delete(nudgeLogs).where(lt(nudgeLogs.createdAt, now - 14 * DAY_MS));
+
+  // 1b. Sweep expired soft-deleted receipts (>7d) and unlinked orphan receipts (>24h)
+  const expiredReceipts = await db
+    .select({
+      key: receiptBlobs.key,
+      storageProvider: receiptBlobs.storageProvider,
+      objectUrl: receiptBlobs.objectUrl,
+      bytesB64: receiptBlobs.bytesB64,
+    })
+    .from(receiptBlobs)
+    .where(and(isNotNull(receiptBlobs.deletedAt), lt(receiptBlobs.deletedAt, now - UNDO_RECEIPT_PURGE_MS)))
+    .limit(50);
+  for (const row of expiredReceipts) {
+    await deleteExternalBlobIfNeeded(row);
+    await db.delete(receiptBlobs).where(eq(receiptBlobs.key, row.key));
+  }
+
+  const orphanCandidates = await db
+    .select({
+      key: receiptBlobs.key,
+      storageProvider: receiptBlobs.storageProvider,
+      objectUrl: receiptBlobs.objectUrl,
+      bytesB64: receiptBlobs.bytesB64,
+    })
+    .from(receiptBlobs)
+    .where(and(isNull(receiptBlobs.deletedAt), lt(receiptBlobs.createdAt, now - ORPHAN_RECEIPT_PURGE_MS)))
+    .limit(50);
+  if (orphanCandidates.length > 0) {
+    const candKeys = orphanCandidates.map((c) => c.key);
+    const [expRefs, colRefs, dishRefs, qrRefs] = await Promise.all([
+      db.select({ key: expenses.receiptKey }).from(expenses).where(inArray(expenses.receiptKey, candKeys)),
+      db
+        .select({ key: collectionContributions.receiptKey })
+        .from(collectionContributions)
+        .where(inArray(collectionContributions.receiptKey, candKeys)),
+      db
+        .select({ key: dishClaimSessions.receiptKey })
+        .from(dishClaimSessions)
+        .where(inArray(dishClaimSessions.receiptKey, candKeys)),
+      db.select({ key: users.paymentQrKey }).from(users).where(inArray(users.paymentQrKey, candKeys)),
+    ]);
+    const linkedSet = new Set(
+      [...expRefs, ...colRefs, ...dishRefs, ...qrRefs].map((r) => r.key).filter((k): k is string => Boolean(k)),
+    );
+    for (const row of orphanCandidates) {
+      if (linkedSet.has(row.key)) continue;
+      await deleteExternalBlobIfNeeded(row);
+      await db.delete(receiptBlobs).where(eq(receiptBlobs.key, row.key));
+    }
+  }
 
   // 2. Materialize due fixed recurring bills across all active groups
   let recurringPosted = 0;
@@ -391,41 +539,72 @@ async function runMaintenanceAndScheduleTick() {
     }
   }
 
-  // 3. Flush pending email outbox items up to daily cap
+  // 3. Flush pending email outbox items up to daily cap (with exponential retry backoff)
   let digestsSent = 0;
-  const pendingOutbox = await db.select().from(emailOutbox).where(isNull(emailOutbox.sentAt)).limit(30);
+  const dailyLimit = getNotifyDailyLimit();
+  const pendingOutbox = await db
+    .select()
+    .from(emailOutbox)
+    .where(and(isNull(emailOutbox.sentAt), lt(emailOutbox.attempts, MAX_EMAIL_ATTEMPTS), lte(emailOutbox.nextAttemptAt, now)))
+    .limit(30);
   if (emailConfigured() && pendingOutbox.length > 0) {
     const daily = await db.select().from(emailDaily).where(eq(emailDaily.day, curDay));
     let sentCount = daily[0]?.count ?? 0;
-    if (sentCount < NOTIFY_DAILY_LIMIT) {
+    if (sentCount < dailyLimit) {
       const uids = [...new Set(pendingOutbox.map((p) => p.userId))];
-      const actIds = [...new Set(pendingOutbox.map((p) => p.activityId))];
+      const actIds = [...new Set(pendingOutbox.map((p) => p.activityId).filter((a): a is string => Boolean(a)))];
       const [uRows, aRows] = await Promise.all([
         db.select().from(users).where(inArray(users.id, uids)),
-        db.select().from(activity).where(inArray(activity.id, actIds)),
+        actIds.length > 0 ? db.select().from(activity).where(inArray(activity.id, actIds)) : Promise.resolve([]),
       ]);
       const uMap = new Map(uRows.map((u) => [u.id, u]));
       const aMap = new Map(aRows.map((a) => [a.id, a]));
       for (const item of pendingOutbox) {
-        if (sentCount >= NOTIFY_DAILY_LIMIT) break;
+        if (sentCount >= dailyLimit) break;
         const u = uMap.get(item.userId);
-        const a = aMap.get(item.activityId);
-        if (!u || !a || !userAllowsEvent(u, a.type)) {
-          await db.update(emailOutbox).set({ sentAt: now }).where(eq(emailOutbox.id, item.id));
+        const a = item.activityId ? aMap.get(item.activityId) : undefined;
+        if (!u || u.email.startsWith("deleted.")) {
+          await db.update(emailOutbox).set({ sentAt: now, lastError: "skipped_deleted_user" }).where(eq(emailOutbox.id, item.id));
           continue;
         }
-        const descText = a.data.description || a.data.name || a.type.replaceAll("_", " ");
-        const amtText = a.data.amount && a.data.currency ? ` (${formatMoney(a.data.amount, a.data.currency, u.lang)})` : "";
-        const summary = `Hisab update: ${descText}${amtText}`;
-        const ok = await sendEmail(u.email, {
-          subject: summary,
-          html: `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px"><p style="font-weight:800;font-size:18px;margin:0 0 8px">hisab.</p><p style="margin:0;color:#27272a">${escapeHtml(summary)}</p></div>`,
-          text: summary,
-        });
-        if (ok) {
+        let subject = item.subject || "Hisab update";
+        let html = "";
+        let text = "";
+        if (item.kind === "direct_notice" && item.payload) {
+          const pTitle = item.payload.title || subject;
+          const pBody = item.payload.body || subject;
+          html = buildActionEmailHtml(pTitle, pBody, item.payload.url);
+          text = `${pTitle}\n${pBody}`;
+        } else {
+          if (!a || !userAllowsEvent(u, a.type)) {
+            await db.update(emailOutbox).set({ sentAt: now, lastError: "skipped_preferences" }).where(eq(emailOutbox.id, item.id));
+            continue;
+          }
+          const descText = a.data.description || a.data.name || a.type.replaceAll("_", " ");
+          const amtText = a.data.amount && a.data.currency ? ` (${formatMoney(a.data.amount, a.data.currency, u.lang)})` : "";
+          subject = `Hisab update: ${descText}${amtText}`;
+          html = buildActionEmailHtml(subject, subject, `/trips/${a.tripId}`);
+          text = subject;
+        }
+        const sendRes = await sendEmail(u.email, { subject, html, text });
+        const nextAttempt = item.attempts + 1;
+        if (sendRes.ok) {
           sentCount += 1;
           digestsSent += 1;
-          await db.update(emailOutbox).set({ sentAt: Date.now() }).where(eq(emailOutbox.id, item.id));
+          await db
+            .update(emailOutbox)
+            .set({ sentAt: Date.now(), attempts: nextAttempt, lastError: null })
+            .where(eq(emailOutbox.id, item.id));
+        } else {
+          const backoffMs = 5 * 60_000 * 2 ** item.attempts;
+          await db
+            .update(emailOutbox)
+            .set({
+              attempts: nextAttempt,
+              nextAttemptAt: Date.now() + backoffMs,
+              lastError: sendRes.error ?? "send_failed",
+            })
+            .where(eq(emailOutbox.id, item.id));
         }
       }
     }

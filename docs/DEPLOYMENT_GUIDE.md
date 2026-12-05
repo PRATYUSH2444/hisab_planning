@@ -1,185 +1,73 @@
-# 🌐 Hisab Production Deployment Guide: GitHub, Render, & Vercel
+# Hisab Production Deployment Guide: Neon, Render, Vercel & Cloudflare R2 / Resend
 
-This guide provides the complete, step-by-step instructions and environment variable reference for deploying **Hisab** to production using **GitHub**, **Render** (Backend API Gateway & PostgreSQL), and **Vercel** (Frontend Web App).
-
----
-
-## 🏛️ System Architecture Topology
-
-```
-┌────────────────────────────────────────────────────────┐
-│                      End Users                         │
-│             (Web Browsers / Mobile PWA)                │
-└───────────────────────────┬────────────────────────────┘
-                            │
-                            ▼
-┌────────────────────────────────────────────────────────┐
-│                  Vercel (Frontend)                     │
-│  • React 19 SPA + Vite + Tailwind CSS                  │
-│  • Rewrites /api/* to Render API Gateway               │
-│  • Domain: https://hisab.vercel.app                    │
-└───────────────────────────┬────────────────────────────┘
-                            │ /api/* (HTTPS)
-                            ▼
-┌────────────────────────────────────────────────────────┐
-│                   Render (Backend)                     │
-│  • Node.js API Gateway (services/gateway)              │
-│  • Modular Microservices (auth, trip, ledger, ocr)     │
-│  • Domain: https://hisab-api.onrender.com              │
-└──────────────┬───────────────────────────┬─────────────┘
-               │                           │
-               ▼                           ▼
-┌──────────────────────────────┐ ┌──────────────────────────────┐
-│     Render / Neon Postgres   │ │    Zero-Cost Open-Source     │
-│     (DATABASE_URL)           │ │    Receipt OCR & Split Engine│
-│     • Auto-migrated schema   │ │    • Instant regex parsing   │
-│     • Integer paise balances │ │    • Exact debt conservation │
-└──────────────────────────────┘ └──────────────────────────────┘
-```
+This guide covers end-to-end production setup for the upgraded **Hisab** stack:
+- **Database:** Neon PostgreSQL 18+ (Versioned SQL migrations via `packages/db/migrate.mjs`)
+- **Backend Gateway + Modular Services:** Render Web Service (`services/gateway/dist/server.mjs`)
+- **Frontend SPA:** Vercel (`apps/web`, rewriting `/api/*` via `vercel.json`)
+- **Object Vault (Receipts & QRs):** Cloudflare R2 (recommended, private by default) or Vercel Blob
+- **Cache & Real-Time Fan-Out:** Upstash Redis REST (`service-kit`) + SSE / `/api/events/poll`
+- **Email & Maintenance Cron:** Resend + GitHub Actions / Render Cron hitting `POST /api/cron/tick`
 
 ---
 
-## 📦 Step 1: Push Code to GitHub
+## 1. Database Setup (Neon)
 
-Your local repository in `C:\Users\praka\Downloads\hisab` has already been initialized with a clean git history and committed on branch `main`.
-
-1. Go to [GitHub.com/new](https://github.com/new) and create a new repository named `hisab` (Public or Private). **Do not check** "Add README" or ".gitignore" (these already exist in your local code).
-2. Open PowerShell in your project folder (`C:\Users\praka\Downloads\hisab`) and link your GitHub remote:
-
-```powershell
-cd C:\Users\praka\Downloads\hisab
-git remote add origin https://github.com/<YOUR_GITHUB_USERNAME>/hisab.git
-git branch -M main
-git push -u origin main
-```
+1. Copy both connection strings from **Neon Console → Connect**:
+   - **Pooled connection** (`-pooler` hostname) → set as `DATABASE_URL` in Render.
+   - **Direct connection** (`Connection pooling` OFF) → set as `DATABASE_URL_UNPOOLED` in Render (and local `.env` when running CLI migrations).
+2. Run migrations from local repo root (never exposes secrets):
+   ```powershell
+   pnpm db:status
+   pnpm db:migrate
+   ```
+   (For a clean-slate reset when no user data needs preserving: `pnpm db:reset`.)
 
 ---
 
-## 🚀 Step 2: Deploy Backend to Render
+## 2. Object Storage Setup (Cloudflare R2 Recommended, or Vercel Blob)
 
-Render hosts the Node.js API Gateway and PostgreSQL database.
+Receipt images (`<= 10 MB`) and profile UPI QRs are served **only** through HMAC-signed `/api/ledger/receipts/view` tokens (never raw public object URLs).
 
-### Option A: 1-Click Render Blueprint (Recommended)
-
-The repository includes a ready-to-use [`render.yaml`](../render.yaml) file.
-
-1. Log in to your [Render Dashboard](https://dashboard.render.com/).
-2. Click **New +** > **Blueprint**.
-3. Connect your `hisab` GitHub repository.
-4. Render will automatically detect [`render.yaml`](../render.yaml) and configure:
-   - **PostgreSQL Database:** `hisab-db` (free tier)
-   - **Web Service:** `hisab-api` (Node runtime)
-   - Automatically binds `DATABASE_URL` from `hisab-db` to `hisab-api`.
-5. Click **Apply**. Render will build and deploy the gateway.
-
-### Option B: Manual Web Service Setup on Render
-
-If you prefer to configure manually or use an external database (e.g. Neon or Supabase):
-
-1. **Create Web Service:**
-   - Click **New +** > **Web Service**.
-   - Connect your GitHub repository.
-   - **Runtime:** `Node`
-   - **Build Command:**
-     ```bash
-     corepack enable && corepack prepare pnpm@9.12.0 --activate && pnpm install
-     ```
-   - **Start Command:**
-     ```bash
-     pnpm --filter @hisab/gateway start
-     ```
-   - **Health Check Path:** `/api/health`
-2. **Environment Variables on Render:**
-   Configure the following in the **Environment** tab of your Render service:
-
-| Key | Suggested Value | Description |
-| :--- | :--- | :--- |
-| `NODE_ENV` | `production` | Enables production mode |
-| `PORT` | `10000` | Render's internal routing port (auto-set by Render) |
-| `DATABASE_URL` | `postgresql://...` | Connection string to your PostgreSQL database (Render Postgres, Neon, or Supabase). If empty, falls back to embedded PGlite. |
-| `APP_URL` | `https://hisab.vercel.app` | URL of your frontend on Vercel. Grants CORS & Origin authorization. |
-| `ALLOWED_ORIGINS` | `https://*.vercel.app,https://hisab.vercel.app` | Comma-separated allowed origins for preview & production domains. |
-| `DEV_LOGIN` | `0` | Set to `0` in production (requires real OTP). Set to `1` if you want instant dev OTP bypass for testing. |
-| `RESEND_API_KEY` | `re_...` *(Optional)* | Your Resend API key for sending real 6-digit login verification codes. |
-| `EMAIL_FROM` | `Hisab <hello@yourdomain.com>` | Sender email header for outgoing transactional emails. |
-| `GOOGLE_CLIENT_ID` | `...apps.googleusercontent.com` *(Optional)* | Google OAuth Client ID for 1-tap Google Sign-In. |
-| `APPLE_CLIENT_ID` | `com.yourdomain.hisab` *(Optional)* | Apple Service ID for Sign in with Apple. |
+- **Option A — Cloudflare R2 (Recommended, 10 GB free, private by default):**
+  1. Create a private bucket (e.g. `hisab-receipts`) and an Object Read & Write API token.
+  2. Set `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` in Render.
+- **Option B — Vercel Blob:**
+  1. Create a Blob store in Vercel Storage and copy `BLOB_READ_WRITE_TOKEN` into Render.
 
 ---
 
-## ⚡ Step 3: Deploy Frontend to Vercel
+## 3. Resend Email & Security Secrets (Render Environment)
 
-Vercel provides edge caching, instant global CDN distribution, and automated preview deployments for the web app.
+Set these in **Render → Web Service → Environment**:
+1. `NODE_ENV=production`
+2. `APP_URL=https://your-app.vercel.app`
+3. `DATABASE_URL=<Neon pooled URL>` and `DATABASE_URL_UNPOOLED=<Neon direct URL>`
+4. `RECEIPT_SIGNING_SECRET=<32+ byte random hex from: openssl rand -hex 32>`
+5. `CRON_SECRET=<32+ byte random hex>`
+6. `RESEND_API_KEY=<re_...>`
+7. `EMAIL_FROM=Hisab <noreply@yourdomain.com>` (MUST belong to a verified Resend domain!)
+8. `DISABLE_DEMO_LOGIN=1` (prevents public access to demo accounts)
+9. Ensure `DEV_LOGIN` is **unset / removed** in production!
+10. Optional scale/feature keys: `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN`, `GOOGLE_CLIENT_ID`, `GEMINI_API_KEY`, `GOOGLE_PLACES_API_KEY`.
 
-### Configuration Options on Vercel
-
-1. Log in to [Vercel](https://vercel.com/) and click **Add New...** > **Project**.
-2. Import the `hisab` repository.
-3. Configure project settings:
-   - **Framework Preset:** `Vite`
-   - **Root Directory:** Edit and set to `apps/web` (OR leave at root, both are supported via [`vercel.json`](../vercel.json)).
-   - **Build Command:** `pnpm --filter @hisab/web build`
-   - **Output Directory:** `dist` (if root directory is `apps/web`) or `apps/web/dist` (if root directory is `./`).
-4. **Environment Variables on Vercel:**
-
-| Key | Suggested Value | Description |
-| :--- | :--- | :--- |
-| `VITE_API_URL` | `https://hisab-api.onrender.com/api` | Direct API Gateway endpoint on Render. *(Optional: if omitted, requests route through the `/api` reverse proxy configured in `vercel.json`).* |
-
-5. Click **Deploy**. Vercel will bundle the SPA and issue a production URL (e.g. `https://hisab.vercel.app`).
+**Render Build & Start Commands** (configured in `render.yaml`):
+- **Build Command:** `pnpm install --frozen-lockfile && pnpm --filter @hisab/gateway exec node build.mjs`
+- **Start Command:** `node packages/db/migrate.mjs && node services/gateway/dist/server.mjs`
+- **Health Check Path:** `/api/health`
 
 ---
 
-## 🔄 Step 4: Final Connection & Verification
+## 4. Automated Maintenance Cron (`/api/cron/tick`)
 
-Once both deployments are active:
-
-1. **Update Vercel proxy URL in `vercel.json` (if using reverse proxy):**
-   In [`apps/web/vercel.json`](../apps/web/vercel.json), replace `https://hisab-api.onrender.com/api/$1` with your actual Render backend URL.
-2. **Update `APP_URL` on Render:**
-   In Render dashboard > `hisab-api` > **Environment**, set `APP_URL` to your actual Vercel URL (e.g. `https://hisab.vercel.app`).
-3. **Verify the Live Pipeline:**
-   - Open your Vercel URL in your browser.
-   - Log in using your email.
-   - Create a group, add expenses, scan a receipt with **Scan Bill** or paste text with **Parse Bill**.
-   - Confirm that the `✓ Math Verified` badge appears and the itemized split commits to the ledger.
+`.github/workflows/keep-warm.yml` triggers `POST /api/cron/tick` every 12 minutes when `CRON_SECRET` is configured in **GitHub Repository Secrets**:
+- Purges expired `sessions`, `email_otps`, `idempotency_keys`, and revoked `public_links` (>7 days old)
+- Purges soft-deleted `receipt_blobs` (>7 days) and unreferenced orphan `receipt_blobs` (>24 hours) across R2/Blob/Postgres
+- Retries/flushes `email_outbox` digests & direct alerts with exponential backoff (`attempts < 5`)
+- Posts due `recurring_bills`
 
 ---
 
-## 📋 Comprehensive Environment Variable Matrix
+## 5. Frontend Deployment (Vercel)
 
-```env
-# ==============================================================================
-# HISAB PRODUCTION ENVIRONMENT CONFIGURATION
-# ==============================================================================
-
-# ------------------------------------------------------------------------------
-# 1. RENDER (BACKEND / GATEWAY)
-# ------------------------------------------------------------------------------
-NODE_ENV=production
-PORT=10000
-
-# PostgreSQL Connection (Render Managed DB, Neon, Supabase, or AWS RDS)
-DATABASE_URL=postgresql://user:password@host:5432/hisab?sslmode=require
-
-# Frontend CORS & Origin Whitelisting
-APP_URL=https://hisab.vercel.app
-ALLOWED_ORIGINS=https://hisab.vercel.app,https://*.vercel.app
-
-# Authentication Controls (0 = Production OTP; 1 = Dev bypass code)
-DEV_LOGIN=0
-
-# Transactional Email (Resend - https://resend.com)
-RESEND_API_KEY=re_123456789
-EMAIL_FROM=Hisab <hello@yourdomain.com>
-
-# Google & Apple OAuth (Optional)
-GOOGLE_CLIENT_ID=
-APPLE_CLIENT_ID=
-
-# ------------------------------------------------------------------------------
-# 2. VERCEL (FRONTEND / WEB)
-# ------------------------------------------------------------------------------
-# Direct Backend Gateway URL (Optional - leave blank if using vercel.json proxy)
-VITE_API_URL=https://hisab-api.onrender.com/api
-```
+1. Connect the repo in Vercel and confirm `vercel.json` points `/api/:path*` to your Render gateway URL.
+2. Redeploy Vercel after updating `vercel.json` or `VITE_API_URL` if changed.

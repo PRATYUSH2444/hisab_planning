@@ -19,6 +19,7 @@ describe("money", () => {
     expect(parseAmount("1,250.5", "INR")).toBe(125050);
     expect(parseAmount("1500", "JPY")).toBe(1500);
     expect(parseAmount("1.234", "KWD")).toBe(1234);
+    expect(parseAmount("150.75", "PKR")).toBe(15075);
     expect(parseAmount("0", "INR")).toBeNull();
     expect(parseAmount("-5", "INR")).toBeNull();
   });
@@ -27,6 +28,7 @@ describe("money", () => {
     expect(formatMoney(12345600, "INR", "en")).toBe("₹1,23,456");
     expect(formatMoney(12345650, "INR", "en")).toBe("₹1,23,456.50");
     expect(formatMoney(1500, "JPY", "en")).toBe("¥1,500");
+    expect(formatMoney(15075, "PKR", "en")).toContain("150.75");
   });
 });
 

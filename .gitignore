@@ -11,3 +11,6 @@ dist
 Thumbs.db
 .neon
 *.traineddata
+*.dump
+docs/audit-backups/
+test-results/

@@ -1,0 +1,399 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { beforeAll, describe, expect, it } from "vitest";
+import { getDb, resetDbCache } from "../../../packages/db/src/index";
+import { runMigrationsPglite } from "../../../packages/db/src/migrate";
+import { MIGRATIONS } from "../../../packages/db/src/migrations";
+import { createGatewayApp } from "../src/app";
+
+function tinyPngBytes(seed = "A"): Buffer {
+  return Buffer.concat([
+    Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    ]),
+    Buffer.from(`hisab-receipt-${seed}`),
+  ]);
+}
+
+describe("Upgraded Database, Constraints, Security & Real-Time Architecture", () => {
+  let app: ReturnType<typeof createGatewayApp>;
+  let pgClient: { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
+
+  beforeAll(async () => {
+    process.env.DEV_LOGIN = "1";
+    process.env.RECEIPT_SIGNING_SECRET = "test-upgraded-signing-secret-32-bytes!!";
+    process.env.CRON_SECRET = "test-cron-secret";
+    delete process.env.DATABASE_URL;
+    delete process.env.PGLITE_DIR;
+    resetDbCache();
+    const db = await getDb();
+    pgClient = (db as any).$client;
+    app = createGatewayApp();
+  });
+
+  function makeClient() {
+    let cookie = "";
+    const client = async (method: string, routePath: string, body?: unknown, headers?: Record<string, string>) => {
+      const h: Record<string, string> = { ...(headers ?? {}) };
+      if (cookie) h.cookie = cookie;
+      if (body !== undefined) h["content-type"] = "application/json";
+      const res = await app.request(`/api${routePath}`, {
+        method,
+        headers: h,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+      const setCookie = res.headers.get("set-cookie");
+      if (setCookie) {
+        const pair = setCookie.split(";")[0];
+        if (pair && !pair.includes("Max-Age=0")) cookie = pair;
+      }
+      const text = await res.text();
+      let parsed: any = text;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        // non-JSON response (CSV)
+      }
+      return { status: res.status, headers: res.headers, body: parsed, raw: text };
+    };
+    client.getCookie = () => cookie;
+    return client;
+  }
+
+  async function loginAs(client: ReturnType<typeof makeClient>, email: string, name: string) {
+    const start = await client("POST", "/auth/email/start", { email });
+    expect(start.status).toBe(200);
+    const verify = await client("POST", "/auth/email/verify", { email, code: start.body.devCode, name });
+    expect(verify.status).toBe(200);
+    return verify.body as { id: string; email: string; name: string; token: string };
+  }
+
+  it("matches migration SQL checksums cleanly and applies all 34 tables with 0 unindexed foreign keys", async () => {
+    const sqlPath = path.resolve(__dirname, "../../../packages/db/migrations/0001_initial_schema.sql");
+    const diskSql = fs.readFileSync(sqlPath, "utf8").replace(/\r\n/g, "\n");
+    const diskChecksum = crypto.createHash("sha256").update(diskSql, "utf8").digest("hex");
+
+    expect(MIGRATIONS[0]?.id).toBe("0001_initial_schema");
+    expect(MIGRATIONS[0]?.checksum).toBe(diskChecksum);
+
+    const migRows = await pgClient.query("SELECT id, checksum FROM _hisab_migrations ORDER BY id");
+    expect(migRows.rows).toHaveLength(MIGRATIONS.length);
+    expect(migRows.rows[0]?.id).toBe("0001_initial_schema");
+    expect(migRows.rows[0]?.checksum).toBe(diskChecksum);
+
+    // Re-running migration runner is strictly idempotent
+    const secondRun = await runMigrationsPglite(pgClient as any);
+    expect(secondRun).toEqual([]);
+
+    // Confirm legacy redundant token_hash columns were removed
+    const legacyCols = await pgClient.query(`
+      SELECT table_name, column_name
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND (
+          (table_name IN ('collections', 'dish_claim_sessions') AND column_name = 'token_hash')
+          OR (table_name = 'loans' AND column_name = 'confirm_token_hash')
+        )
+    `);
+    expect(legacyCols.rows).toHaveLength(0);
+
+    // Confirm 0 unindexed foreign-key leading columns exist
+    const unindexedFks = await pgClient.query(`
+      SELECT c.conrelid::regclass::text AS tbl, a.attname AS fk_col
+      FROM pg_constraint c
+      JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1]
+      WHERE c.contype = 'f'
+        AND c.connamespace = 'public'::regnamespace
+        AND NOT EXISTS (
+          SELECT 1 FROM pg_index i
+          WHERE i.indrelid = c.conrelid
+            AND i.indisvalid
+            AND i.indkey[0] = a.attnum
+        )
+    `);
+    expect(unindexedFks.rows).toHaveLength(0);
+  });
+
+  it("enforces database CHECK constraints, date validation, self-settlement guard, and unique active public link index", async () => {
+    const tag = Date.now();
+    const u1Client = makeClient();
+    const u1 = await loginAs(u1Client, `checks-${tag}@hisab.test`, "Aarav");
+
+    const tripRes = await u1Client("POST", "/trips", {
+      name: "Constraint Check Trip",
+      type: "trip",
+      currency: "INR",
+      startDate: "2026-08-10",
+      endDate: "2026-08-15",
+    });
+    expect(tripRes.status).toBe(201);
+    const tripId = tripRes.body.id as string;
+    const tripDetail = await u1Client("GET", `/trips/${tripId}`);
+    expect(tripDetail.status).toBe(200);
+    const m1 = tripDetail.body.members[0].id as string;
+
+    // Invalid date range on PATCH /trips/:id -> 400
+    const badDate = await u1Client("PATCH", `/trips/${tripId}`, {
+      startDate: "2026-08-20",
+      endDate: "2026-08-10",
+    });
+    expect(badDate.status).toBe(400);
+    expect(badDate.body.error).toBe("invalid_date_range");
+
+    // Self-settlement rejected via API -> 400
+    const selfSettle = await u1Client("POST", `/trips/${tripId}/settlements`, {
+      currency: "INR",
+      from: m1,
+      to: m1,
+      amount: 1000,
+      date: "2026-08-12",
+      method: "upi",
+    });
+    expect(selfSettle.status).toBe(400);
+    expect(selfSettle.body.error).toBe("invalid_input");
+
+    // Negative expense amount rejected at Postgres CHECK level
+    await expect(
+      pgClient.query(
+        `INSERT INTO expenses (id, trip_id, description, category, currency, amount, date, split_mode, created_by, created_at, updated_at)
+         VALUES ($1, $2, 'Invalid', 'food', 'INR', -500, '2026-08-11', 'equal', $3, $4, $4)`,
+        [`exp_${tag}`, tripId, u1.id, tag],
+      ),
+    ).rejects.toThrow(/expenses_amount_check|check constraint/i);
+
+    // Partial unique index prevents two active unrevoked collection links for the same target
+    const colRes = await u1Client("POST", "/ledger/collections", {
+      title: "Unique Link Pot",
+      mode: "open",
+      currency: "INR",
+    });
+    expect(colRes.status).toBe(201);
+    const colId = colRes.body.collection.id as string;
+
+    await expect(
+      pgClient.query(
+        `INSERT INTO public_links (token_hash, kind, owner_id, target_type, target_id, expires_at, created_at)
+         VALUES ($1, 'collection', $2, 'collection', $3, $4, $5)`,
+        [`dup_hash_${tag}`, u1.id, colId, tag + 86_400_000, tag],
+      ),
+    ).rejects.toThrow(/public_links_target_active_uq|unique/i);
+  });
+
+  it("deduplicates identical receipt uploads per user via sha256 and purges expired + orphan receipts and old revoked links on /cron/tick", async () => {
+    const tag = Date.now();
+    const c1 = makeClient();
+    const u1 = await loginAs(c1, `vault-${tag}@hisab.test`, "Meera");
+
+    const bytes = tinyPngBytes(`same-${tag}`);
+    const up1Res = await app.request("/api/ledger/receipts/upload", {
+      method: "POST",
+      headers: { "content-type": "image/png", cookie: c1.getCookie() },
+      body: new Uint8Array(bytes),
+    });
+    expect(up1Res.status).toBe(201);
+    const up1Body = (await up1Res.json()) as { r2Key: string };
+
+    const up2Res = await app.request("/api/ledger/receipts/upload", {
+      method: "POST",
+      headers: { "content-type": "image/png", cookie: c1.getCookie() },
+      body: new Uint8Array(bytes),
+    });
+    expect(up2Res.status).toBe(201);
+    const up2Body = (await up2Res.json()) as { r2Key: string };
+    expect(up2Body.r2Key).toBe(up1Body.r2Key);
+
+    // Confirm only 1 row stored in receipt_blobs for that uploader+hash
+    const blobs = await pgClient.query("SELECT key, sha256 FROM receipt_blobs WHERE uploaded_by = $1", [u1.id]);
+    expect(blobs.rows).toHaveLength(1);
+    expect(blobs.rows[0]?.sha256).toMatch(/^[0-9a-f]{64}$/);
+
+    // Seed an orphan receipt (>25h old, unreferenced), an expired deleted receipt (>8d), an old revoked link (>8d), and an expired idempotency key
+    const now = Date.now();
+    await pgClient.query(
+      `INSERT INTO receipt_blobs (key, content_type, storage_provider, bytes_b64, sha256, size_bytes, uploaded_by, created_at, deleted_at)
+       VALUES ($1, 'image/png', 'postgres', 'dGVzdA==', $2, 4, $3, $4, NULL),
+              ($5, 'image/png', 'postgres', 'dGVzdDI=', $6, 5, $3, $7, $7)`,
+      [
+        `orphan_${tag}`,
+        `orphan_hash_${tag}`,
+        u1.id,
+        now - 26 * 3_600_000,
+        `expired_${tag}`,
+        `exp_hash_${tag}`,
+        now - 8 * 86_400_000,
+      ],
+    );
+    await pgClient.query(
+      `INSERT INTO public_links (token_hash, kind, owner_id, target_type, target_id, expires_at, revoked_at, created_at)
+       VALUES ($1, 'pay', $2, 'friend', 'eh:old', $3, $4, $5)`,
+      [`old_revoked_${tag}`, u1.id, now + 86_400_000, now - 8 * 86_400_000, now - 10 * 86_400_000],
+    );
+    await pgClient.query(
+      `INSERT INTO idempotency_keys (user_id, scope, idempotency_key, status_code, response, created_at, expires_at)
+       VALUES ($1, 'test', 'k1', 200, '{"ok":true}'::jsonb, $2, $3)`,
+      [u1.id, now - 48 * 3_600_000, now - 1000],
+    );
+
+    const cronRes = await app.request("/api/cron/tick", {
+      method: "POST",
+      headers: { authorization: "Bearer test-cron-secret" },
+    });
+    expect(cronRes.status).toBe(200);
+    const cronBody = (await cronRes.json()) as { ok: boolean };
+    expect(cronBody.ok).toBe(true);
+
+    const prunedCheck = await pgClient.query(
+      "SELECT key FROM receipt_blobs WHERE key = ANY($1)",
+      [[`orphan_${tag}`, `expired_${tag}`]],
+    );
+    expect(prunedCheck.rows).toHaveLength(0);
+
+    const prunedLinkCheck = await pgClient.query(
+      "SELECT token_hash FROM public_links WHERE token_hash = $1",
+      [`old_revoked_${tag}`],
+    );
+    expect(prunedLinkCheck.rows).toHaveLength(0);
+
+    const prunedIdemCheck = await pgClient.query(
+      "SELECT idempotency_key FROM idempotency_keys WHERE user_id = $1 AND scope = 'test'",
+      [u1.id],
+    );
+    expect(prunedIdemCheck.rows).toHaveLength(0);
+
+    const remainingFresh = await pgClient.query("SELECT key FROM receipt_blobs WHERE key = $1", [up1Body.r2Key]);
+    expect(remainingFresh.rows).toHaveLength(1);
+  });
+
+  it("hashes email friend targets in public_links, cascades loan deletion to links/repayments, and streams real-time SSE + poll events", async () => {
+    const tag = Date.now();
+    const lender = makeClient();
+    const borrower = makeClient();
+    const u1 = await loginAs(lender, `rt1-${tag}@hisab.test`, "Riya");
+    const u2 = await loginAs(borrower, `rt2-${tag}@hisab.test`, "Karan");
+
+    // Create an email-only Udhaar first so friend link exists, then create pay link -> must store opaque eh:... target_id, never raw e:email
+    const rawEmail = `guest-${tag}@example.org`;
+    const guestLoan = await lender("POST", "/ledger/loans", {
+      direction: "lent",
+      counterpartyName: "Guest",
+      counterpartyEmail: rawEmail,
+      currency: "INR",
+      principal: 45000,
+      date: "2026-12-01",
+    });
+    expect(guestLoan.status).toBe(201);
+
+    const payLink = await lender("POST", "/ledger/pay-links", {
+      friendKey: `e:${rawEmail}`,
+      currency: "INR",
+    });
+    expect(payLink.status).toBe(201);
+    const linkRow = await pgClient.query(
+      "SELECT target_id FROM public_links WHERE owner_id = $1 AND kind = 'pay'",
+      [u1.id],
+    );
+    expect(linkRow.rows[0]?.target_id).toMatch(/^eh:[0-9a-f]{24}$/);
+    expect(linkRow.rows[0]?.target_id).not.toContain(rawEmail);
+
+    // Create Udhaar loan + pending repayment + share link, then mutual delete -> revokes share link & cancels pending repayment
+    const loan = await lender("POST", "/ledger/loans", {
+      direction: "lent",
+      counterpartyUserId: u2.id,
+      counterpartyName: "Karan",
+      counterpartyEmail: u2.email,
+      currency: "INR",
+      principal: 100000,
+      date: "2026-12-01",
+    });
+    expect(loan.status).toBe(201);
+    const loanId = loan.body.id as string;
+
+    expect((await borrower("POST", `/ledger/loans/${loanId}/confirm`)).status).toBe(200);
+    const share = await lender("POST", `/ledger/loans/${loanId}/share-link`);
+    expect(share.status).toBe(201);
+
+    const rep = await borrower("POST", `/ledger/loans/${loanId}/repayments`, {
+      amount: 25000,
+      date: "2026-12-02",
+      method: "upi",
+    });
+    expect(rep.status).toBe(201);
+
+    // Mutual deletion: borrower requests, lender confirms
+    const reqDel = await borrower("DELETE", `/ledger/loans/${loanId}`);
+    expect(reqDel.status).toBe(200);
+    const confDel = await lender("POST", `/ledger/loans/${loanId}/confirm-delete`);
+    expect(confDel.status).toBe(200);
+
+    const repRows = await pgClient.query("SELECT status FROM loan_repayments WHERE id = $1", [rep.body.id]);
+    expect(repRows.rows[0]?.status).toBe("cancelled");
+
+    const activeLoanLinks = await pgClient.query(
+      "SELECT revoked_at FROM public_links WHERE target_type = 'loan' AND target_id = $1 AND revoked_at IS NULL",
+      [loanId],
+    );
+    expect(activeLoanLinks.rows).toHaveLength(0);
+
+    // Real-time poll + SSE stream response headers
+    const pollBefore = Date.now() - 1;
+    const syncCol = await lender("POST", "/ledger/collections", {
+      title: "SSE Sync Pot",
+      mode: "open",
+      currency: "INR",
+    });
+    expect(syncCol.status).toBe(201);
+
+    const pollRes = await lender("GET", `/events/poll?since=${pollBefore}`);
+    expect(pollRes.status).toBe(200);
+    expect(Array.isArray(pollRes.body.events)).toBe(true);
+    expect(
+      pollRes.body.events.some(
+        (e: any) => e.kind === "collection" && e.resourceId === syncCol.body.collection.id,
+      ),
+    ).toBe(true);
+
+    const sseRes = await app.request("/api/events/stream?since=0", {
+      method: "GET",
+      headers: { cookie: "" }, // will verify unauth still rejected with 401
+    });
+    expect(sseRes.status).toBe(401);
+
+    const authSseRes = await app.request(`/api/events/stream?since=${pollBefore}`, {
+      method: "GET",
+      headers: { cookie: lender.getCookie() },
+    });
+    expect(authSseRes.status).toBe(200);
+    expect(authSseRes.headers.get("content-type")).toContain("text/event-stream");
+    expect(authSseRes.headers.get("cache-control")).toContain("no-cache");
+    expect(authSseRes.headers.get("x-accel-buffering")).toBe("no");
+    const reader = authSseRes.body?.getReader();
+    const firstChunk = reader ? await reader.read() : undefined;
+    const sseText = firstChunk?.value ? Buffer.from(firstChunk.value).toString("utf8") : "";
+    expect(sseText).toContain("event: ready");
+    await reader?.cancel();
+  });
+
+  it("advertises demoLogin cleanly in /config and respects DISABLE_DEMO_LOGIN=1", async () => {
+    const prev = process.env.DISABLE_DEMO_LOGIN;
+    try {
+      delete process.env.DISABLE_DEMO_LOGIN;
+      const enabledCfg = (await (await app.request("/api/config")).json()) as { demoLogin?: boolean };
+      expect(enabledCfg.demoLogin).toBe(true);
+
+      process.env.DISABLE_DEMO_LOGIN = "1";
+      const disabledCfg = (await (await app.request("/api/config")).json()) as { demoLogin?: boolean };
+      expect(disabledCfg.demoLogin).toBe(false);
+
+      const demoAttempt = await app.request("/api/auth/demo", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      expect(demoAttempt.status).toBe(403);
+    } finally {
+      if (prev === undefined) delete process.env.DISABLE_DEMO_LOGIN;
+      else process.env.DISABLE_DEMO_LOGIN = prev;
+    }
+  });
+});

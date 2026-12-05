@@ -6,7 +6,7 @@ import {
   type ExpenseInput,
   type Member,
 } from "@hisab/contracts";
-import { activity, expenses, expenseShares, getDb, settlements, tripMembers, trips, users } from "@hisab/db";
+import { activity, expenses, expenseShares, getDb, receiptBlobs, settlements, tripMembers, trips, users } from "@hisab/db";
 import { processNotificationEvent } from "@hisab/notify-svc";
 import { ApiError, attachErrorHandler, newId, publishSyncEvent, readBody, requireUserId, type ServiceEnv } from "@hisab/service-kit";
 import { loadTripForUser, loadTripMembers } from "@hisab/trip-svc";
@@ -264,11 +264,13 @@ export function createLedgerApp() {
         data,
         createdAt: now,
       });
+      if (existing.receiptKey && existing.receiptKey !== nextReceiptKey) {
+        await tx.update(receiptBlobs).set({ deletedAt: now }).where(eq(receiptBlobs.key, existing.receiptKey));
+      }
+      if (nextReceiptKey && nextReceiptKey !== existing.receiptKey) {
+        await tx.update(receiptBlobs).set({ deletedAt: null }).where(eq(receiptBlobs.key, nextReceiptKey));
+      }
     });
-
-    if (existing.receiptKey && existing.receiptKey !== nextReceiptKey) {
-      void softDeleteReceiptForExpense(existing.receiptKey).catch(() => {});
-    }
 
     void processNotificationEvent({
       activityId: actId,
@@ -318,10 +320,10 @@ export function createLedgerApp() {
         data,
         createdAt: now,
       });
+      if (existing.receiptKey) {
+        await tx.update(receiptBlobs).set({ deletedAt: now }).where(eq(receiptBlobs.key, existing.receiptKey));
+      }
     });
-    if (existing.receiptKey) {
-      await softDeleteReceiptForExpense(existing.receiptKey);
-    }
 
     void processNotificationEvent({
       activityId: actId,
@@ -346,7 +348,7 @@ export function createLedgerApp() {
     const body = await readBody(c, settlementInputSchema);
     const from = members.find((m) => m.id === body.from);
     const to = members.find((m) => m.id === body.to);
-    if (!from || !to) throw new ApiError(400, "invalid_input");
+    if (!from || !to || from.id === to.id) throw new ApiError(400, "invalid_input");
 
     const idem = await runWithIdempotency(body.idempotencyKey, userId, `settlement_create_${g.id}`, async () => {
       const db = await getDb();
@@ -418,7 +420,7 @@ export function createLedgerApp() {
     const body = await readBody(c, settlementInputSchema);
     const from = members.find((m) => m.id === body.from);
     const to = members.find((m) => m.id === body.to);
-    if (!from || !to) throw new ApiError(400, "invalid_input");
+    if (!from || !to || from.id === to.id) throw new ApiError(400, "invalid_input");
 
     await db
       .update(settlements)
@@ -575,8 +577,12 @@ export function createLedgerApp() {
     }
     if (act.type === "expense_deleted" && act.data.expenseId) {
       const exp = (await db.select({ receiptKey: expenses.receiptKey }).from(expenses).where(eq(expenses.id, act.data.expenseId)))[0];
-      await db.update(expenses).set({ deletedAt: null }).where(eq(expenses.id, act.data.expenseId));
-      if (exp?.receiptKey) await restoreReceiptForExpense(exp.receiptKey);
+      await db.transaction(async (tx) => {
+        await tx.update(expenses).set({ deletedAt: null }).where(eq(expenses.id, act.data.expenseId!));
+        if (exp?.receiptKey) {
+          await tx.update(receiptBlobs).set({ deletedAt: null }).where(eq(receiptBlobs.key, exp.receiptKey));
+        }
+      });
       return c.json({ ok: true, type: act.type, id: act.data.expenseId });
     }
     if (act.type === "payment_deleted" && act.data.paymentId) {
