@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from "react-router";
 import { ErrorBoundary, GlobalSnackbarHost, LoadError, Loading, showSnackbar } from "./components/feedback";
+import { FirstRunOnboarding } from "./components/FirstRunOnboarding";
 import "./index.css";
 import { Account } from "./screens/Account";
 import { Activity } from "./screens/Activity";
@@ -71,7 +72,12 @@ function RequireAuth() {
     const isHome = next === "/" || next.startsWith("/account");
     return <Navigate to={isHome ? "/login" : `/login?next=${encodeURIComponent(next)}`} replace />;
   }
-  return <Outlet />;
+  return (
+    <>
+      <Outlet />
+      <FirstRunOnboarding />
+    </>
+  );
 }
 
 createRoot(document.getElementById("root")!).render(

@@ -82,6 +82,7 @@ export interface User {
   notifyGroup: boolean;
   notifyExpense: boolean;
   notifyPayment: boolean;
+  hasSeenTour?: boolean;
 }
 
 export interface AppConfig {

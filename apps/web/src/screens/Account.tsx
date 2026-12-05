@@ -25,10 +25,12 @@ import {
   PulseIcon,
   QrCodeIcon,
   SignOutIcon,
+  SparkleIcon,
   TrashIcon,
   UploadSimpleIcon,
   XIcon,
 } from "@phosphor-icons/react";
+import { clearLocalOnboardingForReplay } from "../components/FirstRunOnboarding";
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useNavigate } from "react-router";
@@ -226,6 +228,25 @@ export function Account() {
                   count: (publicLinks.data ?? []).filter((l) => !l.revokedAt && l.expiresAt >= Date.now()).length,
                 })}
               </span>
+            </span>
+          </span>
+          <CaretRightIcon size={16} className="text-muted" />
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            clearLocalOnboardingForReplay(me.id);
+            navigate("/?tour=1");
+          }}
+          className="flex w-full items-center justify-between px-4 py-3.5 text-left transition hover:bg-canvas/60"
+        >
+          <span className="flex items-center gap-3">
+            <span className="inline-flex size-9 items-center justify-center rounded-md border border-line bg-canvas text-saffron-400">
+              <SparkleIcon size={18} weight="duotone" />
+            </span>
+            <span>
+              <span className="block font-bold text-ink">{t("finalSpec.accountExtra.replayTourTitle")}</span>
+              <span className="block text-xs text-muted">{t("finalSpec.accountExtra.replayTourDesc")}</span>
             </span>
           </span>
           <CaretRightIcon size={16} className="text-muted" />
@@ -508,6 +529,25 @@ export function Account() {
             <span>
               <span className="block font-bold text-ink">{t("finalSpec.accountExtra.exportDataTitle")}</span>
               <span className="block text-xs text-muted">{t("finalSpec.accountExtra.exportDataDesc")}</span>
+            </span>
+          </span>
+          <CaretRightIcon size={16} className="text-muted" />
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            clearLocalOnboardingForReplay(me.id);
+            navigate("/?tour=1");
+          }}
+          className="flex w-full items-center justify-between px-4 py-3.5 text-left transition hover:bg-canvas/60"
+        >
+          <span className="flex items-center gap-3">
+            <span className="inline-flex size-9 items-center justify-center rounded-md border border-line bg-canvas text-saffron-400">
+              <SparkleIcon size={18} weight="duotone" />
+            </span>
+            <span>
+              <span className="block font-bold text-ink">{t("finalSpec.accountExtra.replayTourTitle")}</span>
+              <span className="block text-xs text-muted">{t("finalSpec.accountExtra.replayTourDesc")}</span>
             </span>
           </span>
           <CaretRightIcon size={16} className="text-muted" />

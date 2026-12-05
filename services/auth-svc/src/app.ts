@@ -44,6 +44,7 @@ export function toUser(row: typeof users.$inferSelect): User {
     notifyGroup: row.notifyGroup,
     notifyExpense: row.notifyExpense,
     notifyPayment: row.notifyPayment,
+    hasSeenTour: Boolean(row.hasSeenTour),
   };
 }
 
@@ -506,6 +507,7 @@ export function createAuthApp() {
       notifyGroup: typeof body.notifyGroup === "boolean" ? body.notifyGroup : u.notifyGroup,
       notifyExpense: typeof body.notifyExpense === "boolean" ? body.notifyExpense : u.notifyExpense,
       notifyPayment: typeof body.notifyPayment === "boolean" ? body.notifyPayment : u.notifyPayment,
+      hasSeenTour: typeof body.hasSeenTour === "boolean" ? body.hasSeenTour : u.hasSeenTour,
     };
     await db.transaction(async (tx) => {
       await tx.update(users).set(patch).where(eq(users.id, u.id));

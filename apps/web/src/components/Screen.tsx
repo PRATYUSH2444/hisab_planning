@@ -10,7 +10,7 @@ import {
   UsersThreeIcon,
   type Icon,
 } from "@phosphor-icons/react";
-import { useState, type ReactNode } from "react";
+import { useState, type HTMLAttributes, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { NavLink, useNavigate } from "react-router";
 import { cn } from "../lib/format";
@@ -128,6 +128,7 @@ export function Screen({
           <div className="mx-auto flex max-w-lg justify-end px-4">
             <button
               type="button"
+              data-tour="quick-add"
               onClick={() => setQuickAddOpen(true)}
               aria-label={t("nav.quickAdd")}
               className="pointer-events-auto inline-flex h-11 items-center gap-2 rounded-md border border-ink bg-ink pl-2 pr-4 text-sm font-bold text-canvas shadow-float transition hover:opacity-95 active:scale-[0.98]"
@@ -155,6 +156,7 @@ export function Screen({
                 <NavLink
                   to={to}
                   end={to === "/"}
+                  data-tour={key === "friends" ? "friends-tab" : key === "account" ? "account-tab" : undefined}
                   className={({ isActive }) =>
                     cn(
                       "relative flex h-full flex-col items-center justify-center gap-1 text-[11px] font-semibold transition-colors",
@@ -219,6 +221,10 @@ export function SectionTitle({ children, aside }: { children: ReactNode; aside?:
   );
 }
 
-export function Card({ children, className }: { children: ReactNode; className?: string }) {
-  return <div className={cn("rounded-card border border-line bg-surface shadow-card", className)}>{children}</div>;
+export function Card({ children, className, ...rest }: HTMLAttributes<HTMLDivElement>) {
+  return (
+    <div {...rest} className={cn("rounded-card border border-line bg-surface shadow-card", className)}>
+      {children}
+    </div>
+  );
 }

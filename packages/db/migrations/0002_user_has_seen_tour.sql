@@ -1,0 +1,3 @@
+-- Add persistent first-run onboarding state per user
+ALTER TABLE users
+  ADD COLUMN IF NOT EXISTS has_seen_tour BOOLEAN NOT NULL DEFAULT false;

@@ -109,6 +109,15 @@ export function Home() {
     } catch {}
   };
 
+  useEffect(() => {
+    const onSetMode = (e: Event) => {
+      const next = (e as CustomEvent<"chhota" | "bada">).detail;
+      if (next === "chhota" || next === "bada") switchMode(next);
+    };
+    window.addEventListener("hisab:set-mode", onSetMode);
+    return () => window.removeEventListener("hisab:set-mode", onSetMode);
+  }, []);
+
   const owed: Record<string, number> = {};
   const owe: Record<string, number> = {};
   if (friendLedgers.data) {
@@ -223,7 +232,7 @@ export function Home() {
         </Link>
       </div>
 
-      <div className="mt-3">
+      <div className="mt-3" data-tour="mode-switch">
         <Segmented
           label="Hisab mode"
           value={mode}
@@ -236,7 +245,10 @@ export function Home() {
       </div>
 
       {/* Inverted Obsidian Balance Hero Card */}
-      <div className="relative mt-4 overflow-hidden rounded-card border border-zinc-800 bg-[#0b0b0e] p-5 text-white shadow-float dark:border-line dark:bg-surface dark:shadow-card">
+      <div
+        data-tour="balance-hero"
+        className="relative mt-4 overflow-hidden rounded-card border border-zinc-800 bg-[#0b0b0e] p-5 text-white shadow-float dark:border-line dark:bg-surface dark:shadow-card"
+      >
         <div
           aria-hidden="true"
           className="pointer-events-none absolute -left-10 -top-12 size-44 rounded-full bg-saffron-400/[0.06] blur-2xl"
@@ -455,7 +467,7 @@ export function Home() {
               const totalRep = rep.entries.reduce((s, e) => s + e.amountMinor, 0);
               const namesLabel = rep.entries.map((e) => firstName(e.friendName)).join(", ");
               return (
-                <Card className="space-y-3 p-4">
+                <Card data-tour="quick-tab" className="space-y-3 p-4">
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex min-w-0 items-center gap-3">
                       <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-saffron-400 text-zinc-950">
@@ -499,7 +511,7 @@ export function Home() {
                 </Card>
               );
             })() : (
-              <Card className="p-4">
+              <Card data-tour="quick-tab" className="p-4">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex min-w-0 items-center gap-3">
                     <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-saffron-400 text-zinc-950">

@@ -55,6 +55,7 @@ export const users = pgTable(
     notifyGroup: boolean("notify_group").notNull().default(true),
     notifyExpense: boolean("notify_expense").notNull().default(true),
     notifyPayment: boolean("notify_payment").notNull().default(true),
+    hasSeenTour: boolean("has_seen_tour").notNull().default(false),
     createdAt: bigint("created_at", { mode: "number" }).notNull(),
   },
   (t) => [

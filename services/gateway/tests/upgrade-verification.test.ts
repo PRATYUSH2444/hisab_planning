@@ -74,13 +74,23 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     const diskSql = fs.readFileSync(sqlPath, "utf8").replace(/\r\n/g, "\n");
     const diskChecksum = crypto.createHash("sha256").update(diskSql, "utf8").digest("hex");
 
+    expect(MIGRATIONS).toHaveLength(2);
     expect(MIGRATIONS[0]?.id).toBe("0001_initial_schema");
     expect(MIGRATIONS[0]?.checksum).toBe(diskChecksum);
+
+    const diskSql2 = fs
+      .readFileSync(path.resolve(__dirname, "../../../packages/db/migrations/0002_user_has_seen_tour.sql"), "utf8")
+      .replace(/\r\n/g, "\n");
+    const diskChecksum2 = crypto.createHash("sha256").update(diskSql2, "utf8").digest("hex");
+    expect(MIGRATIONS[1]?.id).toBe("0002_user_has_seen_tour");
+    expect(MIGRATIONS[1]?.checksum).toBe(diskChecksum2);
 
     const migRows = await pgClient.query("SELECT id, checksum FROM _hisab_migrations ORDER BY id");
     expect(migRows.rows).toHaveLength(MIGRATIONS.length);
     expect(migRows.rows[0]?.id).toBe("0001_initial_schema");
     expect(migRows.rows[0]?.checksum).toBe(diskChecksum);
+    expect(migRows.rows[1]?.id).toBe("0002_user_has_seen_tour");
+    expect(migRows.rows[1]?.checksum).toBe(diskChecksum2);
 
     // Re-running migration runner is strictly idempotent
     const secondRun = await runMigrationsPglite(pgClient as any);
@@ -395,5 +405,24 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
       if (prev === undefined) delete process.env.DISABLE_DEMO_LOGIN;
       else process.env.DISABLE_DEMO_LOGIN = prev;
     }
+  });
+
+  it("tracks hasSeenTour on first registration/login and persists PATCH /me completion", async () => {
+    const tag = Date.now();
+    const freshClient = makeClient();
+    const user = await loginAs(freshClient, `onboard-${tag}@hisab.test`, "Kavya");
+    expect((user as any).hasSeenTour).toBe(false);
+
+    const sessBefore = await freshClient("GET", "/auth/session");
+    expect(sessBefore.status).toBe(200);
+    expect(sessBefore.body.user.hasSeenTour).toBe(false);
+
+    const patched = await freshClient("PATCH", "/me", { hasSeenTour: true });
+    expect(patched.status).toBe(200);
+    expect(patched.body.hasSeenTour).toBe(true);
+
+    const sessAfter = await freshClient("GET", "/auth/session");
+    expect(sessAfter.status).toBe(200);
+    expect(sessAfter.body.user.hasSeenTour).toBe(true);
   });
 });
