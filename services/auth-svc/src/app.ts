@@ -1,7 +1,7 @@
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { LANGS, PAYMENT_RAILS, type AppConfig, type Lang, type PaymentRail, type User } from "@hisab/contracts";
 import { isCurrency } from "@hisab/core";
-import { emailOtps, getDb, publicLinks, receiptBlobs, sessions, tripMembers, userContacts, users } from "@hisab/db";
+import { emailOtps, friendRequests, getDb, publicLinks, receiptBlobs, sessions, tripMembers, userContacts, users } from "@hisab/db";
 import { emailConfigured, sendLoginCode } from "@hisab/notify-svc";
 import {
   ApiError,
@@ -9,12 +9,13 @@ import {
   cacheIncr,
   clientIpFromReq,
   newId,
+  publishSyncEvent,
   readRawJson,
   requireUserId,
   sha256,
   type ServiceEnv,
 } from "@hisab/service-kit";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { createRemoteJWKSet, jwtVerify } from "jose";
@@ -68,10 +69,11 @@ function verifyPassword(password: string, stored: string): boolean {
 }
 
 async function claimOpenSeats(db: Awaited<ReturnType<typeof getDb>>, user: typeof users.$inferSelect) {
+  const emailLower = user.email.trim().toLowerCase();
   const openSeats = await db
     .select()
     .from(tripMembers)
-    .where(and(isNull(tripMembers.userId), eq(tripMembers.email, user.email)));
+    .where(and(isNull(tripMembers.userId), sql`LOWER(${tripMembers.email}) = ${emailLower}`));
   for (const seat of openSeats) {
     const existing = await db
       .select()
@@ -80,6 +82,18 @@ async function claimOpenSeats(db: Awaited<ReturnType<typeof getDb>>, user: typeo
     if (existing.length === 0) {
       await db.update(tripMembers).set({ userId: user.id }).where(eq(tripMembers.id, seat.id));
     }
+  }
+
+  // Link any pending/previous friend requests addressed to this email to the signed-in user
+  const now = Date.now();
+  const claimedRequests = await db
+    .update(friendRequests)
+    .set({ recipientUserId: user.id, updatedAt: now })
+    .where(and(isNull(friendRequests.recipientUserId), eq(friendRequests.recipientEmail, emailLower)))
+    .returning();
+  if (claimedRequests.length > 0) {
+    publishSyncEvent([user.id], { kind: "friend", action: "FRIEND_REQUEST_LINKED" });
+    publishSyncEvent([user.id], { kind: "today", action: "FRIEND_REQUEST_LINKED" });
   }
 }
 

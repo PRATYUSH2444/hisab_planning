@@ -13,6 +13,7 @@ import { loadTripForUser, loadTripMembers } from "@hisab/trip-svc";
 import { and, desc, eq, inArray, isNotNull, isNull, lt } from "drizzle-orm";
 import { Hono } from "hono";
 import { mountFinalFeaturesRoutes } from "./finalFeatures";
+import { mountFriendInviteRoutes } from "./friendInvites";
 import { mountFriendMoneyRoutes, runWithIdempotency } from "./friendMoney";
 import { emitFriendBalanceUpdated, mountPeopleRoutes } from "./peopleRoutes";
 import { mountPhase5Routes } from "./phase5";
@@ -592,6 +593,7 @@ export function createLedgerApp() {
     throw new ApiError(400, "cannot_revert");
   });
 
+  mountFriendInviteRoutes(app);
   mountFriendMoneyRoutes(app);
   mountQuickTabRoutes(app);
   mountPeopleRoutes(app);

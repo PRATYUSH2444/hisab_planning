@@ -1,10 +1,12 @@
 import {
+  useAcceptFriendRequest,
   useActivity,
   useCollections,
   useConfirmCollectionContribution,
   useConfirmLoan,
   useConfirmPayClaim,
   useConfirmRepayment,
+  useDeclineFriendRequest,
   useFriendLedgers,
   useLoans,
   useRejectLoan,
@@ -297,9 +299,13 @@ export function NotificationsSheet({ open, onClose }: { open: boolean; onClose: 
   const rejectLoan = useRejectLoan();
   const confirmRepayment = useConfirmRepayment();
   const rejectRepayment = useRejectRepayment();
+  const acceptFriend = useAcceptFriendRequest();
+  const declineFriend = useDeclineFriendRequest();
 
   const items = today.data ?? [];
   const mutError =
+    acceptFriend.error ??
+    declineFriend.error ??
     confirmClaim.error ??
     rejectClaim.error ??
     confirmLoan.error ??
@@ -363,7 +369,26 @@ export function NotificationsSheet({ open, onClose }: { open: boolean; onClose: 
                     <p className="truncate text-sm font-bold text-ink">{item.title}</p>
                     <p className="mt-0.5 truncate text-xs text-muted">{item.subtitle}</p>
                   </Link>
-                  {isClaim && item.claimId ? (
+                  {item.kind === "friend_request_received" && item.requestId ? (
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={declineFriend.isPending}
+                        onClick={() => declineFriend.mutate(item.requestId!)}
+                        className="rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs font-bold text-muted hover:text-owe-600"
+                      >
+                        {t("finalSpec.friendsExtra.declineBtn")}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={acceptFriend.isPending}
+                        onClick={() => acceptFriend.mutate(item.requestId!)}
+                        className="rounded-md bg-ink px-3 py-1.5 text-xs font-bold text-canvas"
+                      >
+                        {t("finalSpec.friendsExtra.acceptBtn")}
+                      </button>
+                    </div>
+                  ) : isClaim && item.claimId ? (
                     <div className="flex shrink-0 items-center gap-1.5">
                       <button
                         type="button"

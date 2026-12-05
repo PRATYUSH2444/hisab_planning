@@ -62,6 +62,7 @@ import {
 import { and, desc, eq, inArray, isNull, lte, or } from "drizzle-orm";
 import type { Hono } from "hono";
 import { loadPublicClaimDetail, loadPublicCollectionDetail } from "./finalFeatures";
+import { loadFriendRequestsFeed } from "./friendInvites";
 import { materializeFixedRecurringForTrips } from "./phase5";
 import {
   ensureCanonicalPublicLink,
@@ -411,11 +412,44 @@ export async function loadViewerFriendContext(viewerUserId: string) {
     }
   }
 
-  const [nudges, claims, contacts] = await Promise.all([
+  const [nudges, claims, contacts, friendReqFeed] = await Promise.all([
     db.select().from(nudgeLogs).where(eq(nudgeLogs.fromUserId, viewerUserId)).orderBy(desc(nudgeLogs.createdAt)),
     db.select().from(payClaims).where(eq(payClaims.toUserId, viewerUserId)).orderBy(desc(payClaims.createdAt)),
     db.select().from(userContacts).where(and(eq(userContacts.userId, viewerUserId), isNull(userContacts.deletedAt))),
+    loadFriendRequestsFeed(db, viewerUserId),
   ]);
+
+  const connectionByKey = new Map<
+    string,
+    {
+      status: "connected" | "pending_outgoing" | "pending_incoming" | "declined" | "unlinked";
+      requestId: string | null;
+      inviteUrl: string | null;
+    }
+  >();
+  const phoneByKey = new Map<string, string>();
+
+  for (const r of friendReqFeed.outgoing) {
+    const prev = connectionByKey.get(r.friendKey);
+    if (!prev || r.status === "accepted" || (prev.status !== "connected" && r.status === "pending")) {
+      connectionByKey.set(r.friendKey, {
+        status: r.status === "accepted" ? "connected" : r.status === "pending" ? "pending_outgoing" : "declined",
+        requestId: r.id,
+        inviteUrl: r.inviteUrl,
+      });
+    }
+    if (r.otherPhone && !phoneByKey.has(r.friendKey)) phoneByKey.set(r.friendKey, r.otherPhone);
+  }
+  for (const r of friendReqFeed.incoming) {
+    const prev = connectionByKey.get(r.friendKey);
+    if (!prev || r.status === "accepted" || (prev.status !== "connected" && r.status === "pending")) {
+      connectionByKey.set(r.friendKey, {
+        status: r.status === "accepted" ? "connected" : r.status === "pending" ? "pending_incoming" : "declined",
+        requestId: r.id,
+        inviteUrl: null,
+      });
+    }
+  }
 
   if (contacts.length > 0) {
     const contactEmails = contacts.map((c) => c.email?.toLowerCase()).filter((e): e is string => Boolean(e));
@@ -433,16 +467,25 @@ export async function loadViewerFriendContext(viewerUserId: string) {
     for (const c of contacts) {
       const uid = c.email ? emailToUserId.get(c.email.toLowerCase()) ?? null : null;
       const key = canonicalFriendKey({ userId: uid, email: c.email, name: c.name }, emailToUserId);
-      if (key === `u:${viewerUserId}` || existingKeys.has(key)) continue;
+      if (c.phone && !phoneByKey.has(key)) phoneByKey.set(key, c.phone);
+      const conn = connectionByKey.get(key);
+      if (key === `u:${viewerUserId}`) continue;
+      if (existingKeys.has(key)) {
+        const ex = aggregated.find((f) => f.friendKey === key);
+        if (ex && conn?.status === "pending_outgoing") {
+          ex.name = c.name;
+        }
+        continue;
+      }
       existingKeys.add(key);
       const u = uid ? userById.get(uid) : undefined;
       aggregated.push({
         friendKey: key,
-        name: u?.name ?? c.name,
+        name: conn?.status === "pending_outgoing" ? c.name : (c.name || u?.name || c.name),
         email: u?.email ?? c.email,
         userId: uid,
-        avatar: u?.avatar ?? null,
-        upiId: u?.upiId ?? null,
+        avatar: conn?.status === "pending_outgoing" ? null : (u?.avatar ?? null),
+        upiId: conn?.status === "pending_outgoing" ? null : (u?.upiId ?? null),
         nets: {},
         groupIds: [],
         groups: [],
@@ -451,6 +494,28 @@ export async function loadViewerFriendContext(viewerUserId: string) {
         unconfirmedLoanCount: 0,
       });
     }
+  }
+
+  // Ensure every mutually connected friend (accepted request in either direction) appears even without contacts/history
+  const existingKeysAfterContacts = new Set(aggregated.map((f) => f.friendKey));
+  for (const r of [...friendReqFeed.incoming, ...friendReqFeed.outgoing]) {
+    if (r.status !== "accepted") continue;
+    if (r.friendKey === `u:${viewerUserId}` || existingKeysAfterContacts.has(r.friendKey)) continue;
+    existingKeysAfterContacts.add(r.friendKey);
+    aggregated.push({
+      friendKey: r.friendKey,
+      name: r.otherName,
+      email: r.otherEmail,
+      userId: r.otherUserId,
+      avatar: r.otherAvatar,
+      upiId: null,
+      nets: {},
+      groupIds: [],
+      groups: [],
+      loans: [],
+      confirmedLoanCount: 0,
+      unconfirmedLoanCount: 0,
+    });
   }
 
   const lastNudgeByKey = new Map<string, number>();
@@ -492,6 +557,9 @@ export async function loadViewerFriendContext(viewerUserId: string) {
     eventsByLoan,
     lastNudgeByKey,
     pendingClaimsByKey,
+    connectionByKey,
+    phoneByKey,
+    friendReqFeed,
     nudges,
     claims,
   };
@@ -504,20 +572,27 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
   app.get("/ledger/friends", async (c) => {
     const userId = requireUserId(c);
     const ctx = await loadViewerFriendContext(userId);
-    const items: FriendLedgerItem[] = ctx.aggregated.map((f) => ({
-      friendKey: f.friendKey,
-      name: f.name,
-      email: f.email,
-      userId: f.userId,
-      avatar: f.avatar,
-      upiId: f.upiId,
-      nets: f.nets,
-      groupCount: f.groupIds.length,
-      confirmedLoanCount: f.confirmedLoanCount,
-      unconfirmedLoanCount: f.unconfirmedLoanCount,
-      lastNudgeAt: ctx.lastNudgeByKey.get(f.friendKey) ?? null,
-      pendingClaimsCount: ctx.pendingClaimsByKey.get(f.friendKey)?.length ?? 0,
-    }));
+    const items: FriendLedgerItem[] = ctx.aggregated.map((f) => {
+      const conn = ctx.connectionByKey.get(f.friendKey);
+      return {
+        friendKey: f.friendKey,
+        name: f.name,
+        email: f.email,
+        phone: ctx.phoneByKey.get(f.friendKey) ?? null,
+        userId: f.userId,
+        avatar: f.avatar,
+        upiId: f.upiId,
+        nets: f.nets,
+        groupCount: f.groupIds.length,
+        confirmedLoanCount: f.confirmedLoanCount,
+        unconfirmedLoanCount: f.unconfirmedLoanCount,
+        lastNudgeAt: ctx.lastNudgeByKey.get(f.friendKey) ?? null,
+        pendingClaimsCount: ctx.pendingClaimsByKey.get(f.friendKey)?.length ?? 0,
+        connectionStatus: conn?.status ?? (f.userId ? "connected" : "unlinked"),
+        requestId: conn?.requestId ?? null,
+        inviteUrl: conn?.inviteUrl ?? null,
+      };
+    });
 
     items.sort((a, b) => {
       const aTotal = Object.values(a.nets).reduce((s, v) => s + Math.abs(v), 0);
@@ -536,10 +611,12 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
     if (!f) throw new ApiError(404, "not_found");
 
     const pendingClaims = ctx.pendingClaimsByKey.get(f.friendKey) ?? [];
+    const conn = ctx.connectionByKey.get(f.friendKey);
     const detail: FriendDetail = {
       friendKey: f.friendKey,
       name: f.name,
       email: f.email,
+      phone: ctx.phoneByKey.get(f.friendKey) ?? null,
       userId: f.userId,
       avatar: f.avatar,
       upiId: f.upiId,
@@ -549,6 +626,9 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
       unconfirmedLoanCount: f.unconfirmedLoanCount,
       lastNudgeAt: ctx.lastNudgeByKey.get(f.friendKey) ?? null,
       pendingClaimsCount: pendingClaims.length,
+      connectionStatus: conn?.status ?? (f.userId ? "connected" : "unlinked"),
+      requestId: conn?.requestId ?? null,
+      inviteUrl: conn?.inviteUrl ?? null,
       groups: f.groups,
       loans: f.loans.map((l) => ({
         ...l,
@@ -1756,6 +1836,20 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
           dueDate: b.nextDueDate,
         });
       }
+    }
+
+    // 0. Incoming Friend Requests needing approval ("ping & pong")
+    for (const req of ctx.friendReqFeed.incoming) {
+      if (req.status !== "pending") continue;
+      items.push({
+        id: `freq:${req.id}`,
+        kind: "friend_request_received",
+        priority: 1,
+        title: `${req.otherName} added you as a friend`,
+        subtitle: req.message ? `“${req.message}”` : "Accept to track & settle expenses together",
+        friendKey: req.friendKey,
+        requestId: req.id,
+      });
     }
 
     // 1. Incoming Pay Claims & Chillar Maaf needing confirmation

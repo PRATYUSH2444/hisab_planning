@@ -675,15 +675,16 @@ export function mountPeopleRoutes(app: Hono<ServiceEnv>) {
 
     const outstandingCount = netEntries.filter(([, v]) => v !== 0).length;
     const pendingClaims = ctx.pendingClaimsByKey.get(key) ?? [];
+    const conn = ctx.connectionByKey.get(key);
 
     const summary: PeopleSummary = {
       friendKey: f.friendKey,
-      name: contact?.name || f.name,
+      name: conn?.status === "pending_outgoing" ? (contact?.name || f.name) : (contact?.name || f.name),
       email: contact?.email ?? f.email,
       phone: contact?.phone ?? null,
       userId: f.userId,
-      avatar: f.avatar,
-      upiId: f.upiId,
+      avatar: conn?.status === "pending_outgoing" ? null : f.avatar,
+      upiId: conn?.status === "pending_outgoing" ? null : f.upiId,
       contactId: contact?.id ?? null,
       nets: f.nets,
       primaryCurrency,
@@ -709,6 +710,9 @@ export function mountPeopleRoutes(app: Hono<ServiceEnv>) {
       autoRemindEveryDays: link?.autoRemindEveryDays ?? null,
       baari,
       pendingClaims,
+      connectionStatus: conn?.status ?? (f.userId ? "connected" : "unlinked"),
+      requestId: conn?.requestId ?? null,
+      inviteUrl: conn?.inviteUrl ?? null,
       permissions: {
         canSettle: outstandingCount > 0,
         canNudge: primaryAmountMinor > 0 && nudges7d.length < NUDGE_CAP_7D,

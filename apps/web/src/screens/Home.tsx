@@ -1,12 +1,15 @@
 import {
   getQueuedQuickTabs,
   subscribeOfflineQuickTabs,
+  useAcceptFriendRequest,
   useChillarMaaf,
   useConfirmCollectionContribution,
   useConfirmLoan,
   useConfirmPayClaim,
   useConfirmRepayment,
+  useDeclineFriendRequest,
   useFriendLedgers,
+  useFriendRequests,
   useMySpend,
   usePostRecurringBill,
   useQuickTabSuggestions,
@@ -33,6 +36,7 @@ import {
   PlusIcon,
   ReceiptIcon,
   SparkleIcon,
+  UserPlusIcon,
   WarningCircleIcon,
 } from "@phosphor-icons/react";
 import { useEffect, useMemo, useState } from "react";
@@ -40,7 +44,7 @@ import { useTranslation } from "react-i18next";
 import { Link, useNavigate } from "react-router";
 import { Avatar } from "../components/Avatar";
 import { Button, MetaChip, Segmented, inputClass } from "../components/controls";
-import { EmptyState, LoadError, Loading, Sheet } from "../components/feedback";
+import { EmptyState, LoadError, Loading, Sheet, showSnackbar } from "../components/feedback";
 import { LogoArcs } from "../components/Logo";
 import { CATEGORY_ICON, QuickTabSheet, type QuickTabPrefill } from "../components/QuickTabSheet";
 import { Card, PrimaryButton, Screen, SectionTitle } from "../components/Screen";
@@ -74,6 +78,9 @@ export function Home() {
   const me = useUser();
   const trips = useTrips();
   const friendLedgers = useFriendLedgers();
+  const friendRequests = useFriendRequests();
+  const acceptFriendReq = useAcceptFriendRequest();
+  const declineFriendReq = useDeclineFriendRequest();
   const today = useTodayFeed();
   const mySpend = useMySpend();
   const updateMe = useUpdateMe();
@@ -361,18 +368,22 @@ export function Home() {
                 item.kind === "repayment_confirm_needed";
               const targetUrl = item.collectionId
                 ? `/collections/${item.collectionId}`
-                : item.friendKey
-                  ? `/friends/${encodeURIComponent(item.friendKey)}`
-                  : item.loanId
-                    ? `/loans/${item.loanId}`
-                    : item.tripId
-                      ? `/trips/${item.tripId}`
-                      : "/friends";
+                : item.kind === "friend_request_received"
+                  ? "/friends"
+                  : item.friendKey
+                    ? `/friends/${encodeURIComponent(item.friendKey)}`
+                    : item.loanId
+                      ? `/loans/${item.loanId}`
+                      : item.tripId
+                        ? `/trips/${item.tripId}`
+                        : "/friends";
 
               return (
                 <div key={item.id} className="flex items-center gap-3 px-4 py-3">
                   <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-line bg-canvas text-ink">
-                    {item.kind === "nudge_ready" || item.kind === "nudge_reminder" ? (
+                    {item.kind === "friend_request_received" ? (
+                      <UserPlusIcon size={17} weight="duotone" className="text-saffron-700" />
+                    ) : item.kind === "nudge_ready" || item.kind === "nudge_reminder" ? (
                       <BellRingingIcon size={17} weight="duotone" className="text-saffron-400" />
                     ) : (
                       <HandCoinsIcon size={17} weight="duotone" />
@@ -382,7 +393,37 @@ export function Home() {
                     <p className="truncate text-sm font-bold text-ink">{item.title}</p>
                     <p className="truncate text-xs text-muted">{item.subtitle}</p>
                   </Link>
-                  {isInlineConfirm ? (
+                  {item.kind === "friend_request_received" && item.requestId ? (
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={declineFriendReq.isPending}
+                        onClick={() =>
+                          declineFriendReq.mutate(item.requestId!, {
+                            onSuccess: () => showSnackbar({ message: t("finalSpec.friendsExtra.declinedToast") }),
+                          })
+                        }
+                        className="rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs font-bold text-muted hover:text-owe-600"
+                      >
+                        {t("finalSpec.friendsExtra.declineBtn")}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={acceptFriendReq.isPending}
+                        onClick={() =>
+                          acceptFriendReq.mutate(item.requestId!, {
+                            onSuccess: () =>
+                              showSnackbar({
+                                message: t("finalSpec.friendsExtra.connectedToast", { name: item.title.split(" ")[0] ?? "" }),
+                              }),
+                          })
+                        }
+                        className="rounded-md bg-ink px-3 py-1.5 text-xs font-bold text-canvas hover:opacity-90"
+                      >
+                        {t("finalSpec.friendsExtra.acceptBtn")}
+                      </button>
+                    </div>
+                  ) : isInlineConfirm ? (
                     <button
                       type="button"
                       onClick={handleInlineConfirm}
@@ -590,9 +631,15 @@ export function Home() {
 
           <SectionTitle
             aside={
-              <Link to="/friends" className="text-xs font-bold text-ink underline">
-                {t("nav.friends")}
-              </Link>
+              <div className="flex items-center gap-3">
+                <Link to="/friends?add=1" className="inline-flex items-center gap-1 text-xs font-bold text-saffron-700 hover:underline">
+                  <UserPlusIcon size={13} weight="bold" />
+                  <span>{t("finalSpec.friendsExtra.addFriend")}</span>
+                </Link>
+                <Link to="/friends" className="text-xs font-bold text-ink underline">
+                  {t("nav.friends")}
+                </Link>
+              </div>
             }
           >
             {t("friends.title")}
@@ -604,8 +651,8 @@ export function Home() {
               title={t("friends.title")}
               text={t("finalSpec.friendsExtra.contactsEmpty")}
               action={
-                <Link to="/friends" className="inline-flex h-11 items-center gap-2 rounded-md bg-ink px-5 text-sm font-bold text-canvas">
-                  <PlusIcon size={16} weight="bold" />
+                <Link to="/friends?add=1" className="inline-flex h-11 items-center gap-2 rounded-md bg-ink px-5 text-sm font-bold text-canvas">
+                  <UserPlusIcon size={16} weight="bold" />
                   {t("finalSpec.friendsExtra.addFriend")}
                 </Link>
               }
@@ -620,24 +667,57 @@ export function Home() {
                   netByMember: { [me.id]: netMain, [f.friendKey]: -netMain },
                 });
                 const isChillarEligible = netMain !== 0 && Math.abs(netMain) <= 100 * 10 ** minorDigits(netCur);
+                const incomingReq = (friendRequests.data?.incoming ?? []).find(
+                  (r) => r.status === "pending" && r.friendKey === f.friendKey,
+                );
 
                 return (
                   <div key={f.friendKey} className="flex items-center gap-3 px-4 py-3">
                     <Link to={`/friends/${encodeURIComponent(f.friendKey)}`} className="flex min-w-0 flex-1 items-center gap-3">
                       <Avatar id={f.userId ?? f.friendKey} name={f.name} avatar={f.avatar} size="md" />
                       <div className="min-w-0 flex-1">
-                        <p className="truncate font-bold text-ink">{f.name}</p>
+                        <div className="flex items-center gap-1.5">
+                          <p className="truncate font-bold text-ink">{f.name}</p>
+                          {f.connectionStatus === "pending_outgoing" && (
+                            <span className="shrink-0 rounded border border-saffron-400/50 bg-saffron-100 px-1.5 py-0.5 text-[10px] font-bold text-saffron-700">
+                              {t("finalSpec.friendsExtra.pendingBadge")}
+                            </span>
+                          )}
+                        </div>
                         <p className="truncate text-[11px] text-muted">
-                          {baari?.memberId === f.friendKey
-                            ? t("finalSpec.friendsExtra.baariHint", { name: firstName(f.name) })
-                            : f.groupCount > 0
-                              ? `${f.groupCount} ${t("friends.groupLabel")}`
-                              : t("friends.udhaarLabel")}
+                          {f.connectionStatus === "pending_outgoing"
+                            ? t("finalSpec.friendsExtra.waitingApproveHint", { name: firstName(f.name) })
+                            : baari?.memberId === f.friendKey
+                              ? t("finalSpec.friendsExtra.baariHint", { name: firstName(f.name) })
+                              : f.groupCount > 0
+                                ? `${f.groupCount} ${t("friends.groupLabel")}`
+                                : f.confirmedLoanCount > 0 || f.unconfirmedLoanCount > 0
+                                  ? t("friends.udhaarLabel")
+                                  : f.connectionStatus === "connected"
+                                    ? t("finalSpec.friendsExtra.connectedBadge")
+                                    : t("friends.udhaarLabel")}
                         </p>
                       </div>
                     </Link>
 
                     <div className="flex items-center gap-2">
+                      {incomingReq && (
+                        <button
+                          type="button"
+                          disabled={acceptFriendReq.isPending}
+                          onClick={() =>
+                            acceptFriendReq.mutate(incomingReq.id, {
+                              onSuccess: () =>
+                                showSnackbar({
+                                  message: t("finalSpec.friendsExtra.connectedToast", { name: incomingReq.otherName }),
+                                }),
+                            })
+                          }
+                          className="rounded-md bg-ink px-2.5 py-1 text-[11px] font-bold text-canvas hover:opacity-90"
+                        >
+                          {t("finalSpec.friendsExtra.acceptBtn")}
+                        </button>
+                      )}
                       {isChillarEligible && (
                         <button
                           type="button"

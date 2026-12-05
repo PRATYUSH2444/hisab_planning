@@ -15,5 +15,10 @@ export const MIGRATIONS: readonly MigrationEntry[] = [
     "id": "0002_user_has_seen_tour",
     "checksum": "f5456de41360b99f03c5b83706a4320eda9bf6acf0848c7e1e46420777c01227",
     "sql": "-- Add persistent first-run onboarding state per user\nALTER TABLE users\n  ADD COLUMN IF NOT EXISTS has_seen_tour BOOLEAN NOT NULL DEFAULT false;\n"
+  },
+  {
+    "id": "0003_friend_requests",
+    "checksum": "2b6299c688c89c008213755f19bee9df7a4b3e041b5349be8a2c605b24d6b1cd",
+    "sql": "-- Mutual Friend Invitations & Two-Way Connection Handshake (Migration 0003)\nCREATE TABLE friend_requests (\n  id TEXT PRIMARY KEY,\n  sender_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n  recipient_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,\n  recipient_name TEXT NOT NULL,\n  recipient_email TEXT,\n  recipient_phone TEXT,\n  contact_id TEXT REFERENCES user_contacts(id) ON DELETE SET NULL,\n  token_hash TEXT NOT NULL UNIQUE,\n  sealed_token TEXT,\n  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'declined', 'cancelled')),\n  message TEXT,\n  last_reminded_at BIGINT,\n  created_at BIGINT NOT NULL CHECK (created_at > 0),\n  updated_at BIGINT NOT NULL,\n  responded_at BIGINT,\n  CHECK (updated_at >= created_at),\n  CHECK (recipient_user_id IS NULL OR recipient_user_id <> sender_user_id)\n);\nCREATE INDEX friend_requests_sender_idx ON friend_requests(sender_user_id, status);\nCREATE INDEX friend_requests_recipient_idx ON friend_requests(recipient_user_id, status) WHERE recipient_user_id IS NOT NULL;\nCREATE INDEX friend_requests_email_idx ON friend_requests(recipient_email, status) WHERE recipient_email IS NOT NULL;\nCREATE INDEX friend_requests_contact_idx ON friend_requests(contact_id) WHERE contact_id IS NOT NULL;\n"
   }
 ];

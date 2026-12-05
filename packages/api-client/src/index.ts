@@ -17,7 +17,9 @@ import type {
   ExpenseComment,
   ExpenseInput,
   FriendDetail,
+  FriendInviteRespondInput,
   FriendLedgerItem,
+  FriendRequestsFeed,
   FriendSuggestion,
   GroupType,
   InviteInfo,
@@ -44,6 +46,7 @@ import type {
   PlaceSuggestion,
   PublicClaimDetail,
   PublicCollectionDetail,
+  PublicFriendInviteDetail,
   PublicLinkSummary,
   PublicLoanDetail,
   PublicPayDetail,
@@ -266,6 +269,7 @@ function refresh(tripId?: string) {
     queryClient.invalidateQueries({ queryKey: ["friendDetail"] }),
     queryClient.invalidateQueries({ queryKey: ["people"] }),
     queryClient.invalidateQueries({ queryKey: ["contacts"] }),
+    queryClient.invalidateQueries({ queryKey: ["friendRequests"] }),
     queryClient.invalidateQueries({ queryKey: ["collections"] }),
     queryClient.invalidateQueries({ queryKey: ["collection"] }),
     queryClient.invalidateQueries({ queryKey: ["mySpend"] }),
@@ -962,6 +966,84 @@ export function useDeleteContact() {
   });
 }
 
+export function useFriendRequests() {
+  return useQuery({
+    queryKey: ["friendRequests"],
+    queryFn: () => api<FriendRequestsFeed>("GET", "/ledger/friend-requests"),
+  });
+}
+
+export function useCreateFriendRequest() {
+  return useMutation({
+    mutationFn: (input: ContactInput) =>
+      api<{
+        id: string;
+        contactId: string;
+        friendKey: string;
+        requestId: string;
+        connectionStatus: string;
+        inviteUrl: string;
+        emailSent: boolean;
+      }>("POST", "/ledger/friend-requests", input),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useAcceptFriendRequest() {
+  return useMutation({
+    mutationFn: (id: string) =>
+      api<{ ok: boolean; status: string; friendKey: string }>("POST", `/ledger/friend-requests/${id}/accept`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useDeclineFriendRequest() {
+  return useMutation({
+    mutationFn: (id: string) =>
+      api<{ ok: boolean; status: string; friendKey: string }>("POST", `/ledger/friend-requests/${id}/decline`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useCancelFriendRequest() {
+  return useMutation({
+    mutationFn: (id: string) => api<{ ok: boolean; status: string }>("POST", `/ledger/friend-requests/${id}/cancel`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useResendFriendRequest() {
+  return useMutation({
+    mutationFn: (id: string) =>
+      api<{ ok: boolean; inviteUrl: string; emailSent: boolean }>("POST", `/ledger/friend-requests/${id}/resend`),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function usePublicFriendInvite(token: string | undefined) {
+  return useQuery({
+    queryKey: ["publicFriendInvite", token],
+    queryFn: () => api<PublicFriendInviteDetail>("GET", `/public/friend-invite/${token}`),
+    enabled: Boolean(token),
+    retry: false,
+  });
+}
+
+export function useRespondFriendInvite(token: string) {
+  return useMutation({
+    mutationFn: (input: FriendInviteRespondInput) =>
+      api<{ ok: boolean; status: "accepted" | "declined"; friendKey: string }>(
+        "POST",
+        `/ledger/friend-invites/${token}/respond`,
+        input,
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["publicFriendInvite", token] });
+      void refresh();
+    },
+  });
+}
+
 export function useExpenseComments(expenseId: string | undefined) {
   return useQuery({
     queryKey: ["expenseComments", expenseId],
@@ -1313,6 +1395,7 @@ export function subscribeRealtimeSync(onEvent?: (ev: SyncEventPayload) => void):
     } else if (ev.kind === "friend") {
       void queryClient.invalidateQueries({ queryKey: ["friendLedgers"] });
       void queryClient.invalidateQueries({ queryKey: ["friendDetail"] });
+      void queryClient.invalidateQueries({ queryKey: ["friendRequests"] });
       void queryClient.invalidateQueries({ queryKey: ["people"] });
       void queryClient.invalidateQueries({ queryKey: ["loans"] });
       void queryClient.invalidateQueries({ queryKey: ["quickTabs"] });

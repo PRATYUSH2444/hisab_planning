@@ -1,4 +1,4 @@
-import { api, signedIn, useConfig, useMe } from "@hisab/api-client";
+import { api, signedIn, useConfig, useMe, usePublicFriendInvite } from "@hisab/api-client";
 import type { User } from "@hisab/contracts";
 import {
   ArrowLeftIcon,
@@ -179,10 +179,21 @@ export function Login() {
   const me = useMe();
   const config = useConfig();
 
+  const nextParam = params.get("next") ?? "";
+  const inviteTokenMatch = /^\/friend-invite\/([^/?#]+)/.exec(nextParam);
+  const friendInvite = usePublicFriendInvite(inviteTokenMatch?.[1]);
+
   const [flow, setFlow] = useState<AuthFlow>("login");
   const [otpStep, setOtpStep] = useState<"email" | "code">("email");
 
   const [name, setName] = useState("");
+  const inviteNamePrefilledRef = useRef(false);
+  useEffect(() => {
+    if (!inviteNamePrefilledRef.current && friendInvite.data?.recipientName && !name) {
+      setName(friendInvite.data.recipientName);
+      inviteNamePrefilledRef.current = true;
+    }
+  }, [friendInvite.data?.recipientName, name]);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -305,6 +316,24 @@ export function Login() {
             ))}
           </div>
         </div>
+
+        {/* Friend Invite Context Banner when redirected from an invite link */}
+        {friendInvite.data && friendInvite.data.status === "pending" && (
+          <div className="mb-4 flex items-center gap-3 rounded-card border border-saffron-400/50 bg-saffron-100/50 p-3.5 shadow-card dark:bg-surface">
+            <span className="inline-flex size-10 shrink-0 items-center justify-center rounded-md bg-saffron-400 text-zinc-950">
+              <UserPlusIcon size={20} weight="bold" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-extrabold text-ink">
+                {t("finalSpec.friendsExtra.inviteBannerTitle", { name: friendInvite.data.senderName })}
+              </p>
+              <p className="mt-0.5 text-xs leading-snug text-muted">
+                {t("finalSpec.friendsExtra.inviteBannerSub")}
+                {friendInvite.data.recipientEmailHint ? ` (${friendInvite.data.recipientEmailHint})` : ""}
+              </p>
+            </div>
+          </div>
+        )}
 
         {/* Auth Card */}
         <div className="rounded-card border border-line bg-surface p-5 shadow-card">

@@ -460,10 +460,21 @@ export interface FriendLoanBreakdown {
   status: LoanStatus;
 }
 
+export const FRIEND_REQUEST_STATUSES = ["pending", "accepted", "declined", "cancelled"] as const;
+export type FriendRequestStatus = (typeof FRIEND_REQUEST_STATUSES)[number];
+
+export type FriendConnectionStatus =
+  | "connected"
+  | "pending_outgoing"
+  | "pending_incoming"
+  | "declined"
+  | "unlinked";
+
 export interface FriendLedgerItem {
   friendKey: string;
   name: string;
   email: string | null;
+  phone?: string | null;
   userId: string | null;
   avatar: string | null;
   upiId: string | null;
@@ -474,6 +485,9 @@ export interface FriendLedgerItem {
   unconfirmedLoanCount: number;
   lastNudgeAt: number | null;
   pendingClaimsCount: number;
+  connectionStatus?: FriendConnectionStatus;
+  requestId?: string | null;
+  inviteUrl?: string | null;
 }
 
 export interface FriendDetail extends FriendLedgerItem {
@@ -623,6 +637,7 @@ export interface PublicLinkSummary {
 }
 
 export type TodayItemKind =
+  | "friend_request_received"
   | "pay_claim_confirm"
   | "chillar_maaf_confirm"
   | "collection_claim_confirm"
@@ -644,6 +659,7 @@ export interface TodayItem {
   currency?: string;
   amountMinor?: number;
   friendKey?: string;
+  requestId?: string;
   loanId?: string;
   claimId?: string;
   collectionId?: string;
@@ -780,6 +796,8 @@ export const contactInputSchema = z.object({
   name: z.string().trim().min(1).max(80),
   email: z.string().trim().email().max(160).nullable().optional(),
   phone: z.string().trim().max(30).nullable().optional(),
+  message: z.string().trim().max(240).nullable().optional(),
+  sendInvite: z.boolean().optional(),
 });
 export type ContactInput = z.infer<typeof contactInputSchema>;
 
@@ -790,6 +808,56 @@ export interface UserContact {
   phone: string | null;
   friendKey: string;
   createdAt: number;
+  requestId?: string | null;
+  connectionStatus?: FriendConnectionStatus;
+  inviteUrl?: string | null;
+  emailSent?: boolean;
+}
+
+export const friendInviteRespondSchema = z.object({
+  action: z.enum(["accept", "decline"]),
+});
+export type FriendInviteRespondInput = z.infer<typeof friendInviteRespondSchema>;
+
+export interface FriendRequestItem {
+  id: string;
+  direction: "incoming" | "outgoing";
+  status: FriendRequestStatus;
+  otherUserId: string | null;
+  otherName: string;
+  otherEmail: string | null;
+  otherPhone: string | null;
+  otherAvatar: string | null;
+  friendKey: string;
+  message: string | null;
+  inviteUrl: string | null;
+  emailSent?: boolean;
+  createdAt: number;
+  updatedAt: number;
+  respondedAt: number | null;
+  lastRemindedAt: number | null;
+}
+
+export interface FriendRequestsFeed {
+  incoming: FriendRequestItem[];
+  outgoing: FriendRequestItem[];
+}
+
+export interface PublicFriendInviteDetail {
+  kind: "friend_invite";
+  requestId: string;
+  status: FriendRequestStatus;
+  senderName: string;
+  senderAvatar: string | null;
+  recipientName: string;
+  recipientEmailHint: string | null;
+  hasEmail: boolean;
+  message: string | null;
+  senderFriendKey: string | null;
+  isSelf?: boolean;
+  canRespond?: boolean;
+  createdAt: number;
+  respondedAt: number | null;
 }
 
 export const commentInputSchema = z.object({
@@ -1195,6 +1263,9 @@ export interface PeopleSummary {
   autoRemindEveryDays: number | null;
   baari: PeopleBaariSuggestion | null;
   pendingClaims: PayClaim[];
+  connectionStatus?: FriendConnectionStatus;
+  requestId?: string | null;
+  inviteUrl?: string | null;
   permissions: {
     canSettle: boolean;
     canNudge: boolean;

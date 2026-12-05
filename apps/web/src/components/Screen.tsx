@@ -52,6 +52,7 @@ export function Screen({
   const [notifOpen, setNotifOpen] = useState(false);
   const notifCount = (today.data ?? []).filter(
     (item) =>
+      item.kind === "friend_request_received" ||
       item.kind === "pay_claim_confirm" ||
       item.kind === "chillar_maaf_confirm" ||
       item.kind === "collection_claim_confirm" ||

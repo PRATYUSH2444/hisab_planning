@@ -4,8 +4,11 @@ import {
   downloadPeopleStatement,
   getQueuedQuickTabs,
   subscribeOfflineQuickTabs,
+  useAcceptFriendRequest,
+  useCancelFriendRequest,
   useConfirmPayClaim,
   useCreatePayLink,
+  useDeclineFriendRequest,
   useDeletePeopleActivity,
   usePeopleActivity,
   usePeopleBreakdown,
@@ -14,12 +17,13 @@ import {
   usePeopleSummary,
   usePeopleUdhaar,
   useRejectPayClaim,
+  useResendFriendRequest,
   useRestorePeopleActivity,
   useUser,
   type QueuedQuickTab,
 } from "@hisab/api-client";
 import type { PeopleActivityItem, PeopleUdhaarItem, QuickTabRecord } from "@hisab/contracts";
-import { formatMoney } from "@hisab/core";
+import { buildWhatsAppUrl, formatMoney } from "@hisab/core";
 import {
   ArrowsClockwiseIcon,
   BellIcon,
@@ -29,12 +33,14 @@ import {
   CheckCircleIcon,
   CheckIcon,
   CoffeeIcon,
+  CopyIcon,
   DotsThreeIcon,
   DownloadSimpleIcon,
   FilePdfIcon,
   HandCoinsIcon,
   LinkSimpleIcon,
   MagnifyingGlassIcon,
+  PaperPlaneTiltIcon,
   PencilSimpleIcon,
   PlusIcon,
   PushPinIcon,
@@ -44,6 +50,7 @@ import {
   SparkleIcon,
   TrashIcon,
   UsersThreeIcon,
+  WhatsappLogoIcon,
   XIcon,
 } from "@phosphor-icons/react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -176,6 +183,10 @@ export function FriendDetail() {
   const removeFriend = usePeopleRemove();
   const confirmClaim = useConfirmPayClaim();
   const rejectClaim = useRejectPayClaim();
+  const acceptFriendReq = useAcceptFriendRequest();
+  const declineFriendReq = useDeclineFriendRequest();
+  const resendFriendReq = useResendFriendRequest();
+  const cancelFriendReq = useCancelFriendRequest();
   const delActivity = useDeletePeopleActivity(decodedKey ?? "");
   const restoreActivity = useRestorePeopleActivity(decodedKey ?? "");
 
@@ -473,6 +484,124 @@ export function FriendDetail() {
               </div>
             );
           })}
+
+        {/* Pending Friend Connection Banner */}
+        {summary.connectionStatus === "pending_outgoing" && summary.requestId && (
+          <div className="space-y-3 rounded-[20px] border border-saffron-400/50 bg-surface p-4 shadow-card">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <span className="inline-block rounded border border-saffron-400/50 bg-saffron-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-saffron-700">
+                  {t("finalSpec.friendsExtra.pendingBadge")}
+                </span>
+                <p className="mt-1.5 text-sm font-bold text-ink">
+                  {t("finalSpec.friendsExtra.waitingApproveHint", { name: firstName(summary.name) })}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {summary.inviteUrl && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const full =
+                        typeof window !== "undefined"
+                          ? `${window.location.origin}${summary.inviteUrl}`
+                          : summary.inviteUrl!;
+                      void navigator.clipboard?.writeText(full);
+                      showSnackbar({ message: t("finalSpec.friendsExtra.copiedInviteToast") });
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-line bg-canvas px-3 py-1.5 text-xs font-bold text-ink hover:border-ink/40"
+                  >
+                    <CopyIcon size={14} weight="bold" />
+                    {t("finalSpec.friendsExtra.copyInviteBtn")}
+                  </button>
+                  <a
+                    href={buildWhatsAppUrl(
+                      t("finalSpec.friendsExtra.whatsappInviteText", {
+                        name: summary.name,
+                        url:
+                          typeof window !== "undefined"
+                            ? `${window.location.origin}${summary.inviteUrl}`
+                            : summary.inviteUrl,
+                      }),
+                    )}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[#25D366] px-3 py-1.5 text-xs font-bold text-white hover:opacity-95"
+                  >
+                    <WhatsappLogoIcon size={14} weight="fill" />
+                    {t("finalSpec.friendsExtra.shareWhatsappInvite")}
+                  </a>
+                </>
+              )}
+              {summary.email && (
+                <button
+                  type="button"
+                  disabled={resendFriendReq.isPending}
+                  onClick={() =>
+                    resendFriendReq.mutate(summary.requestId!, {
+                      onSuccess: () => showSnackbar({ message: t("finalSpec.friendsExtra.resentToast") }),
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-md border border-line bg-canvas px-3 py-1.5 text-xs font-bold text-ink hover:border-ink/40"
+                >
+                  <PaperPlaneTiltIcon size={14} weight="bold" />
+                  {t("finalSpec.friendsExtra.resendBtn")}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={cancelFriendReq.isPending}
+                onClick={() => cancelFriendReq.mutate(summary.requestId!)}
+                className="inline-flex items-center gap-1 rounded-md border border-line bg-canvas px-3 py-1.5 text-xs font-bold text-muted hover:text-owe-600"
+              >
+                {t("finalSpec.friendsExtra.cancelInviteBtn")}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {summary.connectionStatus === "pending_incoming" && summary.requestId && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] border border-saffron-400/50 bg-saffron-100/40 p-4 shadow-card">
+            <p className="text-sm font-bold text-ink">
+              {t("finalSpec.friendsExtra.incomingRequestHint", { name: firstName(summary.name) })}
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={declineFriendReq.isPending}
+                onClick={() =>
+                  declineFriendReq.mutate(summary.requestId!, {
+                    onSuccess: () => {
+                      showSnackbar({ message: t("finalSpec.friendsExtra.declinedToast") });
+                      navigate("/friends", { replace: true });
+                    },
+                  })
+                }
+                className="rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-bold text-muted hover:text-owe-600"
+              >
+                {t("finalSpec.friendsExtra.declineBtn")}
+              </button>
+              <button
+                type="button"
+                disabled={acceptFriendReq.isPending}
+                onClick={() =>
+                  acceptFriendReq.mutate(summary.requestId!, {
+                    onSuccess: () =>
+                      showSnackbar({
+                        message: t("finalSpec.friendsExtra.connectedToast", { name: summary.name }),
+                      }),
+                  })
+                }
+                className="inline-flex items-center gap-1 rounded-md bg-ink px-3.5 py-1.5 text-xs font-bold text-canvas"
+              >
+                <CheckIcon size={13} weight="bold" />
+                {t("finalSpec.friendsExtra.acceptBtn")}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Single Hero Card: identity + divider + balance answer */}
         <HeroCard className="space-y-3.5">

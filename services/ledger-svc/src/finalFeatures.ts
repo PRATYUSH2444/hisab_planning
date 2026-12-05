@@ -48,6 +48,7 @@ import {
   expenseComments,
   expenses,
   expenseShares,
+  friendRequests,
   getDb,
   loanEvents,
   loanRepayments,
@@ -74,6 +75,7 @@ import {
 import { loadTripForUser, loadTripMembers } from "@hisab/trip-svc";
 import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { Hono } from "hono";
+import { createOrResendFriendInvite, loadFriendRequestsFeed } from "./friendInvites";
 import {
   checkPublicRateLimit,
   clientIpFromReq,
@@ -409,11 +411,14 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
   app.get("/ledger/contacts", async (c) => {
     const userId = requireUserId(c);
     const db = await getDb();
-    const rows = await db
-      .select()
-      .from(userContacts)
-      .where(and(eq(userContacts.userId, userId), isNull(userContacts.deletedAt)))
-      .orderBy(asc(userContacts.name));
+    const [rows, reqFeed] = await Promise.all([
+      db
+        .select()
+        .from(userContacts)
+        .where(and(eq(userContacts.userId, userId), isNull(userContacts.deletedAt)))
+        .orderBy(asc(userContacts.name)),
+      loadFriendRequestsFeed(db, userId),
+    ]);
 
     const emails = rows.map((r) => r.email?.toLowerCase()).filter((e): e is string => Boolean(e));
     const emailToUid = new Map<string, string>();
@@ -422,15 +427,42 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       for (const u of matched) emailToUid.set(u.email.toLowerCase(), u.id);
     }
 
+    const reqByKey = new Map<string, (typeof reqFeed.outgoing)[number]>();
+    for (const r of reqFeed.outgoing) {
+      if (!reqByKey.has(r.friendKey)) reqByKey.set(r.friendKey, r);
+    }
+    const inByKey = new Map<string, (typeof reqFeed.incoming)[number]>();
+    for (const r of reqFeed.incoming) {
+      if (!inByKey.has(r.friendKey)) inByKey.set(r.friendKey, r);
+    }
+
     return c.json<UserContact[]>(
-      rows.map((r) => ({
-        id: r.id,
-        name: r.name,
-        email: r.email,
-        phone: r.phone,
-        friendKey: canonicalFriendKey({ email: r.email, name: r.name }, emailToUid),
-        createdAt: r.createdAt,
-      })),
+      rows.map((r) => {
+        const fk = canonicalFriendKey({ email: r.email, name: r.name }, emailToUid);
+        const out = reqByKey.get(fk);
+        const inc = inByKey.get(fk);
+        const connectionStatus =
+          out?.status === "accepted" || inc?.status === "accepted"
+            ? "connected"
+            : inc?.status === "pending"
+              ? "pending_incoming"
+              : out?.status === "pending"
+                ? "pending_outgoing"
+                : out?.status === "declined"
+                  ? "declined"
+                  : "unlinked";
+        return {
+          id: r.id,
+          name: r.name,
+          email: r.email,
+          phone: r.phone,
+          friendKey: fk,
+          createdAt: r.createdAt,
+          requestId: out?.id ?? inc?.id ?? null,
+          connectionStatus,
+          inviteUrl: out?.inviteUrl ?? null,
+        };
+      }),
     );
   });
 
@@ -440,25 +472,58 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     const db = await getDb();
     const email = body.email ? body.email.trim().toLowerCase() : null;
     const phone = body.phone ? body.phone.trim() : null;
-    const id = newId();
+
+    const existingRows = await db
+      .select()
+      .from(userContacts)
+      .where(and(eq(userContacts.userId, userId), isNull(userContacts.deletedAt)));
+    const existing = email
+      ? existingRows.find((ct) => ct.email?.toLowerCase() === email)
+      : undefined;
+
+    const id = existing?.id ?? newId();
     const now = Date.now();
-    await db.insert(userContacts).values({
-      id,
-      userId,
+    if (existing) {
+      await db
+        .update(userContacts)
+        .set({
+          name: body.name,
+          phone: phone ?? existing.phone,
+        })
+        .where(eq(userContacts.id, existing.id));
+    } else {
+      await db.insert(userContacts).values({
+        id,
+        userId,
+        name: body.name,
+        email,
+        phone,
+        createdAt: now,
+      });
+    }
+
+    const invite = await createOrResendFriendInvite({
+      db,
+      senderUserId: userId,
       name: body.name,
       email,
       phone,
-      createdAt: now,
+      contactId: id,
+      message: body.message ?? null,
+      sendInvite: body.sendInvite !== false,
     });
 
-    const matched = email ? (await db.select({ id: users.id }).from(users).where(eq(users.email, email)))[0] : undefined;
     const contact: UserContact = {
       id,
       name: body.name,
       email,
       phone,
-      friendKey: canonicalFriendKey({ userId: matched?.id ?? null, email, name: body.name }),
-      createdAt: now,
+      friendKey: canonicalFriendKey({ userId: invite.recipientUserId, email, name: body.name }),
+      createdAt: existing?.createdAt ?? now,
+      requestId: invite.requestId,
+      connectionStatus: invite.connectionStatus,
+      inviteUrl: invite.inviteUrl,
+      emailSent: invite.emailSent,
     };
     return c.json(contact, 201);
   });
@@ -479,14 +544,35 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       .set({ name, email, phone })
       .where(and(eq(userContacts.id, id), eq(userContacts.userId, userId)));
 
+    let inviteResult: Awaited<ReturnType<typeof createOrResendFriendInvite>> | null = null;
+    if (email && email !== existing.email) {
+      inviteResult = await createOrResendFriendInvite({
+        db,
+        senderUserId: userId,
+        name,
+        email,
+        phone,
+        contactId: id,
+        sendInvite: body.sendInvite !== false,
+      });
+    }
+
     const matched = email ? (await db.select({ id: users.id }).from(users).where(eq(users.email, email)))[0] : undefined;
     const contact: UserContact = {
       id: existing.id,
       name,
       email,
       phone,
-      friendKey: canonicalFriendKey({ userId: matched?.id ?? null, email, name }),
+      friendKey: canonicalFriendKey({ userId: inviteResult?.recipientUserId ?? matched?.id ?? null, email, name }),
       createdAt: existing.createdAt,
+      ...(inviteResult
+        ? {
+            requestId: inviteResult.requestId,
+            connectionStatus: inviteResult.connectionStatus,
+            inviteUrl: inviteResult.inviteUrl,
+            emailSent: inviteResult.emailSent,
+          }
+        : {}),
     };
     return c.json(contact);
   });
@@ -495,10 +581,19 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     const userId = requireUserId(c);
     const id = c.req.param("id");
     const db = await getDb();
+    const now = Date.now();
     await db
       .update(userContacts)
-      .set({ deletedAt: Date.now() })
+      .set({ deletedAt: now })
       .where(and(eq(userContacts.id, id), eq(userContacts.userId, userId), isNull(userContacts.deletedAt)));
+    const cancelled = await db
+      .update(friendRequests)
+      .set({ status: "cancelled", updatedAt: now })
+      .where(and(eq(friendRequests.contactId, id), eq(friendRequests.senderUserId, userId), eq(friendRequests.status, "pending")))
+      .returning();
+    const targets = [userId, ...cancelled.map((r) => r.recipientUserId).filter((u): u is string => Boolean(u))];
+    publishSyncEvent(targets, { kind: "friend", action: "CONTACT_DELETED" });
+    publishSyncEvent(targets, { kind: "today", action: "CONTACT_DELETED" });
     return c.json({ ok: true });
   });
 

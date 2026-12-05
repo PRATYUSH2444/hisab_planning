@@ -670,6 +670,44 @@ export const userContacts = pgTable(
   (t) => [index("user_contacts_user_idx").on(t.userId)],
 );
 
+export const friendRequests = pgTable(
+  "friend_requests",
+  {
+    id: text("id").primaryKey(),
+    senderUserId: text("sender_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    recipientUserId: text("recipient_user_id").references(() => users.id, { onDelete: "set null" }),
+    recipientName: text("recipient_name").notNull(),
+    recipientEmail: text("recipient_email"),
+    recipientPhone: text("recipient_phone"),
+    contactId: text("contact_id").references(() => userContacts.id, { onDelete: "set null" }),
+    tokenHash: text("token_hash").notNull().unique(),
+    sealedToken: text("sealed_token"),
+    status: text("status")
+      .$type<"pending" | "accepted" | "declined" | "cancelled">()
+      .notNull()
+      .default("pending"),
+    message: text("message"),
+    lastRemindedAt: bigint("last_reminded_at", { mode: "number" }),
+    createdAt: bigint("created_at", { mode: "number" }).notNull(),
+    updatedAt: bigint("updated_at", { mode: "number" }).notNull(),
+    respondedAt: bigint("responded_at", { mode: "number" }),
+  },
+  (t) => [
+    index("friend_requests_sender_idx").on(t.senderUserId, t.status),
+    index("friend_requests_recipient_idx")
+      .on(t.recipientUserId, t.status)
+      .where(sql`${t.recipientUserId} IS NOT NULL`),
+    index("friend_requests_email_idx")
+      .on(t.recipientEmail, t.status)
+      .where(sql`${t.recipientEmail} IS NOT NULL`),
+    index("friend_requests_contact_idx")
+      .on(t.contactId)
+      .where(sql`${t.contactId} IS NOT NULL`),
+  ],
+);
+
 export const friendLinks = pgTable(
   "friend_links",
   {

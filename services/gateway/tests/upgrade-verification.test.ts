@@ -74,7 +74,7 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     const diskSql = fs.readFileSync(sqlPath, "utf8").replace(/\r\n/g, "\n");
     const diskChecksum = crypto.createHash("sha256").update(diskSql, "utf8").digest("hex");
 
-    expect(MIGRATIONS).toHaveLength(2);
+    expect(MIGRATIONS).toHaveLength(3);
     expect(MIGRATIONS[0]?.id).toBe("0001_initial_schema");
     expect(MIGRATIONS[0]?.checksum).toBe(diskChecksum);
 
@@ -85,12 +85,21 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     expect(MIGRATIONS[1]?.id).toBe("0002_user_has_seen_tour");
     expect(MIGRATIONS[1]?.checksum).toBe(diskChecksum2);
 
+    const diskSql3 = fs
+      .readFileSync(path.resolve(__dirname, "../../../packages/db/migrations/0003_friend_requests.sql"), "utf8")
+      .replace(/\r\n/g, "\n");
+    const diskChecksum3 = crypto.createHash("sha256").update(diskSql3, "utf8").digest("hex");
+    expect(MIGRATIONS[2]?.id).toBe("0003_friend_requests");
+    expect(MIGRATIONS[2]?.checksum).toBe(diskChecksum3);
+
     const migRows = await pgClient.query("SELECT id, checksum FROM _hisab_migrations ORDER BY id");
     expect(migRows.rows).toHaveLength(MIGRATIONS.length);
     expect(migRows.rows[0]?.id).toBe("0001_initial_schema");
     expect(migRows.rows[0]?.checksum).toBe(diskChecksum);
     expect(migRows.rows[1]?.id).toBe("0002_user_has_seen_tour");
     expect(migRows.rows[1]?.checksum).toBe(diskChecksum2);
+    expect(migRows.rows[2]?.id).toBe("0003_friend_requests");
+    expect(migRows.rows[2]?.checksum).toBe(diskChecksum3);
 
     // Re-running migration runner is strictly idempotent
     const secondRun = await runMigrationsPglite(pgClient as any);
@@ -424,5 +433,119 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     const sessAfter = await freshClient("GET", "/auth/session");
     expect(sessAfter.status).toBe(200);
     expect(sessAfter.body.user.hasSeenTour).toBe(true);
+  });
+
+  it("executes complete two-sided friend invites, email-claim on registration, token acceptance, and decline/cancel flows", async () => {
+    const tag = Date.now();
+    const aliceClient = makeClient();
+    const bobClient = makeClient();
+    const carolClient = makeClient();
+
+    const alice = await loginAs(aliceClient, `alice-fr-${tag}@hisab.test`, "Alice");
+    const bob = await loginAs(bobClient, `bob-fr-${tag}@hisab.test`, "Bob Marley");
+    await aliceClient("PATCH", "/me", { name: "Alice" });
+    await bobClient("PATCH", "/me", { name: "Bob Marley" });
+
+    // Self-invite rejected cleanly
+    const selfAdd = await aliceClient("POST", "/ledger/contacts", {
+      name: "Me",
+      email: alice.email,
+    });
+    expect(selfAdd.status).toBe(400);
+    expect(selfAdd.body.error).toBe("cannot_add_self");
+
+    // 1. Alice adds existing user Bob -> pending_outgoing, Today feed & friend requests populated on Bob
+    const addBob = await aliceClient("POST", "/ledger/contacts", {
+      name: "Bobby",
+      email: bob.email,
+      phone: "+919900112233",
+      message: "Let us split chai bills here",
+    });
+    expect(addBob.status).toBe(201);
+    expect(addBob.body.connectionStatus).toBe("pending_outgoing");
+    expect(addBob.body.inviteUrl).toMatch(/^\/friend-invite\//);
+    expect(addBob.body.requestId).toBeTruthy();
+
+    // Alice's Friends list shows pending_outgoing with the name Alice entered (Bobby)
+    const aliceFriendsBefore = await aliceClient("GET", "/ledger/friends");
+    const bobbyRow = aliceFriendsBefore.body.find((f: any) => f.userId === bob.id);
+    expect(bobbyRow?.connectionStatus).toBe("pending_outgoing");
+    expect(bobbyRow?.name).toBe("Bobby");
+
+    // Bob receives in-app friend request in Today feed and /ledger/friend-requests
+    const bobToday = await bobClient("GET", "/ledger/today");
+    expect(bobToday.status).toBe(200);
+    expect(bobToday.body.some((i: any) => i.kind === "friend_request_received" && i.requestId === addBob.body.requestId)).toBe(true);
+
+    const bobReqs = await bobClient("GET", "/ledger/friend-requests");
+    expect(bobReqs.body.incoming.some((r: any) => r.id === addBob.body.requestId && r.status === "pending")).toBe(true);
+
+    // Bob accepts -> bidirectional connected status + Alice appears in Bob's Friends list
+    const acceptBob = await bobClient("POST", `/ledger/friend-requests/${addBob.body.requestId}/accept`);
+    expect(acceptBob.status).toBe(200);
+    expect(acceptBob.body.status).toBe("accepted");
+
+    const aliceFriendsAfter = await aliceClient("GET", "/ledger/friends");
+    const bobFriendsAfter = await bobClient("GET", "/ledger/friends");
+    expect(aliceFriendsAfter.body.find((f: any) => f.userId === bob.id)?.connectionStatus).toBe("connected");
+    expect(bobFriendsAfter.body.find((f: any) => f.userId === alice.id)?.connectionStatus).toBe("connected");
+
+    // 2. Unregistered new user flow: Alice invites Carol before Carol signs up -> public preview -> Carol registers -> claimed & accepted via token
+    const carolEmail = `carol-new-${tag}@hisab.test`;
+    const addCarol = await aliceClient("POST", "/ledger/friend-requests", {
+      name: "Carol",
+      email: carolEmail,
+      message: "Goa trip squad!",
+    });
+    expect(addCarol.status).toBe(201);
+    const inviteToken = String(addCarol.body.inviteUrl).split("/friend-invite/")[1]!;
+
+    // Public invite preview works without auth and masks email
+    const anonClient = makeClient();
+    const pubPreview = await anonClient("GET", `/public/friend-invite/${inviteToken}`);
+    expect(pubPreview.status).toBe(200);
+    expect(pubPreview.body.senderName).toBe("Alice");
+    expect(pubPreview.body.status).toBe("pending");
+    expect(pubPreview.body.recipientEmailHint).toContain("@hisab.test");
+
+    // Carol registers -> auth claim automatically links pending friend request to Carol's userId
+    const carolReg = await carolClient("POST", "/auth/register", {
+      name: "Carol Shah",
+      email: carolEmail,
+      password: "Password123!",
+      lang: "en",
+    });
+    expect(carolReg.status).toBe(201);
+    const carolToday = await carolClient("GET", "/ledger/today");
+    expect(carolToday.body.some((i: any) => i.kind === "friend_request_received")).toBe(true);
+
+    // Carol accepts via redirect invite token
+    const respondRes = await carolClient("POST", `/ledger/friend-invites/${inviteToken}/respond`, { action: "accept" });
+    expect(respondRes.status).toBe(200);
+    expect(respondRes.body.status).toBe("accepted");
+
+    const aliceCarolRow = (await aliceClient("GET", "/ledger/friends")).body.find((f: any) => f.userId === carolReg.body.id);
+    const carolAliceRow = (await carolClient("GET", "/ledger/friends")).body.find((f: any) => f.userId === alice.id);
+    expect(aliceCarolRow?.connectionStatus).toBe("connected");
+    expect(carolAliceRow?.connectionStatus).toBe("connected");
+
+    // 3. Phone-only invite (no email) -> Share link -> Sunny logs in & accepts via token -> links both accounts!
+    const phoneOnly = await aliceClient("POST", "/ledger/contacts", {
+      name: "Sunny Phone",
+      phone: "+919876500001",
+    });
+    expect(phoneOnly.status).toBe(201);
+    expect(phoneOnly.body.inviteUrl).toMatch(/^\/friend-invite\//);
+    const phoneToken = String(phoneOnly.body.inviteUrl).split("/friend-invite/")[1]!;
+
+    const sunnyClient = makeClient();
+    const sunny = await loginAs(sunnyClient, `sunny-phone-${tag}@hisab.test`, "Sunny");
+    const sunnyAccept = await sunnyClient("POST", `/ledger/friend-invites/${phoneToken}/respond`, { action: "accept" });
+    expect(sunnyAccept.status).toBe(200);
+
+    const aliceSunny = (await aliceClient("GET", "/ledger/friends")).body.find((f: any) => f.userId === sunny.id);
+    const sunnyAlice = (await sunnyClient("GET", "/ledger/friends")).body.find((f: any) => f.userId === alice.id);
+    expect(aliceSunny?.connectionStatus).toBe("connected");
+    expect(sunnyAlice?.connectionStatus).toBe("connected");
   });
 });

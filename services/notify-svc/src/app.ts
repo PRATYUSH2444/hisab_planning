@@ -291,6 +291,7 @@ export async function notifyUsersDirect(params: {
   body: string;
   emailSubject?: string;
   url?: string;
+  skipEmail?: boolean;
 }) {
   const targets = [...new Set(params.recipientUserIds.filter(Boolean))];
   if (targets.length === 0) return;
@@ -307,7 +308,7 @@ export async function notifyUsersDirect(params: {
 
   await dispatchPushToUsers(rows, params.title, params.body, params.url ?? "/");
 
-  if (!emailConfigured()) return;
+  if (params.skipEmail || !emailConfigured()) return;
   const dailyLimit = getNotifyDailyLimit();
   const now = Date.now();
   const daily = await db.select().from(emailDaily).where(eq(emailDaily.day, today()));
@@ -355,6 +356,101 @@ export async function notifyUsersDirect(params: {
         .where(eq(emailOutbox.id, outboxId));
     }
   }
+}
+
+export async function sendFriendInviteEmail(params: {
+  senderUserId: string;
+  senderName: string;
+  recipientEmail: string;
+  recipientName: string;
+  invitePath: string;
+  message?: string | null;
+  lang?: Lang;
+}): Promise<{ emailSent: boolean }> {
+  if (!emailConfigured()) return { emailSent: false };
+  const recipient = params.recipientEmail.trim().toLowerCase();
+  if (!recipient || recipient.startsWith("deleted.")) return { emailSent: false };
+
+  const hi = params.lang === "hi";
+  const safeSender = params.senderName.trim() || (hi ? "एक दोस्त" : "A friend");
+  const firstRecipient = params.recipientName.trim().split(/\s+/)[0] || "";
+  const greeting = firstRecipient ? (hi ? `नमस्ते ${firstRecipient}, ` : `Hi ${firstRecipient}, `) : "";
+  const noteLine = params.message?.trim()
+    ? hi
+      ? ` संदेश: “${params.message.trim()}”`
+      : ` Note: “${params.message.trim()}”`
+    : "";
+
+  const subject = hi
+    ? `${safeSender} ने आपको hisab. पर फ्रेंड रिक्वेस्ट भेजी है`
+    : `${safeSender} added you as a friend on hisab.`;
+  const title = hi
+    ? `${safeSender} ने आपको फ्रेंड के रूप में जोड़ा है`
+    : `${safeSender} wants to connect with you on hisab.`;
+  const body = hi
+    ? `${greeting}${safeSender} आपके साथ hisab. पर जुड़ना चाहते हैं ताकि आप मिलकर खर्च लिख सकें, बांट सकें और निपटा सकें। नीचे टैप करके लॉगिन करें और स्वीकार करें।${noteLine}`
+    : `${greeting}${safeSender} added you on hisab. so you can track, split, and settle shared expenses effortlessly.${noteLine}`;
+
+  const db = await getDb();
+  const now = Date.now();
+  const outboxId = newId();
+  await db.insert(emailOutbox).values({
+    id: outboxId,
+    userId: params.senderUserId,
+    activityId: null,
+    kind: "direct_notice",
+    recipientEmail: recipient,
+    subject,
+    payload: { title, body, url: params.invitePath },
+    attempts: 0,
+    nextAttemptAt: now,
+    lastError: null,
+    createdAt: now,
+  });
+
+  const dailyLimit = getNotifyDailyLimit();
+  const daily = await db.select().from(emailDaily).where(eq(emailDaily.day, today()));
+  const sentCount = daily[0]?.count ?? 0;
+  if (sentCount >= dailyLimit) {
+    return { emailSent: false };
+  }
+
+  const target = params.invitePath.startsWith("http")
+    ? params.invitePath
+    : `${appBaseUrl()}${params.invitePath.startsWith("/") ? params.invitePath : `/${params.invitePath}`}`;
+  const ctaLabel = hi ? "आमंत्रण देखें और स्वीकार करें" : "Review & Accept Invite";
+  const footerLine = hi
+    ? "hisab. · हर खर्च की एक कहानी है। हर रुपये की एक सही जगह।"
+    : "hisab. · Every expense has a story. Every rupee has a place.";
+  const html = `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e4e4e7;border-radius:14px;background:#ffffff">
+    <p style="font-weight:800;font-size:20px;margin:0 0 12px;color:#111827">hisab<span style="color:#f4a93b">.</span></p>
+    <p style="font-weight:700;font-size:16px;margin:0 0 8px;color:#111827">${escapeHtml(title)}</p>
+    <p style="margin:0 0 18px;color:#3f3f46;font-size:14px;line-height:1.55">${escapeHtml(body)}</p>
+    <a href="${escapeHtml(target)}" style="display:inline-block;background:#111827;color:#ffffff;text-decoration:none;font-weight:700;font-size:13px;padding:11px 18px;border-radius:8px">${escapeHtml(ctaLabel)}</a>
+    <p style="margin:18px 0 0;color:#71717a;font-size:11px">${escapeHtml(footerLine)}</p>
+  </div>`;
+
+  const sendRes = await sendEmail(recipient, {
+    subject,
+    html,
+    text: `${title}\n\n${body}\n\n${ctaLabel}: ${target}`,
+  });
+  if (sendRes.ok) {
+    await db
+      .update(emailOutbox)
+      .set({ sentAt: Date.now(), attempts: 1, lastError: null })
+      .where(eq(emailOutbox.id, outboxId));
+    return { emailSent: true };
+  }
+  await db
+    .update(emailOutbox)
+    .set({
+      attempts: 1,
+      nextAttemptAt: Date.now() + 5 * 60_000,
+      lastError: sendRes.error ?? "send_failed",
+    })
+    .where(eq(emailOutbox.id, outboxId));
+  return { emailSent: false };
 }
 
 async function deleteExternalBlobIfNeeded(row: {
@@ -586,7 +682,7 @@ async function runMaintenanceAndScheduleTick() {
           html = buildActionEmailHtml(subject, subject, `/trips/${a.tripId}`);
           text = subject;
         }
-        const sendRes = await sendEmail(u.email, { subject, html, text });
+        const sendRes = await sendEmail(item.recipientEmail || u.email, { subject, html, text });
         const nextAttempt = item.attempts + 1;
         if (sendRes.ok) {
           sentCount += 1;

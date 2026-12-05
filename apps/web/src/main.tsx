@@ -14,6 +14,7 @@ import { ExpenseScreen, NewExpenseRedirect } from "./screens/AddExpense";
 import { CollectionDetail, Collections } from "./screens/Collections";
 import { Explore } from "./screens/Explore";
 import { FriendDetail } from "./screens/FriendDetail";
+import { FriendInvite } from "./screens/FriendInvite";
 import { Friends } from "./screens/Friends";
 import { Home } from "./screens/Home";
 import { HostClaimSession } from "./screens/HostClaimSession";
@@ -138,6 +139,7 @@ createRoot(document.getElementById("root")!).render(
               <Route path="/expense/new" element={<NewExpenseRedirect />} />
               <Route path="/explore" element={<Explore />} />
               <Route path="/join/:token" element={<Join />} />
+              <Route path="/friend-invite/:token" element={<FriendInvite />} />
               <Route path="/activity" element={<Activity />} />
               <Route path="/account" element={<Account />} />
               <Route path="*" element={<Navigate to="/" replace />} />
