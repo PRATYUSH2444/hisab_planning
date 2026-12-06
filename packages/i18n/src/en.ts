@@ -1220,6 +1220,7 @@ const en = {
       noCategorySpend: "Log a group split, direct split, or Quick Tab to see where your money goes.",
       topCategoryChip: "Top: {{category}}",
       importTitle: "Import from Splitwise",
+      dataAndHelpTitle: "Data & walkthrough",
       importDesc: "Paste or upload your Splitwise export file to bring over your groups.",
       importBtn: "Import File",
       importSuccess: "Imported {{count}} expenses into a new group!",

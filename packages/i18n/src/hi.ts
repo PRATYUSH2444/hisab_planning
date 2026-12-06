@@ -1226,6 +1226,7 @@ const hi: DeepString<Translations> = {
       noCategorySpend: "अपना खर्च देखने के लिए कोई स्प्लिट या क्विक टैब जोड़ें।",
       topCategoryChip: "सबसे ज़्यादा: {{category}}",
       importTitle: "Splitwise से इम्पोर्ट करें",
+      dataAndHelpTitle: "डेटा और गाइड",
       importDesc: "अपने ग्रुप लाने के लिए Splitwise एक्सपोर्ट फ़ाइल पेस्ट या अपलोड करें।",
       importBtn: "फ़ाइल इम्पोर्ट करें",
       importSuccess: "नए ग्रुप में {{count}} खर्च इम्पोर्ट हुए!",

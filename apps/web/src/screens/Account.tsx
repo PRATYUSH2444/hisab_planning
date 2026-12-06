@@ -204,56 +204,37 @@ export function Account() {
       </div>
 
       <Card className="mt-4 divide-y divide-line overflow-hidden">
-        <Link to="/activity" className="flex items-center justify-between px-4 py-3.5 transition hover:bg-canvas/60">
-          <span className="flex items-center gap-3">
-            <span className="inline-flex size-9 items-center justify-center rounded-md border border-line bg-canvas text-ink">
+        <Link to="/activity" className="flex items-center justify-between gap-3 px-4 py-3.5 transition hover:bg-canvas/60">
+          <span className="flex min-w-0 flex-1 items-center gap-3">
+            <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-line bg-canvas text-ink">
               <PulseIcon size={18} weight="duotone" />
             </span>
-            <span>
-              <span className="block font-bold text-ink">{t("activity.title")}</span>
-              <span className="block text-xs text-muted">{t("account.activitySubtitle")}</span>
+            <span className="min-w-0">
+              <span className="block truncate font-bold text-ink">{t("activity.title")}</span>
+              <span className="block truncate text-xs text-muted">{t("account.activitySubtitle")}</span>
             </span>
           </span>
-          <CaretRightIcon size={16} className="text-muted" />
+          <CaretRightIcon size={16} className="shrink-0 text-muted" />
         </Link>
         <button
           type="button"
           onClick={() => setLinksOpen(true)}
-          className="flex w-full items-center justify-between px-4 py-3.5 text-left transition hover:bg-canvas/60"
+          className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-canvas/60"
         >
-          <span className="flex items-center gap-3">
-            <span className="inline-flex size-9 items-center justify-center rounded-md border border-line bg-canvas text-ink">
+          <span className="flex min-w-0 flex-1 items-center gap-3">
+            <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-line bg-canvas text-ink">
               <LinkSimpleIcon size={18} weight="duotone" />
             </span>
-            <span>
-              <span className="block font-bold text-ink">{t("publicLinksManage.title")}</span>
-              <span className="block text-xs text-muted">
+            <span className="min-w-0">
+              <span className="block truncate font-bold text-ink">{t("publicLinksManage.title")}</span>
+              <span className="block truncate text-xs text-muted">
                 {t("publicLinksManage.activeCount", {
                   count: (publicLinks.data ?? []).filter((l) => !l.revokedAt && l.expiresAt >= Date.now()).length,
                 })}
               </span>
             </span>
           </span>
-          <CaretRightIcon size={16} className="text-muted" />
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            clearLocalOnboardingForReplay(me.id);
-            navigate("/?tour=1");
-          }}
-          className="flex w-full items-center justify-between px-4 py-3.5 text-left transition hover:bg-canvas/60"
-        >
-          <span className="flex items-center gap-3">
-            <span className="inline-flex size-9 items-center justify-center rounded-md border border-line bg-canvas text-saffron-400">
-              <SparkleIcon size={18} weight="duotone" />
-            </span>
-            <span>
-              <span className="block font-bold text-ink">{t("finalSpec.accountExtra.replayTourTitle")}</span>
-              <span className="block text-xs text-muted">{t("finalSpec.accountExtra.replayTourDesc")}</span>
-            </span>
-          </span>
-          <CaretRightIcon size={16} className="text-muted" />
+          <CaretRightIcon size={16} className="shrink-0 text-muted" />
         </button>
       </Card>
 
@@ -629,23 +610,23 @@ export function Account() {
         </button>
       </Card>
 
-      <SectionTitle>{t("finalSpec.accountExtra.importTitle")}</SectionTitle>
+      <SectionTitle>{t("finalSpec.accountExtra.dataAndHelpTitle")}</SectionTitle>
       <Card className="divide-y divide-line overflow-hidden">
         <button
           type="button"
           onClick={() => setImportOpen(true)}
-          className="flex w-full items-center justify-between px-4 py-3.5 text-left transition hover:bg-canvas/60"
+          className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-canvas/60"
         >
-          <span className="flex items-center gap-3">
-            <span className="inline-flex size-9 items-center justify-center rounded-md border border-line bg-canvas text-ink">
+          <span className="flex min-w-0 flex-1 items-center gap-3">
+            <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-line bg-canvas text-ink">
               <UploadSimpleIcon size={18} weight="duotone" />
             </span>
-            <span>
+            <span className="min-w-0">
               <span className="block font-bold text-ink">{t("finalSpec.accountExtra.importTitle")}</span>
               <span className="block text-xs text-muted">{t("finalSpec.accountExtra.importDesc")}</span>
             </span>
           </span>
-          <CaretRightIcon size={16} className="text-muted" />
+          <CaretRightIcon size={16} className="shrink-0 text-muted" />
         </button>
 
         <button
@@ -670,18 +651,18 @@ export function Account() {
               setExportErr(err instanceof Error ? err : new Error(t("errors.generic")));
             }
           }}
-          className="flex w-full items-center justify-between px-4 py-3.5 text-left transition hover:bg-canvas/60"
+          className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-canvas/60"
         >
-          <span className="flex items-center gap-3">
-            <span className="inline-flex size-9 items-center justify-center rounded-md border border-line bg-canvas text-ink">
+          <span className="flex min-w-0 flex-1 items-center gap-3">
+            <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-line bg-canvas text-ink">
               <DownloadSimpleIcon size={18} weight="duotone" />
             </span>
-            <span>
+            <span className="min-w-0">
               <span className="block font-bold text-ink">{t("finalSpec.accountExtra.exportDataTitle")}</span>
               <span className="block text-xs text-muted">{t("finalSpec.accountExtra.exportDataDesc")}</span>
             </span>
           </span>
-          <CaretRightIcon size={16} className="text-muted" />
+          <CaretRightIcon size={16} className="shrink-0 text-muted" />
         </button>
         <button
           type="button"
@@ -689,18 +670,18 @@ export function Account() {
             clearLocalOnboardingForReplay(me.id);
             navigate("/?tour=1");
           }}
-          className="flex w-full items-center justify-between px-4 py-3.5 text-left transition hover:bg-canvas/60"
+          className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-canvas/60"
         >
-          <span className="flex items-center gap-3">
-            <span className="inline-flex size-9 items-center justify-center rounded-md border border-line bg-canvas text-saffron-400">
+          <span className="flex min-w-0 flex-1 items-center gap-3">
+            <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-line bg-canvas text-saffron-400">
               <SparkleIcon size={18} weight="duotone" />
             </span>
-            <span>
+            <span className="min-w-0">
               <span className="block font-bold text-ink">{t("finalSpec.accountExtra.replayTourTitle")}</span>
               <span className="block text-xs text-muted">{t("finalSpec.accountExtra.replayTourDesc")}</span>
             </span>
           </span>
-          <CaretRightIcon size={16} className="text-muted" />
+          <CaretRightIcon size={16} className="shrink-0 text-muted" />
         </button>
       </Card>
 
