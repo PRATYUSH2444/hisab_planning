@@ -12,6 +12,7 @@ import {
   useLoan,
   useRejectLoan,
   useRejectRepayment,
+  useResendLoanConfirm,
   useRevertLoan,
   useShareLoanLink,
   useUpdateLoan,
@@ -24,6 +25,7 @@ import {
   CheckIcon,
   ClockCounterClockwiseIcon,
   CopyIcon,
+  EnvelopeIcon,
   HandCoinsIcon,
   HandshakeIcon,
   LinkSimpleIcon,
@@ -80,7 +82,10 @@ export function NewLoan() {
       },
       {
         onSuccess: (res) => {
-          navigate(`/loans/${res.id}?token=${encodeURIComponent(res.confirmToken)}`, { replace: true });
+          navigate(
+            `/loans/${res.id}?token=${encodeURIComponent(res.confirmToken)}${res.emailSent ? "&emailSent=1" : ""}`,
+            { replace: true },
+          );
         },
       },
     );
@@ -222,6 +227,7 @@ export function LoanDetail() {
   const cancelDeleteLoan = useCancelDeleteLoan();
   const revertLoan = useRevertLoan();
   const shareLoanLink = useShareLoanLink();
+  const resendLoanConfirm = useResendLoanConfirm();
 
   const [repayOpen, setRepayOpen] = useState(false);
   const [repayAmountText, setRepayAmountText] = useState("");
@@ -235,8 +241,10 @@ export function LoanDetail() {
   const [deletedState, setDeletedState] = useState<"none" | "draft_undo" | "mutual_done">("none");
   const [mintedUrl, setMintedUrl] = useState<string | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
+  const [emailResent, setEmailResent] = useState(false);
 
   const freshToken = params.get("token");
+  const initialEmailSent = params.get("emailSent") === "1";
   const confirmLink = mintedUrl ?? (freshToken ? `${window.location.origin}/loan/${freshToken}` : null);
 
   if (deletedState === "mutual_done") {
@@ -431,37 +439,61 @@ export function LoanDetail() {
         </Card>
       )}
 
-      {!loan.confirmedByCounterparty && loan.status === "pending_confirm" && !loan.canConfirm && (
-        <Card className="mb-4 space-y-2.5 border-saffron-400/50 bg-saffron-100/40 p-4">
-          <div className="flex items-center gap-2">
-            <span className="rounded bg-saffron-400 px-2 py-0.5 text-[11px] font-extrabold text-zinc-950">
-              {t("udhaar.notConfirmed")}
-            </span>
-          </div>
-          <p className="text-xs text-muted">{t("udhaar.confirmHint")}</p>
-          <div className="flex flex-wrap gap-2 pt-1">
-            <button
-              type="button"
-              disabled={shareLoanLink.isPending}
-              onClick={handleMintAndCopyLink}
-              className="inline-flex items-center gap-1.5 rounded-md bg-ink px-3 py-1.5 text-xs font-bold text-canvas"
-            >
-              {copiedToken ? <CheckIcon size={13} weight="bold" /> : confirmLink ? <CopyIcon size={13} weight="bold" /> : <LinkSimpleIcon size={13} weight="bold" />}
-              {copiedToken ? t("udhaar.copiedConfirmLink") : confirmLink ? t("udhaar.shareConfirmLink") : t("udhaar.shareAnytime")}
-            </button>
-            {confirmLink && "share" in navigator && (
+      {!loan.confirmedByCounterparty && loan.status === "pending_confirm" && !loan.canConfirm && (() => {
+        const counterpartyEmail = loan.viewerRole === "lender" ? loan.borrowerEmail : loan.lenderEmail;
+        return (
+          <Card className="mb-4 space-y-2.5 border-saffron-400/50 bg-saffron-100/40 p-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="rounded bg-saffron-400 px-2 py-0.5 text-[11px] font-extrabold text-zinc-950">
+                {t("udhaar.notConfirmed")}
+              </span>
+              {(emailResent || initialEmailSent) && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-owed-700">
+                  <CheckIcon size={12} weight="bold" />
+                  {emailResent ? t("udhaar.resendConfirmSent") : t("udhaar.confirmEmailAutoSent")}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-muted">{t("udhaar.confirmHint")}</p>
+            <div className="flex flex-wrap gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => void navigator.share({ url: confirmLink, title: t("udhaar.title") }).catch(() => {})}
-                className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink"
+                disabled={shareLoanLink.isPending}
+                onClick={handleMintAndCopyLink}
+                className="inline-flex items-center gap-1.5 rounded-md bg-ink px-3 py-1.5 text-xs font-bold text-canvas"
               >
-                <ShareNetworkIcon size={13} weight="bold" />
-                {t("trips.share")}
+                {copiedToken ? <CheckIcon size={13} weight="bold" /> : confirmLink ? <CopyIcon size={13} weight="bold" /> : <LinkSimpleIcon size={13} weight="bold" />}
+                {copiedToken ? t("udhaar.copiedConfirmLink") : confirmLink ? t("udhaar.shareConfirmLink") : t("udhaar.shareAnytime")}
               </button>
-            )}
-          </div>
-        </Card>
-      )}
+              {counterpartyEmail && (
+                <button
+                  type="button"
+                  disabled={resendLoanConfirm.isPending}
+                  onClick={() =>
+                    resendLoanConfirm.mutate(loan.id, {
+                      onSuccess: () => setEmailResent(true),
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink hover:border-ink/40"
+                >
+                  <EnvelopeIcon size={13} weight="bold" />
+                  {t("udhaar.resendConfirmEmail")}
+                </button>
+              )}
+              {confirmLink && "share" in navigator && (
+                <button
+                  type="button"
+                  onClick={() => void navigator.share({ url: confirmLink, title: t("udhaar.title") }).catch(() => {})}
+                  className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink"
+                >
+                  <ShareNetworkIcon size={13} weight="bold" />
+                  {t("trips.share")}
+                </button>
+              )}
+            </div>
+          </Card>
+        );
+      })()}
 
       <div className="mb-3 empty:hidden">
         <ErrorNote
@@ -473,6 +505,7 @@ export function LoanDetail() {
             rejectLoan.error ??
             confirmRepayment.error ??
             rejectRepayment.error ??
+            resendLoanConfirm.error ??
             forgive.error
           }
         />

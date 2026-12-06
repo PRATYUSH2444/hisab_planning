@@ -20,5 +20,10 @@ export const MIGRATIONS: readonly MigrationEntry[] = [
     "id": "0003_friend_requests",
     "checksum": "2b6299c688c89c008213755f19bee9df7a4b3e041b5349be8a2c605b24d6b1cd",
     "sql": "-- Mutual Friend Invitations & Two-Way Connection Handshake (Migration 0003)\nCREATE TABLE friend_requests (\n  id TEXT PRIMARY KEY,\n  sender_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n  recipient_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,\n  recipient_name TEXT NOT NULL,\n  recipient_email TEXT,\n  recipient_phone TEXT,\n  contact_id TEXT REFERENCES user_contacts(id) ON DELETE SET NULL,\n  token_hash TEXT NOT NULL UNIQUE,\n  sealed_token TEXT,\n  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'declined', 'cancelled')),\n  message TEXT,\n  last_reminded_at BIGINT,\n  created_at BIGINT NOT NULL CHECK (created_at > 0),\n  updated_at BIGINT NOT NULL,\n  responded_at BIGINT,\n  CHECK (updated_at >= created_at),\n  CHECK (recipient_user_id IS NULL OR recipient_user_id <> sender_user_id)\n);\nCREATE INDEX friend_requests_sender_idx ON friend_requests(sender_user_id, status);\nCREATE INDEX friend_requests_recipient_idx ON friend_requests(recipient_user_id, status) WHERE recipient_user_id IS NOT NULL;\nCREATE INDEX friend_requests_email_idx ON friend_requests(recipient_email, status) WHERE recipient_email IS NOT NULL;\nCREATE INDEX friend_requests_contact_idx ON friend_requests(contact_id) WHERE contact_id IS NOT NULL;\n"
+  },
+  {
+    "id": "0004_direct_splits",
+    "checksum": "07e10cac6d619e46c7c0fee1ab4d7fdef8bcd2b719cb473b603e038eb064cffe",
+    "sql": "-- Direct Splits (\"No Group Required\") Flag on Trips Ledger Containers (Migration 0004)\nALTER TABLE trips\n  ADD COLUMN IF NOT EXISTS is_direct BOOLEAN NOT NULL DEFAULT false;\n\nCREATE INDEX IF NOT EXISTS trips_is_direct_idx ON trips(is_direct) WHERE deleted_at IS NULL;\n"
   }
 ];

@@ -1,5 +1,12 @@
 import type { ActivityData, ActivityType, Lang } from "@hisab/contracts";
-import { advanceRecurringDate, formatMoney, splitByWeights } from "@hisab/core";
+import {
+  advanceRecurringDate,
+  aggregateFriendLedgers,
+  formatMoney,
+  splitByWeights,
+  type GroupLedgerInput,
+  type LoanLedgerInput,
+} from "@hisab/core";
 import {
   activity,
   collectionContributions,
@@ -9,14 +16,17 @@ import {
   emailOutbox,
   expenses,
   expenseShares,
+  friendLinks,
   getDb,
   idempotencyKeys,
+  loanRepayments,
   loans,
   nudgeLogs,
   publicLinks,
   receiptBlobs,
   recurringBills,
   sessions,
+  settlements,
   tripMembers,
   trips,
   users,
@@ -358,38 +368,19 @@ export async function notifyUsersDirect(params: {
   }
 }
 
-export async function sendFriendInviteEmail(params: {
+async function dispatchDirectNoticeEmail(params: {
   senderUserId: string;
-  senderName: string;
   recipientEmail: string;
-  recipientName: string;
-  invitePath: string;
-  message?: string | null;
+  subject: string;
+  title: string;
+  body: string;
+  ctaLabel: string;
+  actionPath: string;
   lang?: Lang;
 }): Promise<{ emailSent: boolean }> {
   if (!emailConfigured()) return { emailSent: false };
   const recipient = params.recipientEmail.trim().toLowerCase();
   if (!recipient || recipient.startsWith("deleted.")) return { emailSent: false };
-
-  const hi = params.lang === "hi";
-  const safeSender = params.senderName.trim() || (hi ? "एक दोस्त" : "A friend");
-  const firstRecipient = params.recipientName.trim().split(/\s+/)[0] || "";
-  const greeting = firstRecipient ? (hi ? `नमस्ते ${firstRecipient}, ` : `Hi ${firstRecipient}, `) : "";
-  const noteLine = params.message?.trim()
-    ? hi
-      ? ` संदेश: “${params.message.trim()}”`
-      : ` Note: “${params.message.trim()}”`
-    : "";
-
-  const subject = hi
-    ? `${safeSender} ने आपको hisab. पर फ्रेंड रिक्वेस्ट भेजी है`
-    : `${safeSender} added you as a friend on hisab.`;
-  const title = hi
-    ? `${safeSender} ने आपको फ्रेंड के रूप में जोड़ा है`
-    : `${safeSender} wants to connect with you on hisab.`;
-  const body = hi
-    ? `${greeting}${safeSender} आपके साथ hisab. पर जुड़ना चाहते हैं ताकि आप मिलकर खर्च लिख सकें, बांट सकें और निपटा सकें। नीचे टैप करके लॉगिन करें और स्वीकार करें।${noteLine}`
-    : `${greeting}${safeSender} added you on hisab. so you can track, split, and settle shared expenses effortlessly.${noteLine}`;
 
   const db = await getDb();
   const now = Date.now();
@@ -400,8 +391,8 @@ export async function sendFriendInviteEmail(params: {
     activityId: null,
     kind: "direct_notice",
     recipientEmail: recipient,
-    subject,
-    payload: { title, body, url: params.invitePath },
+    subject: params.subject,
+    payload: { title: params.title, body: params.body, url: params.actionPath },
     attempts: 0,
     nextAttemptAt: now,
     lastError: null,
@@ -410,30 +401,29 @@ export async function sendFriendInviteEmail(params: {
 
   const dailyLimit = getNotifyDailyLimit();
   const daily = await db.select().from(emailDaily).where(eq(emailDaily.day, today()));
-  const sentCount = daily[0]?.count ?? 0;
-  if (sentCount >= dailyLimit) {
+  if ((daily[0]?.count ?? 0) >= dailyLimit) {
     return { emailSent: false };
   }
 
-  const target = params.invitePath.startsWith("http")
-    ? params.invitePath
-    : `${appBaseUrl()}${params.invitePath.startsWith("/") ? params.invitePath : `/${params.invitePath}`}`;
-  const ctaLabel = hi ? "आमंत्रण देखें और स्वीकार करें" : "Review & Accept Invite";
+  const target = params.actionPath.startsWith("http")
+    ? params.actionPath
+    : `${appBaseUrl()}${params.actionPath.startsWith("/") ? params.actionPath : `/${params.actionPath}`}`;
+  const hi = params.lang === "hi";
   const footerLine = hi
     ? "hisab. · हर खर्च की एक कहानी है। हर रुपये की एक सही जगह।"
     : "hisab. · Every expense has a story. Every rupee has a place.";
   const html = `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #e4e4e7;border-radius:14px;background:#ffffff">
     <p style="font-weight:800;font-size:20px;margin:0 0 12px;color:#111827">hisab<span style="color:#f4a93b">.</span></p>
-    <p style="font-weight:700;font-size:16px;margin:0 0 8px;color:#111827">${escapeHtml(title)}</p>
-    <p style="margin:0 0 18px;color:#3f3f46;font-size:14px;line-height:1.55">${escapeHtml(body)}</p>
-    <a href="${escapeHtml(target)}" style="display:inline-block;background:#111827;color:#ffffff;text-decoration:none;font-weight:700;font-size:13px;padding:11px 18px;border-radius:8px">${escapeHtml(ctaLabel)}</a>
+    <p style="font-weight:700;font-size:16px;margin:0 0 8px;color:#111827">${escapeHtml(params.title)}</p>
+    <p style="margin:0 0 18px;color:#3f3f46;font-size:14px;line-height:1.55">${escapeHtml(params.body)}</p>
+    <a href="${escapeHtml(target)}" style="display:inline-block;background:#111827;color:#ffffff;text-decoration:none;font-weight:700;font-size:13px;padding:11px 18px;border-radius:8px">${escapeHtml(params.ctaLabel)}</a>
     <p style="margin:18px 0 0;color:#71717a;font-size:11px">${escapeHtml(footerLine)}</p>
   </div>`;
 
   const sendRes = await sendEmail(recipient, {
-    subject,
+    subject: params.subject,
     html,
-    text: `${title}\n\n${body}\n\n${ctaLabel}: ${target}`,
+    text: `${params.title}\n\n${params.body}\n\n${params.ctaLabel}: ${target}`,
   });
   if (sendRes.ok) {
     await db
@@ -451,6 +441,87 @@ export async function sendFriendInviteEmail(params: {
     })
     .where(eq(emailOutbox.id, outboxId));
   return { emailSent: false };
+}
+
+export async function sendFriendInviteEmail(params: {
+  senderUserId: string;
+  senderName: string;
+  recipientEmail: string;
+  recipientName: string;
+  invitePath: string;
+  message?: string | null;
+  lang?: Lang;
+}): Promise<{ emailSent: boolean }> {
+  const hi = params.lang === "hi";
+  const safeSender = params.senderName.trim() || (hi ? "एक दोस्त" : "A friend");
+  const firstRecipient = params.recipientName.trim().split(/\s+/)[0] || "";
+  const greeting = firstRecipient ? (hi ? `नमस्ते ${firstRecipient}, ` : `Hi ${firstRecipient}, `) : "";
+  const noteLine = params.message?.trim()
+    ? hi
+      ? ` संदेश: “${params.message.trim()}”`
+      : ` Note: “${params.message.trim()}”`
+    : "";
+
+  return dispatchDirectNoticeEmail({
+    senderUserId: params.senderUserId,
+    recipientEmail: params.recipientEmail,
+    subject: hi
+      ? `${safeSender} ने आपको hisab. पर फ्रेंड रिक्वेस्ट भेजी है`
+      : `${safeSender} added you as a friend on hisab.`,
+    title: hi
+      ? `${safeSender} ने आपको फ्रेंड के रूप में जोड़ा है`
+      : `${safeSender} wants to connect with you on hisab.`,
+    body: hi
+      ? `${greeting}${safeSender} आपके साथ hisab. पर जुड़ना चाहते हैं ताकि आप मिलकर खर्च लिख सकें, बांट सकें और निपटा सकें। नीचे टैप करके लॉगिन करें और स्वीकार करें।${noteLine}`
+      : `${greeting}${safeSender} added you on hisab. so you can track, split, and settle shared expenses effortlessly.${noteLine}`,
+    ctaLabel: hi ? "आमंत्रण देखें और स्वीकार करें" : "Review & Accept Invite",
+    actionPath: params.invitePath,
+    lang: params.lang,
+  });
+}
+
+export async function sendLoanConfirmEmail(params: {
+  senderUserId: string;
+  senderName: string;
+  recipientEmail: string;
+  recipientName: string;
+  direction: "lent" | "borrowed";
+  amountMinor: number;
+  currency: string;
+  confirmPath: string;
+  note?: string | null;
+  lang?: Lang;
+}): Promise<{ emailSent: boolean }> {
+  const hi = params.lang === "hi";
+  const safeSender = params.senderName.trim() || (hi ? "एक दोस्त" : "A friend");
+  const amtText = formatMoney(params.amountMinor, params.currency, hi ? "hi" : "en");
+  const noteLine = params.note?.trim() ? (hi ? ` नोट: “${params.note.trim()}”` : ` Note: “${params.note.trim()}”`) : "";
+
+  const subject = hi
+    ? `${safeSender} ने ${amtText} का उधार दर्ज किया — पुष्टि करें`
+    : `${safeSender} logged ${amtText} Udhaar — please confirm`;
+  const title = hi
+    ? `${amtText} का उधार कन्फर्म करें`
+    : `Confirm ${amtText} Udhaar with ${safeSender}`;
+  const body =
+    params.direction === "lent"
+      ? hi
+        ? `${safeSender} ने दर्ज किया है कि उन्होंने आपको ${amtText} उधार दिए हैं। सही होने पर नीचे एक टैप में पुष्टि करें।${noteLine}`
+        : `${safeSender} recorded that they lent you ${amtText}. Tap below to confirm or review in hisab.${noteLine}`
+      : hi
+        ? `${safeSender} ने दर्ज किया है कि उन्होंने आपसे ${amtText} उधार लिए हैं। सही होने पर नीचे एक टैप में पुष्टि करें।${noteLine}`
+        : `${safeSender} recorded that they borrowed ${amtText} from you. Tap below to confirm or review in hisab.${noteLine}`;
+
+  return dispatchDirectNoticeEmail({
+    senderUserId: params.senderUserId,
+    recipientEmail: params.recipientEmail,
+    subject,
+    title,
+    body,
+    ctaLabel: hi ? "देखें और कन्फर्म करें" : "Review & Confirm",
+    actionPath: params.confirmPath,
+    lang: params.lang,
+  });
 }
 
 async function deleteExternalBlobIfNeeded(row: {
@@ -746,12 +817,182 @@ async function runMaintenanceAndScheduleTick() {
     dueRemindersSent += 1;
   }
 
+  // 5. Process scheduled friend auto-reminders (`friend_links.next_remind_at`)
+  let autoRemindersSent = 0;
+  const dueAutoLinks = await db
+    .select()
+    .from(friendLinks)
+    .where(
+      and(
+        isNull(friendLinks.deletedAt),
+        isNotNull(friendLinks.autoRemindEveryDays),
+        isNotNull(friendLinks.nextRemindAt),
+        lte(friendLinks.nextRemindAt, now),
+        sql`${friendLinks.autoRemindSent} < ${friendLinks.autoRemindMax}`,
+      ),
+    )
+    .limit(30);
+
+  if (dueAutoLinks.length > 0) {
+    const ownerIds = [...new Set(dueAutoLinks.map((l) => l.ownerId))];
+    const ownerRows = await db.select().from(users).where(inArray(users.id, ownerIds));
+    const ownerMap = new Map(ownerRows.map((u) => [u.id, u]));
+
+    for (const lnk of dueAutoLinks) {
+      const owner = ownerMap.get(lnk.ownerId);
+      if (!owner || owner.email.startsWith("deleted.")) continue;
+
+      // Compute owner's live net with lnk.friendKey using existing shared ledger logic
+      const memberships = await db.select({ tripId: tripMembers.tripId }).from(tripMembers).where(eq(tripMembers.userId, owner.id));
+      const tIds = [...new Set(memberships.map((m) => m.tripId))];
+      let groupsInput: GroupLedgerInput[] = [];
+      const emailToUid = new Map<string, string>();
+      if (tIds.length > 0) {
+        const [tRows, mRows, eRows, sRows] = await Promise.all([
+          db.select().from(trips).where(and(inArray(trips.id, tIds), isNull(trips.deletedAt))),
+          db.select().from(tripMembers).where(inArray(tripMembers.tripId, tIds)),
+          db.select().from(expenses).where(and(inArray(expenses.tripId, tIds), isNull(expenses.deletedAt))),
+          db.select().from(settlements).where(and(inArray(settlements.tripId, tIds), isNull(settlements.deletedAt))),
+        ]);
+        const eIds = eRows.map((e) => e.id);
+        const shRows = eIds.length > 0 ? await db.select().from(expenseShares).where(inArray(expenseShares.expenseId, eIds)) : [];
+        const ems = [...new Set(mRows.map((m) => m.email?.toLowerCase()).filter((x): x is string => Boolean(x)))];
+        if (ems.length > 0) {
+          const uMatch = await db.select({ id: users.id, email: users.email }).from(users).where(inArray(users.email, ems));
+          for (const u of uMatch) emailToUid.set(u.email.toLowerCase(), u.id);
+        }
+        groupsInput = tRows.map((tr) => ({
+          id: tr.id,
+          name: tr.name,
+          simplify: tr.simplify,
+          members: mRows.filter((m) => m.tripId === tr.id).map((m) => ({
+            id: m.id,
+            userId: m.userId,
+            email: m.email,
+            name: m.name,
+          })),
+          expenses: eRows.filter((e) => e.tripId === tr.id).map((e) => ({
+            currency: e.currency,
+            shares: shRows.filter((s) => s.expenseId === e.id).map((s) => ({ memberId: s.memberId, paid: s.paid, owed: s.owed })),
+          })),
+          settlements: sRows.filter((s) => s.tripId === tr.id).map((s) => ({
+            currency: s.currency,
+            from: s.fromMember,
+            to: s.toMember,
+            amount: s.amount,
+          })),
+        }));
+      }
+
+      const lRows = await db
+        .select()
+        .from(loans)
+        .where(and(or(eq(loans.lenderUserId, owner.id), eq(loans.borrowerUserId, owner.id)), isNull(loans.deletedAt)));
+      const repaidByLoan = new Map<string, number>();
+      if (lRows.length > 0) {
+        const repRows = await db
+          .select({ loanId: loanRepayments.loanId, amount: loanRepayments.amount })
+          .from(loanRepayments)
+          .where(and(inArray(loanRepayments.loanId, lRows.map((l) => l.id)), eq(loanRepayments.status, "confirmed")));
+        for (const r of repRows) {
+          repaidByLoan.set(r.loanId, (repaidByLoan.get(r.loanId) ?? 0) + r.amount);
+        }
+      }
+      const loanInputs: LoanLedgerInput[] = lRows.map((lr) => ({
+        id: lr.id,
+        lenderUserId: lr.lenderUserId,
+        borrowerUserId: lr.borrowerUserId,
+        lenderName: lr.lenderName,
+        borrowerName: lr.borrowerName,
+        lenderEmail: lr.lenderEmail,
+        borrowerEmail: lr.borrowerEmail,
+        currency: lr.currency,
+        principal: lr.principal,
+        repaidMinor: repaidByLoan.get(lr.id) ?? 0,
+        forgivenMinor: lr.forgivenMinor,
+        note: lr.note,
+        dueDate: lr.dueDate,
+        confirmedByCounterparty: lr.confirmedByCounterparty,
+        status: lr.status,
+        tag: lr.tag,
+      }));
+      const ledgers = aggregateFriendLedgers({
+        viewerUserId: owner.id,
+        viewerEmail: owner.email,
+        groups: groupsInput,
+        loans: loanInputs,
+        emailToUserId: emailToUid,
+      });
+      const friend = ledgers.find((f) => f.friendKey === lnk.friendKey);
+      const owedEntry = friend ? Object.entries(friend.nets).find(([, v]) => v > 0) : undefined;
+      if (!owedEntry || owedEntry[1] <= 0) {
+        await db
+          .update(friendLinks)
+          .set({ autoRemindEveryDays: null, nextRemindAt: null, updatedAt: now })
+          .where(eq(friendLinks.id, lnk.id));
+        continue;
+      }
+
+      const [cur, amtMinor] = owedEntry;
+      const nextSent = lnk.autoRemindSent + 1;
+      const everyDays = lnk.autoRemindEveryDays ?? 3;
+      const nextAt = nextSent < lnk.autoRemindMax ? now + everyDays * DAY_MS : null;
+      await db.transaction(async (tx) => {
+        await tx
+          .update(friendLinks)
+          .set({
+            autoRemindSent: nextSent,
+            nextRemindAt: nextAt,
+            lastNudgedAt: now,
+            nudgeCount: lnk.nudgeCount + 1,
+            updatedAt: now,
+          })
+          .where(eq(friendLinks.id, lnk.id));
+        await tx.insert(nudgeLogs).values({
+          id: newId(),
+          fromUserId: owner.id,
+          friendKey: lnk.friendKey,
+          scenario: "gentle_second",
+          tone: "friendly",
+          lang: owner.lang,
+          channel: "schedule",
+          currency: cur,
+          amount: amtMinor,
+          remindAfter: null,
+          createdAt: now,
+        });
+      });
+
+      const amtFormatted = formatMoney(amtMinor, cur, owner.lang);
+      const targetUserId = friend?.userId ?? (lnk.friendKey.startsWith("u:") ? lnk.friendKey.slice(2) : null);
+      if (targetUserId) {
+        await notifyUsersDirect({
+          recipientUserIds: [targetUserId],
+          channel: "payment",
+          title: `Friendly reminder from ${owner.name}`,
+          body: `${amtFormatted} is waiting to settle up with ${owner.name} on hisab.`,
+          url: `/friends/${encodeURIComponent(`u:${owner.id}`)}`,
+        });
+      } else {
+        await notifyUsersDirect({
+          recipientUserIds: [owner.id],
+          channel: "payment",
+          title: `Scheduled reminder: ${friend?.name ?? "Friend"}`,
+          body: `${friend?.name ?? "Your friend"} owes ${amtFormatted}. Open Hisab to share a Pay Link.`,
+          url: `/friends/${encodeURIComponent(lnk.friendKey)}?nudge=1`,
+        });
+      }
+      autoRemindersSent += 1;
+    }
+  }
+
   const remainingOutbox = await db.select().from(emailOutbox).where(isNull(emailOutbox.sentAt));
   return {
     ok: true,
     recurringPosted,
     digestsSent,
     dueRemindersSent,
+    autoRemindersSent,
     pendingDigestCount: remainingOutbox.length,
   };
 }

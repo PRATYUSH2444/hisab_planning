@@ -469,10 +469,15 @@ function TripView({ trip }: { trip: Trip }) {
   }
 
   return (
-    <Screen back="/trips" tabs addExpenseFor={tab === "ai" ? undefined : trip.id}>
+    <Screen back={trip.isDirect ? "/friends" : "/trips"} tabs addExpenseFor={tab === "ai" ? undefined : trip.id}>
       <div className="flex items-start gap-4 px-1">
         <GroupIcon type={trip.type} size="lg" />
         <div className="min-w-0 flex-1">
+          {trip.isDirect && (
+            <span className="mb-1 inline-flex items-center rounded-full border border-saffron-400/40 bg-saffron-100/80 px-2.5 py-0.5 text-[11px] font-bold text-saffron-700">
+              {t("expense.directSplitBadge")}
+            </span>
+          )}
           <div className="flex items-center justify-between gap-2">
             <h1 className="truncate text-2xl font-extrabold tracking-tight">{trip.name}</h1>
             <div className="flex shrink-0 items-center gap-1">

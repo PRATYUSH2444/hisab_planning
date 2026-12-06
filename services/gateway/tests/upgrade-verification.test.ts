@@ -74,7 +74,7 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     const diskSql = fs.readFileSync(sqlPath, "utf8").replace(/\r\n/g, "\n");
     const diskChecksum = crypto.createHash("sha256").update(diskSql, "utf8").digest("hex");
 
-    expect(MIGRATIONS).toHaveLength(3);
+    expect(MIGRATIONS).toHaveLength(4);
     expect(MIGRATIONS[0]?.id).toBe("0001_initial_schema");
     expect(MIGRATIONS[0]?.checksum).toBe(diskChecksum);
 
@@ -92,6 +92,13 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     expect(MIGRATIONS[2]?.id).toBe("0003_friend_requests");
     expect(MIGRATIONS[2]?.checksum).toBe(diskChecksum3);
 
+    const diskSql4 = fs
+      .readFileSync(path.resolve(__dirname, "../../../packages/db/migrations/0004_direct_splits.sql"), "utf8")
+      .replace(/\r\n/g, "\n");
+    const diskChecksum4 = crypto.createHash("sha256").update(diskSql4, "utf8").digest("hex");
+    expect(MIGRATIONS[3]?.id).toBe("0004_direct_splits");
+    expect(MIGRATIONS[3]?.checksum).toBe(diskChecksum4);
+
     const migRows = await pgClient.query("SELECT id, checksum FROM _hisab_migrations ORDER BY id");
     expect(migRows.rows).toHaveLength(MIGRATIONS.length);
     expect(migRows.rows[0]?.id).toBe("0001_initial_schema");
@@ -100,6 +107,8 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     expect(migRows.rows[1]?.checksum).toBe(diskChecksum2);
     expect(migRows.rows[2]?.id).toBe("0003_friend_requests");
     expect(migRows.rows[2]?.checksum).toBe(diskChecksum3);
+    expect(migRows.rows[3]?.id).toBe("0004_direct_splits");
+    expect(migRows.rows[3]?.checksum).toBe(diskChecksum4);
 
     // Re-running migration runner is strictly idempotent
     const secondRun = await runMigrationsPglite(pgClient as any);
@@ -547,5 +556,149 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     const sunnyAlice = (await sunnyClient("GET", "/ledger/friends")).body.find((f: any) => f.userId === alice.id);
     expect(aliceSunny?.connectionStatus).toBe("connected");
     expect(sunnyAlice?.connectionStatus).toBe("connected");
+  });
+
+  it("supports Direct Splits without polluting Groups & Trips, auto-remind cron + Udhaar email claim/resend, and My Spend Insights + CSV", async () => {
+    const tag = Date.now();
+    const u1Client = makeClient();
+    const u2Client = makeClient();
+
+    const u1 = await loginAs(u1Client, `u1-core-${tag}@hisab.test`, "Aarav");
+    const u2Email = `u2-core-${tag}@hisab.test`;
+
+    // 1. Direct split creation (reused across identical participants & hidden from GET /trips)
+    const ds1 = await u1Client("POST", "/trips/direct", {
+      participants: [{ name: "Rohan", email: u2Email }],
+      currency: "INR",
+    });
+    expect(ds1.status).toBe(201);
+    expect(ds1.body.reused).toBe(false);
+
+    const ds2 = await u1Client("POST", "/trips/direct", {
+      participants: [{ name: "Rohan", email: u2Email }],
+      currency: "INR",
+    });
+    expect(ds2.status).toBe(200);
+    expect(ds2.body.tripId).toBe(ds1.body.tripId);
+    expect(ds2.body.reused).toBe(true);
+
+    // Direct split never appears in GET /trips
+    const u1Trips = await u1Client("GET", "/trips");
+    expect(u1Trips.status).toBe(200);
+    expect((u1Trips.body as any[]).some((t) => t.id === ds1.body.tripId)).toBe(false);
+
+    // Inspect trip detail shows isDirect = true and add an expense
+    const dsDetail = await u1Client("GET", `/trips/${ds1.body.tripId}`);
+    expect(dsDetail.status).toBe(200);
+    expect(dsDetail.body.isDirect).toBe(true);
+    const myMember = dsDetail.body.myMemberId;
+    const rohanMember = dsDetail.body.members.find((m: any) => m.id !== myMember);
+    expect(rohanMember).toBeTruthy();
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const expRes = await u1Client("POST", `/trips/${ds1.body.tripId}/expenses`, {
+      description: "Metro & Lunch",
+      category: "food",
+      currency: "INR",
+      amount: 60000,
+      date: todayStr,
+      splitMode: "equal",
+      shares: [
+        { memberId: myMember, paid: 60000, owed: 30000 },
+        { memberId: rohanMember.id, paid: 0, owed: 30000 },
+      ],
+    });
+    expect(expRes.status).toBe(201);
+
+    // 2. Udhaar for unregistered email -> resend + cooldown -> recipient registers -> loan claimed!
+    const loanRes = await u1Client("POST", "/ledger/loans", {
+      direction: "lent",
+      counterpartyName: "Rohan",
+      counterpartyEmail: u2Email,
+      currency: "INR",
+      principal: 50000,
+      note: "=Concert ticket",
+      date: todayStr,
+    });
+    expect(loanRes.status).toBe(201);
+
+    const resend1 = await u1Client("POST", `/ledger/loans/${loanRes.body.id}/resend`);
+    expect(resend1.status).toBe(200);
+    expect(resend1.body.ok).toBe(true);
+    const resend2 = await u1Client("POST", `/ledger/loans/${loanRes.body.id}/resend`);
+    expect(resend2.status).toBe(429);
+
+    // Register u2 -> loan automatically claimed by u2
+    const u2Reg = await u2Client("POST", "/auth/register", {
+      name: "Rohan Mehta",
+      email: u2Email,
+      password: "Password123!",
+      lang: "en",
+    });
+    expect(u2Reg.status).toBe(201);
+
+    const u2Loans = await u2Client("GET", "/ledger/loans");
+    expect(u2Loans.status).toBe(200);
+    expect((u2Loans.body as any[]).some((l) => l.id === loanRes.body.id)).toBe(true);
+
+    // Friend ledger includes direct split net balance & breakdown labels it "Direct split"
+    const u1Friends = await u1Client("GET", "/ledger/friends");
+    const rohanFriend = (u1Friends.body as any[]).find((f) => f.userId === u2Reg.body.id);
+    expect(rohanFriend).toBeTruthy();
+    expect(rohanFriend.nets.INR).toBeGreaterThanOrEqual(30000);
+
+    const breakdownRes = await u1Client("GET", `/people/${encodeURIComponent(rohanFriend.friendKey)}/breakdown`);
+    expect(breakdownRes.status).toBe(200);
+    expect((breakdownRes.body as any[]).some((b) => b.title === "Direct split" && b.subtitle === "No group")).toBe(true);
+
+    // 3. Auto-remind schedule + cron processing
+    const schedRes = await u1Client("POST", `/people/${encodeURIComponent(rohanFriend.friendKey)}/nudge`, {
+      channel: "schedule",
+      autoEveryDays: 3,
+    });
+    expect(schedRes.status).toBe(201);
+
+    await pgClient.query(
+      "UPDATE friend_links SET next_remind_at = $1 WHERE owner_id = $2",
+      [Date.now() - 60_000, u1.id],
+    );
+
+    const cronRes = await app.request("/api/cron/tick", {
+      method: "POST",
+      headers: { authorization: "Bearer test-cron-secret" },
+    });
+    expect(cronRes.status).toBe(200);
+    const cronBody = (await cronRes.json()) as { autoRemindersSent: number };
+    expect(cronBody.autoRemindersSent).toBeGreaterThanOrEqual(1);
+
+    // 4. Add a Quick Tab where Rohan paid ("they_paid") so Aarav's My Spend counts both direct split + Quick Tab!
+    const qtRes = await u1Client("POST", "/quick-tabs", {
+      direction: "they_paid",
+      category: "chai",
+      currency: "INR",
+      note: "=Ginger chai",
+      entries: [{ friendId: rohanFriend.friendKey, amountMinor: 4000 }],
+      source: "sheet",
+    });
+    expect(qtRes.status).toBe(201);
+
+    const spendRes = await u1Client("GET", "/ledger/my-spend?currency=INR");
+    expect(spendRes.status).toBe(200);
+    // 30000 (direct split) + 4000 (quick tab they_paid) = 34000
+    expect(spendRes.body.spentThisMonthByCurrency.INR).toBe(34000);
+    expect(spendRes.body.transactionCountThisMonth).toBe(2);
+    expect(spendRes.body.recentMonths).toHaveLength(4);
+    expect(spendRes.body.byCategoryThisMonth.find((c: any) => c.category === "food")?.amountMinor).toBe(30000);
+    expect(spendRes.body.byCategoryThisMonth.find((c: any) => c.category === "chai")?.amountMinor).toBe(4000);
+    expect(spendRes.body.topFriendsThisMonth[0]?.amountMinor).toBe(34000);
+
+    // 5. My Spend CSV Export includes both entries & sanitizes formula cells
+    const csvRes = await u1Client("GET", "/ledger/my-spend/csv");
+    expect(csvRes.status).toBe(200);
+    expect(csvRes.headers.get("content-type")).toContain("text/csv");
+    expect(csvRes.raw).toContain("Metro & Lunch");
+    expect(csvRes.raw).toContain("Direct split");
+    expect(csvRes.raw).toContain("Quick Tab");
+    expect(csvRes.raw).toContain("'=Ginger chai");
   });
 });

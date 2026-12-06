@@ -131,6 +131,7 @@ export const trips = pgTable(
     currency: text("currency").notNull().default("INR"),
     budgetMinor: bigint("budget_minor", { mode: "number" }),
     simplify: boolean("simplify").notNull().default(true),
+    isDirect: boolean("is_direct").notNull().default(false),
     presets: jsonb("presets").$type<SplitPreset[]>().notNull().default([]),
     inviteToken: text("invite_token").notNull().unique(),
     startDate: text("start_date"),

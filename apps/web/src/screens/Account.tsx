@@ -1,4 +1,5 @@
 import {
+  downloadMySpendCsv,
   uploadReceipt,
   useCleanupPublicLinks,
   useConfig,
@@ -12,24 +13,27 @@ import {
   useUser,
   useUserQrUrl,
 } from "@hisab/api-client";
-import { PAYMENT_RAILS, type PaymentRail } from "@hisab/contracts";
+import { CATEGORIES, PAYMENT_RAILS, type Category, type PaymentRail } from "@hisab/contracts";
 import { amountToText, formatMoney, minorDigits, parseAmount } from "@hisab/core";
 import {
   BellIcon,
   CaretRightIcon,
   CheckIcon,
+  CoffeeIcon,
   CopyIcon,
   DownloadSimpleIcon,
   LinkSimpleIcon,
   PencilSimpleIcon,
   PulseIcon,
   QrCodeIcon,
+  ReceiptIcon,
   SignOutIcon,
   SparkleIcon,
   TrashIcon,
   UploadSimpleIcon,
   XIcon,
 } from "@phosphor-icons/react";
+import { CATEGORY_ICONS } from "../components/icons";
 import { clearLocalOnboardingForReplay } from "../components/FirstRunOnboarding";
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
@@ -61,7 +65,7 @@ export function Account() {
   const publicLinks = usePublicLinks();
   const revokeLink = useRevokePublicLink();
   const cleanupLinks = useCleanupPublicLinks();
-  const mySpend = useMySpend();
+  const mySpend = useMySpend(me.currency);
   const importSplitwise = useImportSplitwise();
   const qrFileRef = useRef<HTMLInputElement>(null);
   const qrUrlQuery = useUserQrUrl(me.id, Boolean(me.paymentQrKey));
@@ -422,23 +426,48 @@ export function Account() {
       </Card>
 
       <SectionTitle>{t("finalSpec.accountExtra.mySpendTitle")}</SectionTitle>
-      <Card className="space-y-3 p-4">
+      <Card className="space-y-4 p-4">
         <div className="grid grid-cols-2 gap-3">
           <div className="flex flex-col justify-between gap-1.5 rounded-md border border-line bg-canvas p-3">
-            <p className="text-[11px] font-bold uppercase leading-snug text-muted">
-              {t("finalSpec.accountExtra.thisMonth", { month: mySpend.data?.month ?? new Date().toISOString().slice(0, 7) })}
-            </p>
-            <p className="num text-xl font-extrabold text-ink">
-              {formatMoney(mySpend.data?.spentThisMonthByCurrency[me.currency] ?? 0, me.currency, i18n.language)}
-            </p>
+            <div className="flex items-center justify-between gap-1">
+              <p className="text-[11px] font-bold uppercase leading-snug text-muted">
+                {t("finalSpec.accountExtra.thisMonth", { month: mySpend.data?.month ?? new Date().toISOString().slice(0, 7) })}
+              </p>
+            </div>
+            <div>
+              <p className="num text-xl font-extrabold text-ink">
+                {formatMoney(mySpend.data?.spentThisMonthByCurrency[me.currency] ?? 0, me.currency, i18n.language)}
+              </p>
+              <p className="text-[11px] font-medium text-muted">
+                {t("finalSpec.accountExtra.txCount", { count: mySpend.data?.transactionCountThisMonth ?? 0 })}
+              </p>
+            </div>
           </div>
           <div className="flex flex-col justify-between gap-1.5 rounded-md border border-line bg-canvas p-3">
             <p className="text-[11px] font-bold uppercase leading-snug text-muted">{t("finalSpec.accountExtra.allTime")}</p>
-            <p className="num text-xl font-extrabold text-ink">
-              {formatMoney(mySpend.data?.totalSpentAllTimeByCurrency[me.currency] ?? 0, me.currency, i18n.language)}
-            </p>
+            <div>
+              <p className="num text-xl font-extrabold text-ink">
+                {formatMoney(mySpend.data?.totalSpentAllTimeByCurrency[me.currency] ?? 0, me.currency, i18n.language)}
+              </p>
+              {(() => {
+                const cur = mySpend.data?.spentThisMonthByCurrency[me.currency] ?? 0;
+                const prev = mySpend.data?.spentPreviousMonthByCurrency?.[me.currency] ?? 0;
+                if (prev <= 0) return null;
+                const delta = Math.round(((cur - prev) / prev) * 100);
+                return (
+                  <p className={cn("text-[11px] font-bold", delta > 0 ? "text-owe-600" : delta < 0 ? "text-owed-700" : "text-muted")}>
+                    {delta > 0
+                      ? t("finalSpec.accountExtra.vsLastMonthUp", { pct: delta })
+                      : delta < 0
+                        ? t("finalSpec.accountExtra.vsLastMonthDown", { pct: Math.abs(delta) })
+                        : t("finalSpec.accountExtra.vsLastMonthFlat")}
+                  </p>
+                );
+              })()}
+            </div>
           </div>
         </div>
+
         {me.monthlyAllowanceMinor && me.monthlyAllowanceMinor > 0 && (() => {
           const spent = mySpend.data?.spentThisMonthByCurrency[me.currency] ?? 0;
           const pct = Math.min(100, Math.round((spent / me.monthlyAllowanceMinor) * 100));
@@ -449,11 +478,111 @@ export function Account() {
                 <span className="num">{pct}% of {formatMoney(me.monthlyAllowanceMinor, me.currency, i18n.language)}</span>
               </div>
               <div className="h-2 w-full overflow-hidden rounded-full bg-canvas">
-                <div className="h-full rounded-full bg-saffron-400" style={{ width: `${pct}%` }} />
+                <div className={cn("h-full rounded-full", pct >= 100 ? "bg-owe-600" : "bg-saffron-400")} style={{ width: `${pct}%` }} />
               </div>
             </div>
           );
         })()}
+
+        {/* Category Breakdown */}
+        {(mySpend.data?.byCategoryThisMonth?.length ?? 0) > 0 ? (
+          <div className="space-y-2 border-t border-line pt-3">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-muted">
+              {t("finalSpec.accountExtra.categoriesTitle")}
+            </p>
+            <div className="space-y-2">
+              {mySpend.data!.byCategoryThisMonth.slice(0, 4).map((c) => {
+                const isQt = c.category === "chai" || c.category === "auto" || c.category === "snacks" || c.category === "other";
+                const label = isQt
+                  ? t(`quickTab.categories.${c.category}`)
+                  : (CATEGORIES as readonly string[]).includes(c.category)
+                    ? t(`categories.${c.category as Category}`)
+                    : c.category;
+                const IconComp =
+                  c.category === "chai"
+                    ? CoffeeIcon
+                    : (CATEGORIES as readonly string[]).includes(c.category)
+                      ? CATEGORY_ICONS[c.category as Category]
+                      : ReceiptIcon;
+                return (
+                  <div key={c.category} className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
+                        <IconComp size={14} weight="duotone" className="text-saffron-700" />
+                        <span>{label}</span>
+                        <span className="text-[11px] text-muted">({c.pct}%)</span>
+                      </span>
+                      <span className="num font-bold text-ink">
+                        {formatMoney(c.amountMinor, me.currency, i18n.language)}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-canvas">
+                      <div className="h-full rounded-full bg-saffron-400" style={{ width: `${Math.max(4, c.pct)}%` }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <p className="border-t border-line pt-3 text-xs text-muted">{t("finalSpec.accountExtra.noCategorySpend")}</p>
+        )}
+
+        {/* 4-Month Trend */}
+        {(mySpend.data?.recentMonths?.some((m) => m.amountMinor > 0)) && (() => {
+          const pts = mySpend.data!.recentMonths;
+          const maxMinor = Math.max(1, ...pts.map((p) => p.amountMinor));
+          return (
+            <div className="space-y-2 border-t border-line pt-3">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-muted">
+                {t("finalSpec.accountExtra.trendTitle")}
+              </p>
+              <div className="grid grid-cols-4 items-end gap-2 pt-1">
+                {pts.map((pt, idx) => {
+                  const barH = Math.max(6, Math.round((pt.amountMinor / maxMinor) * 44));
+                  const isCurrent = idx === pts.length - 1;
+                  return (
+                    <div key={pt.month} className="flex flex-col items-center gap-1">
+                      <span className="num truncate text-[10px] font-bold text-muted">
+                        {pt.amountMinor > 0 ? formatMoney(pt.amountMinor, me.currency, i18n.language) : "—"}
+                      </span>
+                      <div className="flex h-12 w-full items-end justify-center rounded-md bg-canvas px-2 pb-1">
+                        <div
+                          className={cn("w-full rounded-sm", isCurrent ? "bg-saffron-400" : "bg-ink/25")}
+                          style={{ height: `${pt.amountMinor > 0 ? barH : 4}px` }}
+                        />
+                      </div>
+                      <span className="text-[10px] font-bold text-muted">{pt.month.slice(5)}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Top Friends Shared Spend */}
+        {(mySpend.data?.topFriendsThisMonth?.length ?? 0) > 0 && (
+          <div className="space-y-2 border-t border-line pt-3">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-muted">
+              {t("finalSpec.accountExtra.topFriendsTitle")}
+            </p>
+            <div className="flex gap-2 overflow-x-auto pb-0.5 [scrollbar-width:none]">
+              {mySpend.data!.topFriendsThisMonth.map((fr) => (
+                <Link
+                  key={fr.friendKey}
+                  to={`/friends/${encodeURIComponent(fr.friendKey)}`}
+                  className="inline-flex shrink-0 items-center gap-2 rounded-full border border-line bg-canvas px-3 py-1.5 text-xs transition hover:border-ink/40"
+                >
+                  <Avatar id={fr.friendKey} name={fr.name} size="xs" />
+                  <span className="font-semibold text-ink">{fr.name}</span>
+                  <span className="num font-bold text-muted">{formatMoney(fr.amountMinor, me.currency, i18n.language)}</span>
+                </Link>
+              ))}
+            </div>
+          </div>
+        )}
+
         <Field label={t("finalSpec.accountExtra.monthlyAllowance")} htmlFor="allowance">
           <div className="flex gap-2">
             <input
@@ -477,6 +606,27 @@ export function Account() {
           </div>
           <p className="mt-1 text-[11px] text-muted">{t("finalSpec.accountExtra.allowanceHint")}</p>
         </Field>
+
+        <button
+          type="button"
+          onClick={async () => {
+            try {
+              const blob = await downloadMySpendCsv();
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = "hisab-spend.csv";
+              a.click();
+              URL.revokeObjectURL(url);
+            } catch {
+              showSnackbar({ message: t("common.error") });
+            }
+          }}
+          className="flex w-full items-center justify-center gap-2 rounded-md border border-line bg-canvas px-3 py-2.5 text-xs font-bold text-ink transition hover:border-ink/40"
+        >
+          <DownloadSimpleIcon size={15} weight="bold" />
+          {t("finalSpec.accountExtra.downloadCsv")}
+        </button>
       </Card>
 
       <SectionTitle>{t("finalSpec.accountExtra.importTitle")}</SectionTitle>

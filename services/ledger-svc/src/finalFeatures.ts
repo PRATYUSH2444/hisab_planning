@@ -55,6 +55,8 @@ import {
   loans,
   payClaims,
   publicLinks,
+  quickTabEntries,
+  quickTabs,
   settlements,
   tripMembers,
   trips,
@@ -73,7 +75,7 @@ import {
   type ServiceEnv,
 } from "@hisab/service-kit";
 import { loadTripForUser, loadTripMembers } from "@hisab/trip-svc";
-import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, or } from "drizzle-orm";
 import type { Hono } from "hono";
 import { createOrResendFriendInvite, loadFriendRequestsFeed } from "./friendInvites";
 import {
@@ -2887,57 +2889,413 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     const viewer = (await db.select().from(users).where(eq(users.id, userId)))[0];
     if (!viewer) throw new ApiError(401, "not_signed_in");
 
-    const month = new Date().toISOString().slice(0, 7);
+    const rawCur = c.req.query("currency")?.trim().toUpperCase();
+    const activeCurrency = rawCur && /^[A-Z]{3}$/.test(rawCur) ? rawCur : viewer.currency;
+
+    const nowDate = new Date();
+    const baseYear = nowDate.getUTCFullYear();
+    const baseMonthIdx = nowDate.getUTCMonth();
+    const monthList: string[] = [];
+    for (let offset = 3; offset >= 0; offset--) {
+      const d = new Date(Date.UTC(baseYear, baseMonthIdx - offset, 1));
+      monthList.push(d.toISOString().slice(0, 7));
+    }
+    const month = monthList[3]!;
+    const previousMonth = monthList[2]!;
+    const recentMonthTotals = new Map<string, number>(monthList.map((m) => [m, 0]));
+
+    const spentThisMonthByCurrency: Record<string, number> = {};
+    const spentPreviousMonthByCurrency: Record<string, number> = {};
+    const totalSpentAllTimeByCurrency: Record<string, number> = {};
+    let transactionCountThisMonth = 0;
+
+    const categoryMap = new Map<string, { amountMinor: number; count: number }>();
+    const friendMap = new Map<string, { name: string; amountMinor: number; count: number }>();
+
+    const recordSpendItem = (params: {
+      isoDate: string;
+      currency: string;
+      amountMinor: number;
+      category: string;
+      friends: Array<{ friendKey: string; name: string }>;
+    }) => {
+      const { isoDate, currency, amountMinor, category, friends } = params;
+      if (amountMinor <= 0) return;
+      const itemMonth = isoDate.slice(0, 7);
+      totalSpentAllTimeByCurrency[currency] = (totalSpentAllTimeByCurrency[currency] ?? 0) + amountMinor;
+      if (itemMonth === month) {
+        spentThisMonthByCurrency[currency] = (spentThisMonthByCurrency[currency] ?? 0) + amountMinor;
+      } else if (itemMonth === previousMonth) {
+        spentPreviousMonthByCurrency[currency] = (spentPreviousMonthByCurrency[currency] ?? 0) + amountMinor;
+      }
+
+      if (currency !== activeCurrency) return;
+      if (recentMonthTotals.has(itemMonth)) {
+        recentMonthTotals.set(itemMonth, (recentMonthTotals.get(itemMonth) ?? 0) + amountMinor);
+      }
+      if (itemMonth === month) {
+        transactionCountThisMonth += 1;
+        const cat = category || "other";
+        const prevCat = categoryMap.get(cat) ?? { amountMinor: 0, count: 0 };
+        categoryMap.set(cat, { amountMinor: prevCat.amountMinor + amountMinor, count: prevCat.count + 1 });
+
+        if (friends.length > 0) {
+          const perFriend = Math.round(amountMinor / friends.length);
+          for (const fr of friends) {
+            const cur = friendMap.get(fr.friendKey) ?? { name: fr.name, amountMinor: 0, count: 0 };
+            friendMap.set(fr.friendKey, {
+              name: cur.name || fr.name,
+              amountMinor: cur.amountMinor + perFriend,
+              count: cur.count + 1,
+            });
+          }
+        }
+      }
+    };
+
     const memberships = await db
       .select({ memberId: tripMembers.id, tripId: tripMembers.tripId })
       .from(tripMembers)
       .where(eq(tripMembers.userId, userId));
 
-    const spentThisMonthByCurrency: Record<string, number> = {};
-    const totalSpentAllTimeByCurrency: Record<string, number> = {};
-
     if (memberships.length > 0) {
       const tripIds = [...new Set(memberships.map((m) => m.tripId))];
-      const memberIds = memberships.map((m) => m.memberId);
+      const memberIds = new Set(memberships.map((m) => m.memberId));
       const activeTrips = await db
         .select({ id: trips.id })
         .from(trips)
         .where(and(inArray(trips.id, tripIds), isNull(trips.deletedAt)));
-      const activeTripSet = new Set(activeTrips.map((t) => t.id));
+      const activeTripIds = activeTrips.map((t) => t.id);
 
-      if (activeTripSet.size > 0) {
-        const expRows = await db
-          .select()
-          .from(expenses)
-          .where(and(inArray(expenses.tripId, [...activeTripSet]), isNull(expenses.deletedAt)));
-        const expMap = new Map(expRows.map((e) => [e.id, e]));
+      if (activeTripIds.length > 0) {
+        const [allTripMembers, expRows] = await Promise.all([
+          db.select().from(tripMembers).where(inArray(tripMembers.tripId, activeTripIds)),
+          db
+            .select()
+            .from(expenses)
+            .where(and(inArray(expenses.tripId, activeTripIds), isNull(expenses.deletedAt))),
+        ]);
+
+        const memberById = new Map(allTripMembers.map((m) => [m.id, m]));
         const expIds = expRows.map((e) => e.id);
         if (expIds.length > 0) {
-          const shares = await db
+          const allShares = await db
             .select()
             .from(expenseShares)
-            .where(and(inArray(expenseShares.expenseId, expIds), inArray(expenseShares.memberId, memberIds)));
-          for (const sh of shares) {
-            if (sh.owed <= 0) continue;
-            const exp = expMap.get(sh.expenseId);
-            if (!exp) continue;
-            totalSpentAllTimeByCurrency[exp.currency] = (totalSpentAllTimeByCurrency[exp.currency] ?? 0) + sh.owed;
-            if (exp.date.startsWith(month)) {
-              spentThisMonthByCurrency[exp.currency] = (spentThisMonthByCurrency[exp.currency] ?? 0) + sh.owed;
+            .where(inArray(expenseShares.expenseId, expIds));
+          const sharesByExp = new Map<string, typeof allShares>();
+          for (const sh of allShares) {
+            const list = sharesByExp.get(sh.expenseId) ?? [];
+            list.push(sh);
+            sharesByExp.set(sh.expenseId, list);
+          }
+
+          for (const exp of expRows) {
+            const expSharesList = sharesByExp.get(exp.id) ?? [];
+            let myOwed = 0;
+            const coParticipants: Array<{ friendKey: string; name: string }> = [];
+            const seenFriends = new Set<string>();
+            for (const sh of expSharesList) {
+              if (memberIds.has(sh.memberId)) {
+                myOwed += sh.owed;
+                continue;
+              }
+              if (sh.paid <= 0 && sh.owed <= 0) continue;
+              const m = memberById.get(sh.memberId);
+              if (!m || m.userId === userId) continue;
+              const fKey = canonicalFriendKey({ userId: m.userId, email: m.email, name: m.name });
+              if (!seenFriends.has(fKey)) {
+                seenFriends.add(fKey);
+                coParticipants.push({ friendKey: fKey, name: m.name });
+              }
+            }
+            if (myOwed > 0) {
+              recordSpendItem({
+                isoDate: exp.date,
+                currency: exp.currency,
+                amountMinor: myOwed,
+                category: exp.category,
+                friends: coParticipants,
+              });
             }
           }
         }
       }
     }
 
+    const qtRows = await db
+      .select({
+        ownerId: quickTabs.ownerId,
+        direction: quickTabs.direction,
+        category: quickTabs.category,
+        currency: quickTabs.currency,
+        tabCreatedAt: quickTabs.createdAt,
+        friendId: quickTabEntries.friendId,
+        counterpartyUserId: quickTabEntries.counterpartyUserId,
+        friendNameSnapshot: quickTabEntries.friendNameSnapshot,
+        amountMinor: quickTabEntries.amountMinor,
+      })
+      .from(quickTabEntries)
+      .innerJoin(quickTabs, eq(quickTabEntries.quickTabId, quickTabs.id))
+      .where(
+        and(
+          isNull(quickTabEntries.deletedAt),
+          isNull(quickTabs.deletedAt),
+          or(
+            and(eq(quickTabs.ownerId, userId), eq(quickTabs.direction, "they_paid")),
+            and(eq(quickTabEntries.counterpartyUserId, userId), eq(quickTabs.direction, "i_paid")),
+          ),
+        ),
+      );
+
+    const qtOtherOwnerIds = [...new Set(qtRows.filter((r) => r.ownerId !== userId).map((r) => r.ownerId))];
+    const qtOwnerNames = new Map<string, string>();
+    if (qtOtherOwnerIds.length > 0) {
+      const ownerUsers = await db
+        .select({ id: users.id, name: users.name })
+        .from(users)
+        .where(inArray(users.id, qtOtherOwnerIds));
+      for (const u of ownerUsers) qtOwnerNames.set(u.id, u.name);
+    }
+
+    for (const qt of qtRows) {
+      const isoDate = new Date(qt.tabCreatedAt).toISOString().slice(0, 10);
+      const isViewerOwner = qt.ownerId === userId;
+      const fKey = isViewerOwner
+        ? (qt.counterpartyUserId ? `u:${qt.counterpartyUserId}` : qt.friendId)
+        : `u:${qt.ownerId}`;
+      const fName = isViewerOwner ? qt.friendNameSnapshot : (qtOwnerNames.get(qt.ownerId) ?? qt.friendNameSnapshot);
+      recordSpendItem({
+        isoDate,
+        currency: qt.currency,
+        amountMinor: qt.amountMinor,
+        category: qt.category || "chai",
+        friends: fName ? [{ friendKey: fKey, name: fName }] : [],
+      });
+    }
+
+    const totalCategoryMinor = [...categoryMap.values()].reduce((s, v) => s + v.amountMinor, 0);
+    const byCategoryThisMonth = [...categoryMap.entries()]
+      .map(([category, v]) => ({
+        category,
+        amountMinor: v.amountMinor,
+        count: v.count,
+        pct: totalCategoryMinor > 0 ? Math.round((v.amountMinor / totalCategoryMinor) * 100) : 0,
+      }))
+      .sort((a, b) => b.amountMinor - a.amountMinor);
+
+    const topFriendsThisMonth = [...friendMap.entries()]
+      .map(([friendKey, v]) => ({
+        friendKey,
+        name: v.name,
+        amountMinor: v.amountMinor,
+        count: v.count,
+      }))
+      .sort((a, b) => b.amountMinor - a.amountMinor)
+      .slice(0, 5);
+
+    const recentMonths = monthList.map((m) => ({
+      month: m,
+      amountMinor: recentMonthTotals.get(m) ?? 0,
+    }));
+
     const summary: MySpendSummary = {
       month,
+      previousMonth,
       monthlyAllowanceMinor: viewer.monthlyAllowanceMinor ?? null,
-      currency: viewer.currency,
+      currency: activeCurrency,
       spentThisMonthByCurrency,
+      spentPreviousMonthByCurrency,
       totalSpentAllTimeByCurrency,
+      transactionCountThisMonth,
+      byCategoryThisMonth,
+      topFriendsThisMonth,
+      recentMonths,
     };
     return c.json(summary);
+  });
+
+  app.get("/ledger/my-spend/csv", async (c) => {
+    const userId = requireUserId(c);
+    const db = await getDb();
+    const viewer = (await db.select().from(users).where(eq(users.id, userId)))[0];
+    if (!viewer) throw new ApiError(401, "not_signed_in");
+
+    const rawMonth = c.req.query("month")?.trim();
+    const monthFilter = rawMonth && /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : null;
+
+    interface CsvSpendRow {
+      date: string;
+      source: string;
+      context: string;
+      category: string;
+      description: string;
+      withNames: string;
+      currency: string;
+      myShareMinor: number;
+      totalMinor: number;
+    }
+
+    const rows: CsvSpendRow[] = [];
+
+    const memberships = await db
+      .select({ memberId: tripMembers.id, tripId: tripMembers.tripId })
+      .from(tripMembers)
+      .where(eq(tripMembers.userId, userId));
+
+    if (memberships.length > 0) {
+      const tripIds = [...new Set(memberships.map((m) => m.tripId))];
+      const memberIds = new Set(memberships.map((m) => m.memberId));
+      const activeTrips = await db
+        .select({ id: trips.id, name: trips.name, isDirect: trips.isDirect })
+        .from(trips)
+        .where(and(inArray(trips.id, tripIds), isNull(trips.deletedAt)));
+      const tripById = new Map(activeTrips.map((t) => [t.id, t]));
+      const activeTripIds = activeTrips.map((t) => t.id);
+
+      if (activeTripIds.length > 0) {
+        const [allTripMembers, expRows] = await Promise.all([
+          db.select().from(tripMembers).where(inArray(tripMembers.tripId, activeTripIds)),
+          db
+            .select()
+            .from(expenses)
+            .where(and(inArray(expenses.tripId, activeTripIds), isNull(expenses.deletedAt))),
+        ]);
+        const memberById = new Map(allTripMembers.map((m) => [m.id, m]));
+        const expIds = expRows.map((e) => e.id);
+        if (expIds.length > 0) {
+          const allShares = await db
+            .select()
+            .from(expenseShares)
+            .where(inArray(expenseShares.expenseId, expIds));
+          const sharesByExp = new Map<string, typeof allShares>();
+          for (const sh of allShares) {
+            const list = sharesByExp.get(sh.expenseId) ?? [];
+            list.push(sh);
+            sharesByExp.set(sh.expenseId, list);
+          }
+
+          for (const exp of expRows) {
+            if (monthFilter && !exp.date.startsWith(monthFilter)) continue;
+            const list = sharesByExp.get(exp.id) ?? [];
+            let myOwed = 0;
+            const others: string[] = [];
+            for (const sh of list) {
+              if (memberIds.has(sh.memberId)) {
+                myOwed += sh.owed;
+                continue;
+              }
+              if (sh.paid <= 0 && sh.owed <= 0) continue;
+              const m = memberById.get(sh.memberId);
+              if (m && m.userId !== userId && !others.includes(m.name)) {
+                others.push(m.name);
+              }
+            }
+            if (myOwed <= 0) continue;
+            const t = tripById.get(exp.tripId);
+            rows.push({
+              date: exp.date,
+              source: t?.isDirect ? "Direct split" : "Group split",
+              context: t?.isDirect ? "Direct" : (t?.name ?? "Group"),
+              category: exp.category,
+              description: exp.description,
+              withNames: others.join("; ") || "Self",
+              currency: exp.currency,
+              myShareMinor: myOwed,
+              totalMinor: exp.amount,
+            });
+          }
+        }
+      }
+    }
+
+    const qtRows = await db
+      .select({
+        ownerId: quickTabs.ownerId,
+        category: quickTabs.category,
+        currency: quickTabs.currency,
+        note: quickTabs.note,
+        totalMinor: quickTabs.totalMinor,
+        tabCreatedAt: quickTabs.createdAt,
+        friendNameSnapshot: quickTabEntries.friendNameSnapshot,
+        amountMinor: quickTabEntries.amountMinor,
+      })
+      .from(quickTabEntries)
+      .innerJoin(quickTabs, eq(quickTabEntries.quickTabId, quickTabs.id))
+      .where(
+        and(
+          isNull(quickTabEntries.deletedAt),
+          isNull(quickTabs.deletedAt),
+          or(
+            and(eq(quickTabs.ownerId, userId), eq(quickTabs.direction, "they_paid")),
+            and(eq(quickTabEntries.counterpartyUserId, userId), eq(quickTabs.direction, "i_paid")),
+          ),
+        ),
+      );
+
+    const qtOtherOwnerIds = [...new Set(qtRows.filter((r) => r.ownerId !== userId).map((r) => r.ownerId))];
+    const qtOwnerNames = new Map<string, string>();
+    if (qtOtherOwnerIds.length > 0) {
+      const ownerUsers = await db
+        .select({ id: users.id, name: users.name })
+        .from(users)
+        .where(inArray(users.id, qtOtherOwnerIds));
+      for (const u of ownerUsers) qtOwnerNames.set(u.id, u.name);
+    }
+
+    for (const qt of qtRows) {
+      const date = new Date(qt.tabCreatedAt).toISOString().slice(0, 10);
+      if (monthFilter && !date.startsWith(monthFilter)) continue;
+      const withName = qt.ownerId === userId ? qt.friendNameSnapshot : (qtOwnerNames.get(qt.ownerId) ?? qt.friendNameSnapshot);
+      rows.push({
+        date,
+        source: "Quick Tab",
+        context: "Quick Tab",
+        category: qt.category || "chai",
+        description: qt.note?.trim() || "Quick Tab",
+        withNames: withName || "Friend",
+        currency: qt.currency,
+        myShareMinor: qt.amountMinor,
+        totalMinor: qt.totalMinor,
+      });
+    }
+
+    rows.sort((a, b) => b.date.localeCompare(a.date));
+
+    const escapeCsv = (val: string | number): string => {
+      let s = String(val ?? "");
+      if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+      if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+      return s;
+    };
+
+    const lines = [
+      ["Date", "Source", "Group / Context", "Category", "Description", "With", "Currency", "My Share", "Bill Total"]
+        .map(escapeCsv)
+        .join(","),
+      ...rows.map((r) =>
+        [
+          r.date,
+          r.source,
+          r.context,
+          r.category,
+          r.description,
+          r.withNames,
+          r.currency,
+          amountToText(r.myShareMinor, r.currency),
+          amountToText(r.totalMinor, r.currency),
+        ]
+          .map(escapeCsv)
+          .join(","),
+      ),
+    ];
+
+    const csvBody = `\uFEFF${lines.join("\r\n")}`;
+    const filename = `hisab-spend${monthFilter ? `-${monthFilter}` : ""}.csv`;
+    c.header("Content-Type", "text/csv; charset=utf-8");
+    c.header("Content-Disposition", `attachment; filename="${filename}"`);
+    c.header("Cache-Control", "no-store");
+    return c.body(csvBody);
   });
 
   app.get("/ledger/export", async (c) => {

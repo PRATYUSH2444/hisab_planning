@@ -202,13 +202,13 @@ export function Home() {
       key: "add",
       icon: ReceiptIcon,
       label: t("home.actions.add"),
-      to: primaryTrip ? `/trips/${primaryTrip.id}/expenses/new` : "/expense/new",
+      to: mode === "bada" && primaryTrip ? `/trips/${primaryTrip.id}/expenses/new` : "/expense/new?tab=friend",
     },
     {
       key: "scan",
       icon: CameraIcon,
       label: t("home.actions.scan"),
-      to: primaryTrip ? `/trips/${primaryTrip.id}/expenses/new?scan=1` : "/expense/new?scan=1",
+      to: mode === "bada" && primaryTrip ? `/trips/${primaryTrip.id}/expenses/new?scan=1` : "/expense/new?tab=friend&scan=1",
     },
     {
       key: "collections",
@@ -602,8 +602,16 @@ export function Home() {
             {/* Compact My Spend Spotlight */}
             {mySpend.data && (() => {
               const monthSpent = mySpend.data.spentThisMonthByCurrency[main] ?? 0;
+              const prevSpent = mySpend.data.spentPreviousMonthByCurrency?.[main] ?? 0;
               const budget = me.monthlyAllowanceMinor;
               const pct = budget && budget > 0 ? Math.min(100, Math.round((monthSpent / budget) * 100)) : null;
+              const topCat = mySpend.data.byCategoryThisMonth?.[0];
+              const topCatLabel = topCat
+                ? (topCat.category === "chai" || topCat.category === "auto" || topCat.category === "snacks" || topCat.category === "other"
+                    ? t(`quickTab.categories.${topCat.category}`)
+                    : t(`categories.${topCat.category as "general"}`, { defaultValue: topCat.category }))
+                : null;
+              const deltaPct = prevSpent > 0 ? Math.round(((monthSpent - prevSpent) / prevSpent) * 100) : null;
               return (
                 <Link
                   to="/account"
@@ -614,12 +622,26 @@ export function Home() {
                       <p className="text-[11px] font-bold uppercase tracking-wider text-muted">
                         {t("finalSpec.accountExtra.thisMonth", { month: mySpend.data.month })}
                       </p>
-                      {pct !== null && <span className="num text-[11px] font-bold text-saffron-700">{pct}%</span>}
+                      <div className="flex items-center gap-1.5">
+                        {deltaPct !== null && (
+                          <span className={cn("num text-[11px] font-bold", deltaPct > 0 ? "text-owe-600" : "text-owed-700")}>
+                            {deltaPct > 0 ? `+${deltaPct}%` : `${deltaPct}%`}
+                          </span>
+                        )}
+                        {pct !== null && <span className="num text-[11px] font-bold text-saffron-700">{pct}%</span>}
+                      </div>
                     </div>
-                    <p className="num mt-0.5 text-lg font-extrabold text-ink">{formatMoney(monthSpent, main, lang)}</p>
+                    <div className="mt-0.5 flex flex-wrap items-baseline gap-2">
+                      <p className="num text-lg font-extrabold text-ink">{formatMoney(monthSpent, main, lang)}</p>
+                      {topCatLabel && (
+                        <span className="rounded-full border border-line bg-canvas px-2 py-0.5 text-[11px] font-semibold text-muted">
+                          {t("finalSpec.accountExtra.topCategoryChip", { category: topCatLabel })}
+                        </span>
+                      )}
+                    </div>
                     {pct !== null && (
                       <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-canvas">
-                        <div className="h-full rounded-full bg-saffron-400" style={{ width: `${pct}%` }} />
+                        <div className={cn("h-full rounded-full", pct >= 100 ? "bg-owe-600" : "bg-saffron-400")} style={{ width: `${pct}%` }} />
                       </div>
                     )}
                   </div>

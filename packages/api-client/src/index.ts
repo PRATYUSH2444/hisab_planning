@@ -10,6 +10,7 @@ import type {
   CreateClaimLinkInput,
   CreateCollectionInput,
   CreatePayLinkInput,
+  DirectSplitInput,
   DiscoveryCategory,
   DishClaimSelectInput,
   DishClaimSession,
@@ -298,6 +299,14 @@ export function useCreateTrip() {
       startDate?: string | null;
       endDate?: string | null;
     }) => api<{ id: string }>("POST", "/trips", g),
+    onSuccess: () => refresh(),
+  });
+}
+
+export function useCreateDirectSplit() {
+  return useMutation({
+    mutationFn: (input: DirectSplitInput) =>
+      api<{ id: string; tripId: string; reused: boolean }>("POST", "/trips/direct", input),
     onSuccess: () => refresh(),
   });
 }
@@ -625,7 +634,7 @@ export function useLoan(loanId: string | undefined) {
 export function useCreateLoan() {
   return useMutation({
     mutationFn: (input: LoanInput) =>
-      api<{ id: string; confirmToken: string; confirmUrl: string }>("POST", "/ledger/loans", {
+      api<{ id: string; confirmToken: string; confirmUrl: string; emailSent?: boolean }>("POST", "/ledger/loans", {
         ...input,
         idempotencyKey: input.idempotencyKey ?? makeIdemKey(),
       }),
@@ -719,6 +728,14 @@ export function useShareLoanLink() {
         queryClient.invalidateQueries({ queryKey: ["publicLinks"] }),
         queryClient.invalidateQueries({ queryKey: ["loan"] }),
       ]),
+  });
+}
+
+export function useResendLoanConfirm() {
+  return useMutation({
+    mutationFn: (loanId: string) =>
+      api<{ ok: boolean; emailSent: boolean; confirmUrl: string }>("POST", `/ledger/loans/${loanId}/resend`),
+    onSuccess: () => refresh(),
   });
 }
 
@@ -1509,11 +1526,24 @@ export function useImportSplitwise() {
   });
 }
 
-export function useMySpend() {
+export function useMySpend(currency?: string) {
+  const qs = currency ? `?currency=${encodeURIComponent(currency)}` : "";
   return useQuery({
-    queryKey: ["mySpend"],
-    queryFn: () => api<MySpendSummary>("GET", "/ledger/my-spend"),
+    queryKey: ["mySpend", currency ?? ""],
+    queryFn: () => api<MySpendSummary>("GET", `/ledger/my-spend${qs}`),
   });
+}
+
+export async function downloadMySpendCsv(month?: string): Promise<Blob> {
+  const headers: Record<string, string> = {};
+  if (authToken) headers.Authorization = `Bearer ${authToken}`;
+  const qs = month ? `?month=${encodeURIComponent(month)}` : "";
+  const res = await fetch(`${apiBase}/ledger/my-spend/csv${qs}`, {
+    credentials: "include",
+    headers,
+  });
+  if (!res.ok) throw new ApiError(res.status, "spend_csv_download_failed");
+  return res.blob();
 }
 
 // ---------------------------------------------------------------------------

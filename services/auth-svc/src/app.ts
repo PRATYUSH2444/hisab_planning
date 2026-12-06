@@ -1,7 +1,7 @@
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { LANGS, PAYMENT_RAILS, type AppConfig, type Lang, type PaymentRail, type User } from "@hisab/contracts";
 import { isCurrency } from "@hisab/core";
-import { emailOtps, friendRequests, getDb, publicLinks, receiptBlobs, sessions, tripMembers, userContacts, users } from "@hisab/db";
+import { emailOtps, friendRequests, getDb, loans, publicLinks, receiptBlobs, sessions, tripMembers, userContacts, users } from "@hisab/db";
 import { emailConfigured, sendLoginCode } from "@hisab/notify-svc";
 import {
   ApiError,
@@ -94,6 +94,24 @@ async function claimOpenSeats(db: Awaited<ReturnType<typeof getDb>>, user: typeo
   if (claimedRequests.length > 0) {
     publishSyncEvent([user.id], { kind: "friend", action: "FRIEND_REQUEST_LINKED" });
     publishSyncEvent([user.id], { kind: "today", action: "FRIEND_REQUEST_LINKED" });
+  }
+
+  // Link any pending/unclaimed Udhaar loans addressed to this email
+  const [claimedLenderLoans, claimedBorrowerLoans] = await Promise.all([
+    db
+      .update(loans)
+      .set({ lenderUserId: user.id, updatedAt: now })
+      .where(and(isNull(loans.lenderUserId), sql`LOWER(${loans.lenderEmail}) = ${emailLower}`))
+      .returning(),
+    db
+      .update(loans)
+      .set({ borrowerUserId: user.id, updatedAt: now })
+      .where(and(isNull(loans.borrowerUserId), sql`LOWER(${loans.borrowerEmail}) = ${emailLower}`))
+      .returning(),
+  ]);
+  if (claimedLenderLoans.length > 0 || claimedBorrowerLoans.length > 0) {
+    publishSyncEvent([user.id], { kind: "friend", action: "LOANS_CLAIMED" });
+    publishSyncEvent([user.id], { kind: "today", action: "LOANS_CLAIMED" });
   }
 }
 

@@ -48,7 +48,7 @@ import {
   userContacts,
   users,
 } from "@hisab/db";
-import { notifyUsersDirect } from "@hisab/notify-svc";
+import { notifyUsersDirect, sendLoanConfirmEmail } from "@hisab/notify-svc";
 import {
   ApiError,
   cacheIncr,
@@ -323,6 +323,7 @@ export async function loadViewerFriendContext(viewerUserId: string) {
       id: t.id,
       name: t.name,
       simplify: t.simplify,
+      isDirect: Boolean(t.isDirect),
       members: (memberRowsByTrip.get(t.id) ?? []).map((m) => {
         const u = m.userId ? userById.get(m.userId) : undefined;
         return {
@@ -1100,7 +1101,7 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
       const actor = (await db.select().from(users).where(eq(users.id, userId)))[0];
       if (!actor) throw new ApiError(401, "not_signed_in");
 
-      const cpEmail = raw.counterpartyEmail?.trim().toLowerCase() ?? null;
+      let cpEmail = raw.counterpartyEmail?.trim().toLowerCase() ?? null;
       let cpUserId = raw.counterpartyUserId ?? null;
       let cpName = raw.counterpartyName.trim();
       if (!cpUserId && cpEmail) {
@@ -1113,6 +1114,7 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
         const matched = (await db.select().from(users).where(eq(users.id, cpUserId)))[0];
         if (matched) {
           cpName = matched.name;
+          if (!cpEmail && matched.email) cpEmail = matched.email.trim().toLowerCase();
         }
       }
 
@@ -1181,18 +1183,139 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
         });
       });
 
+      let emailSent = false;
+      if (cpEmail) {
+        const dispatched = await sendLoanConfirmEmail({
+          senderUserId: userId,
+          senderName: actor.name,
+          recipientEmail: cpEmail,
+          recipientName: cpName,
+          direction: raw.direction,
+          amountMinor: raw.principal,
+          currency: raw.currency,
+          confirmPath: `/loan/${confirmToken}`,
+          note: raw.note ?? null,
+          lang: actor.lang === "hi" ? "hi" : "en",
+        });
+        emailSent = dispatched.emailSent;
+      }
+
       if (cpUserId) {
         void notifyUsersDirect({
           recipientUserIds: [cpUserId],
+          channel: "payment",
           title: "New Udhaar to confirm",
           body: `${actor.name} logged ${formatMoney(raw.principal, raw.currency, "en")} Udhaar (${isLent ? "you owe them" : "they owe you"}). Open Hisab to confirm.`,
+          url: `/loans/${id}`,
+          skipEmail: Boolean(cpEmail),
         });
+        publishSyncEvent([cpUserId], { kind: "today", resourceId: id, action: "loan_created" });
+        publishSyncEvent([cpUserId], { kind: "friend", resourceId: id, action: "loan_created" });
       }
+      publishSyncEvent([userId], { kind: "today", resourceId: id, action: "loan_created" });
+      publishSyncEvent([userId], { kind: "friend", resourceId: id, action: "loan_created" });
 
-      return { status: 201, body: { id, confirmToken, confirmUrl: `/loan/${confirmToken}` } };
+      return { status: 201, body: { id, confirmToken, confirmUrl: `/loan/${confirmToken}`, emailSent } };
     });
 
     return c.json(result.body, result.status as 201);
+  });
+
+  app.post("/ledger/loans/:id/resend", async (c) => {
+    const userId = requireUserId(c);
+    const id = c.req.param("id");
+    const db = await getDb();
+    const viewer = (await db.select().from(users).where(eq(users.id, userId)))[0];
+    if (!viewer) throw new ApiError(401, "not_signed_in");
+    const { loanRows, eventsByLoan } = await loadLoansForUser(userId, viewer.email);
+    const row = loanRows.find((r) => r.id === id);
+    if (!row) throw new ApiError(404, "not_found");
+    if (row.createdBy !== userId) throw new ApiError(403, "forbidden");
+    if (row.confirmedByCounterparty) throw new ApiError(409, "already_confirmed");
+
+    const isLent = row.lenderUserId === userId;
+    const cpUserId = isLent ? row.borrowerUserId : row.lenderUserId;
+    let cpEmail = (isLent ? row.borrowerEmail : row.lenderEmail)?.trim().toLowerCase() ?? null;
+    let cpName = isLent ? row.borrowerName : row.lenderName;
+    if (!cpEmail && cpUserId) {
+      const matched = (await db.select().from(users).where(eq(users.id, cpUserId)))[0];
+      if (matched) {
+        cpEmail = matched.email.trim().toLowerCase();
+        cpName = matched.name;
+      }
+    }
+    if (!cpEmail) throw new ApiError(400, "counterparty_email_missing");
+
+    const now = Date.now();
+    const existingEvents = eventsByLoan.get(row.id) ?? [];
+    const lastResent = existingEvents.find((ev) => ev.type === "confirm_resent");
+    if (lastResent && now - lastResent.createdAt < 30_000) {
+      throw new ApiError(429, "resend_cooldown");
+    }
+
+    const linkRows = await db
+      .select()
+      .from(publicLinks)
+      .where(and(eq(publicLinks.kind, "loan"), eq(publicLinks.targetType, "loan"), eq(publicLinks.targetId, row.id), isNull(publicLinks.revokedAt)))
+      .orderBy(desc(publicLinks.createdAt));
+    let rawToken: string | null = null;
+    const latestMeta = linkRows[0]?.meta as { sealedToken?: string } | null | undefined;
+    if (latestMeta?.sealedToken) {
+      rawToken = await unsealShareToken({ sealedToken: latestMeta.sealedToken });
+    }
+    if (!rawToken) {
+      rawToken = newId();
+      const tokenHash = await sha256(rawToken);
+      const sealedToken = await sealShareToken(rawToken);
+      await db.insert(publicLinks).values({
+        tokenHash,
+        kind: "loan",
+        ownerId: userId,
+        targetType: "loan",
+        targetId: row.id,
+        meta: { counterpartyName: cpName, currency: row.currency, sealedToken },
+        expiresAt: now + 30 * DAY_MS,
+        revokedAt: null,
+        createdAt: now,
+        lastAccessedAt: null,
+      });
+    }
+
+    const confirmPath = `/loan/${rawToken}`;
+    const dispatched = await sendLoanConfirmEmail({
+      senderUserId: userId,
+      senderName: viewer.name,
+      recipientEmail: cpEmail,
+      recipientName: cpName,
+      direction: isLent ? "lent" : "borrowed",
+      amountMinor: row.principal,
+      currency: row.currency,
+      confirmPath,
+      note: row.note ?? null,
+      lang: viewer.lang === "hi" ? "hi" : "en",
+    });
+
+    await db.insert(loanEvents).values({
+      id: newId(),
+      loanId: row.id,
+      actorId: userId,
+      type: "confirm_resent",
+      data: { email: cpEmail, emailSent: dispatched.emailSent },
+      createdAt: now,
+    });
+
+    if (cpUserId) {
+      void notifyUsersDirect({
+        recipientUserIds: [cpUserId],
+        channel: "payment",
+        title: "Reminder: Udhaar awaiting confirmation",
+        body: `${viewer.name} reminded you to confirm ${formatMoney(row.principal, row.currency, "en")} Udhaar.`,
+        url: `/loans/${row.id}`,
+        skipEmail: true,
+      });
+    }
+
+    return c.json({ ok: true, emailSent: dispatched.emailSent, confirmUrl: confirmPath });
   });
 
   app.post("/ledger/loans/:id/confirm", async (c) => {

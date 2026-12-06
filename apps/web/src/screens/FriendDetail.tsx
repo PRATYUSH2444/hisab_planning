@@ -739,7 +739,12 @@ export function FriendDetail() {
                 <Button
                   variant="primary"
                   className="flex-1"
-                  onClick={() => navigate("/expense/new")}
+                  onClick={() => {
+                    const qs = new URLSearchParams({ tab: "friend", withFriend: summary.friendKey, name: summary.name });
+                    if (summary.email) qs.set("email", summary.email);
+                    if (summary.userId) qs.set("userId", summary.userId);
+                    navigate(`/expense/new?${qs.toString()}`);
+                  }}
                   icon={<PlusIcon size={20} weight="regular" />}
                 >
                   {t("friendsDetail.addSplit")}

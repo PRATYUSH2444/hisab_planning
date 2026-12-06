@@ -240,6 +240,7 @@ export interface TripSummary {
   mine: Record<string, number>;
   expenseCount: number;
   settlementCount: number;
+  isDirect?: boolean;
 }
 
 export function isTripSettled(trip: TripSummary): boolean {
@@ -256,6 +257,7 @@ export interface TripDetail {
   startDate?: string | null;
   endDate?: string | null;
   simplify: boolean;
+  isDirect?: boolean;
   inviteToken: string;
   createdBy: string;
   myMemberId: string;
@@ -1149,12 +1151,53 @@ export interface MoveOutResult {
   finalNetMinor: number;
 }
 
+export const directSplitInputSchema = z.object({
+  participants: z
+    .array(
+      z.object({
+        userId: z.string().min(1).max(60).nullable().optional(),
+        friendKey: z.string().min(1).max(160).optional(),
+        name: z.string().trim().min(1).max(80),
+        email: z.string().trim().email().max(160).nullable().optional(),
+      }),
+    )
+    .min(1)
+    .max(20),
+  currency: currencySchema.optional(),
+});
+export type DirectSplitInput = z.infer<typeof directSplitInputSchema>;
+
+export interface MySpendCategoryItem {
+  category: string;
+  amountMinor: number;
+  count: number;
+  pct: number;
+}
+
+export interface MySpendMonthPoint {
+  month: string;
+  amountMinor: number;
+}
+
+export interface MySpendFriendItem {
+  friendKey: string;
+  name: string;
+  amountMinor: number;
+  count: number;
+}
+
 export interface MySpendSummary {
   month: string;
+  previousMonth: string;
   monthlyAllowanceMinor: number | null;
   currency: string;
   spentThisMonthByCurrency: Record<string, number>;
+  spentPreviousMonthByCurrency: Record<string, number>;
   totalSpentAllTimeByCurrency: Record<string, number>;
+  transactionCountThisMonth: number;
+  byCategoryThisMonth: MySpendCategoryItem[];
+  topFriendsThisMonth: MySpendFriendItem[];
+  recentMonths: MySpendMonthPoint[];
 }
 
 // ---------------------------------------------------------------------------

@@ -4,10 +4,11 @@ import {
   uploadReceipt,
   useAddExpenseComment,
   useCreateClaimLink,
-  useCreateTrip,
+  useCreateDirectSplit,
   useDeleteExpense,
   useDeleteExpenseComment,
   useExpenseComments,
+  useFriendLedgers,
   useFriends,
   useOcrReceipt,
   useSaveExpense,
@@ -22,7 +23,6 @@ import {
   PIN_TAGS,
   type Category,
   type Expense,
-  type FriendSuggestion,
   type OcrReceiptResult,
   type PinTag,
   type SplitMode,
@@ -434,7 +434,14 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
     >
       {/* Line 1: Clean Title + Delete */}
       <div className="mb-3 flex items-center justify-between gap-2 px-1">
-        <h1 className="text-2xl font-extrabold tracking-tight text-ink">{t(expense ? "expense.editTitle" : "expense.title")}</h1>
+        <div className="min-w-0">
+          {trip.isDirect && (
+            <span className="mb-1 inline-flex items-center rounded-full border border-saffron-400/40 bg-saffron-100/80 px-2.5 py-0.5 text-[11px] font-bold text-saffron-700">
+              {t("expense.directSplitBadge")}
+            </span>
+          )}
+          <h1 className="text-2xl font-extrabold tracking-tight text-ink">{t(expense ? "expense.editTitle" : "expense.title")}</h1>
+        </div>
         {expense && (
           <button
             type="button"
@@ -1472,23 +1479,30 @@ export function NewExpenseRedirect() {
   const navigate = useNavigate();
   const me = useUser();
   const trips = useTrips();
-  const createTrip = useCreateTrip();
+  const createDirectSplit = useCreateDirectSplit();
   const friendsQuery = useFriends();
-  const [tab, setTab] = useState<"group" | "friend">(params.get("tab") === "friend" ? "friend" : "group");
-  const [friends, setFriends] = useState<{ id: string; name: string; email: string }[]>([{ id: "1", name: "", email: "" }]);
-  const [currency, setCurrency] = useState(me.currency);
+  const ledgersQuery = useFriendLedgers();
+
+  const withFriendParam = params.get("withFriend");
+  const withNamesParam = params.get("with");
+  const [tab, setTab] = useState<"group" | "friend">(
+    params.get("tab") === "friend" || Boolean(withFriendParam) || Boolean(withNamesParam) ? "friend" : "group",
+  );
+  const [friends, setFriends] = useState<{ id: string; userId?: string | null; friendKey?: string; name: string; email: string }[]>(() => {
+    if (withNamesParam) {
+      const parsed = withNamesParam
+        .split(",")
+        .map((n) => n.trim())
+        .filter(Boolean);
+      if (parsed.length > 0) {
+        return parsed.map((name, idx) => ({ id: `init_${idx}`, name, email: "" }));
+      }
+    }
+    return [{ id: "1", name: "", email: "" }];
+  });
+  const [currency, setCurrency] = useState(params.get("cur") || me.currency);
   const [isCreating, setIsCreating] = useState(false);
-
-  if (trips.isPending) return <Screen back="/"><Loading /></Screen>;
-  if (trips.isError) return <Screen back="/"><LoadError error={trips.error} onRetry={() => void trips.refetch()} /></Screen>;
-  const all = trips.data ?? [];
-  const active = all.filter((g) => !isTripSettled(g));
-
-  const handlePickSuggestion = (s: FriendSuggestion) => {
-    const empty = friends.find((f) => f.name.trim() === "");
-    if (empty) setFriends((p) => p.map((f) => (f.id === empty.id ? { ...f, name: s.name, email: s.email ?? "" } : f)));
-    else setFriends((p) => [...p, { id: String(Date.now()), name: s.name, email: s.email ?? "" }]);
-  };
+  const autoLaunchedRef = useRef(false);
 
   const forward = new URLSearchParams();
   for (const k of ["scan", "paste", "sharedText", "sharedUrl", "desc", "amt", "cat", "cur", "with", "payerName"]) {
@@ -1498,21 +1512,126 @@ export function NewExpenseRedirect() {
   const qs = forward.toString();
   const suffix = qs ? `?${qs}` : "";
 
+  // Auto-launch Direct Split cleanly when navigated from FriendDetail ("Add split")
+  useEffect(() => {
+    if (!withFriendParam || autoLaunchedRef.current) return;
+    const rawName = params.get("name")?.trim();
+    const rawEmail = params.get("email")?.trim() || null;
+    const rawUserId = params.get("userId")?.trim() || null;
+    if (!rawName) return;
+    autoLaunchedRef.current = true;
+    void createDirectSplit
+      .mutateAsync({
+        participants: [
+          {
+            friendKey: withFriendParam,
+            userId: rawUserId,
+            name: rawName,
+            email: rawEmail,
+          },
+        ],
+        currency: params.get("cur") || me.currency,
+      })
+      .then((res) => {
+        navigate(`/trips/${res.tripId}/expenses/new${suffix}`, { replace: true });
+      })
+      .catch(() => {
+        autoLaunchedRef.current = false;
+      });
+  }, [withFriendParam, params, me.currency, suffix, createDirectSplit, navigate]);
+
+  if (withFriendParam && (createDirectSplit.isPending || autoLaunchedRef.current) && !createDirectSplit.isError) {
+    return <Screen back="/friends"><Loading /></Screen>;
+  }
+
+  if (trips.isPending) return <Screen back="/"><Loading /></Screen>;
+  if (trips.isError) return <Screen back="/"><LoadError error={trips.error} onRetry={() => void trips.refetch()} /></Screen>;
+  const all = trips.data ?? [];
+  const active = all.filter((g) => !isTripSettled(g));
+
+  // Merge known friends from FriendLedgers + FriendSuggestions without duplicates
+  const mergedSuggestions: Array<{ key: string; userId: string | null; friendKey?: string; name: string; email: string | null; avatar: string | null }> = [];
+  const seenKeys = new Set<string>();
+  for (const fl of ledgersQuery.data ?? []) {
+    const dedup = (fl.userId ? `u:${fl.userId}` : fl.email?.toLowerCase() ?? fl.name.toLowerCase());
+    if (seenKeys.has(dedup)) continue;
+    seenKeys.add(dedup);
+    mergedSuggestions.push({
+      key: fl.friendKey,
+      friendKey: fl.friendKey,
+      userId: fl.userId,
+      name: fl.name,
+      email: fl.email,
+      avatar: fl.avatar,
+    });
+  }
+  for (const s of friendsQuery.data ?? []) {
+    const dedup = (s.userId ? `u:${s.userId}` : s.email?.toLowerCase() ?? s.name.toLowerCase());
+    if (seenKeys.has(dedup)) continue;
+    seenKeys.add(dedup);
+    mergedSuggestions.push({
+      key: dedup,
+      userId: s.userId,
+      name: s.name,
+      email: s.email,
+      avatar: s.avatar,
+    });
+  }
+
+  const isSuggestionSelected = (s: { name: string; email: string | null; userId: string | null }) =>
+    friends.some(
+      (f) =>
+        (s.userId && f.userId === s.userId) ||
+        (s.email && f.email.trim().toLowerCase() === s.email.toLowerCase()) ||
+        (f.name.trim() !== "" && f.name.trim().toLowerCase() === s.name.trim().toLowerCase()),
+    );
+
+  const handlePickSuggestion = (s: { friendKey?: string; userId: string | null; name: string; email: string | null }) => {
+    if (isSuggestionSelected(s)) {
+      setFriends((prev) => {
+        const next = prev.filter(
+          (f) =>
+            !(
+              (s.userId && f.userId === s.userId) ||
+              (s.email && f.email.trim().toLowerCase() === s.email.toLowerCase()) ||
+              f.name.trim().toLowerCase() === s.name.trim().toLowerCase()
+            ),
+        );
+        return next.length > 0 ? next : [{ id: "1", name: "", email: "" }];
+      });
+      return;
+    }
+    const empty = friends.find((f) => f.name.trim() === "");
+    if (empty) {
+      setFriends((p) =>
+        p.map((f) =>
+          f.id === empty.id ? { ...f, userId: s.userId, friendKey: s.friendKey, name: s.name, email: s.email ?? "" } : f,
+        ),
+      );
+    } else {
+      setFriends((p) => [
+        ...p,
+        { id: String(Date.now()), userId: s.userId, friendKey: s.friendKey, name: s.name, email: s.email ?? "" },
+      ]);
+    }
+  };
+
   const handleQuickCreate = async (e: FormEvent) => {
     e.preventDefault();
     const valid = friends.filter((f) => f.name.trim() !== "");
     if (valid.length === 0) return;
     setIsCreating(true);
     try {
-      const { id } = await createTrip.mutateAsync({
-        name: valid.map((f) => f.name.trim()).join(", "),
-        type: "other",
+      const res = await createDirectSplit.mutateAsync({
+        participants: valid.map((f) => ({
+          userId: f.userId ?? null,
+          friendKey: f.friendKey,
+          name: f.name.trim(),
+          email: f.email.trim() || null,
+        })),
         currency,
       });
-      for (const f of valid) {
-        await api("POST", `/trips/${id}/members`, { name: f.name.trim(), email: f.email.trim() || undefined });
-      }
-      navigate(`/trips/${id}/expenses/new${suffix}`, { replace: true });
+      navigate(`/trips/${res.tripId}/expenses/new${suffix}`, { replace: true });
     } finally {
       setIsCreating(false);
     }
@@ -1520,7 +1639,7 @@ export function NewExpenseRedirect() {
 
   return (
     <Screen back="/">
-      <h1 className="mb-2 px-1 text-2xl font-extrabold tracking-tight">{t("expense.title")}</h1>
+      <h1 className="mb-1 px-1 text-2xl font-extrabold tracking-tight">{t("expense.title")}</h1>
       <p className="mb-4 px-1 text-sm text-muted">{t("expense.chooseDestination")}</p>
       <div className="mb-5">
         <Segmented
@@ -1528,11 +1647,14 @@ export function NewExpenseRedirect() {
           value={tab}
           onChange={(v) => {
             setTab(v);
-            setParams(v === "friend" ? { tab: "friend" } : {});
+            const next = new URLSearchParams(params);
+            if (v === "friend") next.set("tab", "friend");
+            else next.delete("tab");
+            setParams(next);
           }}
           options={[
             { value: "group", label: t("expense.inGroup") },
-            { value: "friend", label: t("expense.directFriend") },
+            { value: "friend", label: t("expense.directSplitTitle") },
           ]}
         />
       </div>
@@ -1546,7 +1668,7 @@ export function NewExpenseRedirect() {
               onClick={() => setTab("friend")}
               className="rounded-md bg-ink px-4 py-2 text-xs font-bold text-canvas"
             >
-              {t("expense.directFriend")}
+              {t("expense.directSplitTitle")}
             </button>
           </Card>
         ) : (
@@ -1580,19 +1702,29 @@ export function NewExpenseRedirect() {
         )
       ) : (
         <form onSubmit={handleQuickCreate} className="space-y-4">
-          {(friendsQuery.data ?? []).length > 0 && (
+          <p className="px-1 text-xs font-medium text-muted">{t("expense.directSplitSub")}</p>
+          {mergedSuggestions.length > 0 && (
             <div className="flex gap-1.5 overflow-x-auto pb-1">
-              {friendsQuery.data!.map((s, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => handlePickSuggestion(s)}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-1 text-xs font-semibold"
-                >
-                  <Avatar id={s.userId ?? s.name} name={s.name} avatar={s.avatar} size="xs" />
-                  {s.name}
-                </button>
-              ))}
+              {mergedSuggestions.map((s) => {
+                const selected = isSuggestionSelected(s);
+                return (
+                  <button
+                    key={s.key}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => handlePickSuggestion(s)}
+                    className={cn(
+                      "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition",
+                      selected
+                        ? "border-ink bg-ink text-canvas"
+                        : "border-line bg-surface text-ink hover:border-ink/40",
+                    )}
+                  >
+                    <Avatar id={s.userId ?? s.name} name={s.name} avatar={s.avatar} size="xs" />
+                    {s.name}
+                  </button>
+                );
+              })}
             </div>
           )}
           <Card className="divide-y divide-line p-4 space-y-3">
@@ -1602,14 +1734,22 @@ export function NewExpenseRedirect() {
                   required
                   placeholder={t("trips.personName")}
                   value={f.name}
-                  onChange={(e) => setFriends((p) => p.map((x) => (x.id === f.id ? { ...x, name: e.target.value } : x)))}
+                  onChange={(e) =>
+                    setFriends((p) =>
+                      p.map((x) => (x.id === f.id ? { ...x, name: e.target.value, userId: null, friendKey: undefined } : x)),
+                    )
+                  }
                   className={inputClass}
                 />
                 <input
                   type="email"
                   placeholder={t("trips.personEmail")}
                   value={f.email}
-                  onChange={(e) => setFriends((p) => p.map((x) => (x.id === f.id ? { ...x, email: e.target.value } : x)))}
+                  onChange={(e) =>
+                    setFriends((p) =>
+                      p.map((x) => (x.id === f.id ? { ...x, email: e.target.value, userId: null } : x)),
+                    )
+                  }
                   className={inputClass}
                 />
               </div>
@@ -1621,8 +1761,9 @@ export function NewExpenseRedirect() {
           <Card className="overflow-hidden">
             <CurrencyPicker value={currency} onChange={setCurrency} variant="row" label={t("trips.currencyLabel")} />
           </Card>
-          <PrimaryButton type="submit" disabled={isCreating}>
-            {t("expense.title")}
+          <ErrorNote error={createDirectSplit.error} />
+          <PrimaryButton type="submit" disabled={isCreating || friends.every((f) => f.name.trim() === "")}>
+            {t("expense.continueSplit")}
           </PrimaryButton>
         </form>
       )}

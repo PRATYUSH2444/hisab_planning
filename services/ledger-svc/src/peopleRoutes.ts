@@ -158,8 +158,8 @@ function buildBreakdownItems(
     items.push({
       id: `grp:${g.tripId}:${g.currency}`,
       kind: "group",
-      title: g.tripName,
-      subtitle: null,
+      title: g.isDirect ? "Direct split" : g.tripName,
+      subtitle: g.isDirect ? "No group" : null,
       currency: g.currency,
       amountMinor: g.netMinor,
       refId: g.tripId,

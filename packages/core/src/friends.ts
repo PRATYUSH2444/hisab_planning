@@ -30,6 +30,7 @@ export interface GroupLedgerInput {
   id: string;
   name: string;
   simplify: boolean;
+  isDirect?: boolean;
   members: GroupLedgerMember[];
   expenses: Array<{
     currency: string;
@@ -86,6 +87,7 @@ export function computeLoanMetrics(input: {
 export interface AggregatedFriendGroupItem {
   tripId: string;
   tripName: string;
+  isDirect?: boolean;
   currency: string;
   netMinor: number;
   myMemberId: string;
@@ -213,6 +215,7 @@ export function aggregateFriendLedgers(params: {
           f.groups.push({
             tripId: group.id,
             tripName: group.name,
+            isDirect: group.isDirect,
             currency,
             netMinor: t.amount,
             myMemberId: myMember.id,
@@ -227,6 +230,7 @@ export function aggregateFriendLedgers(params: {
           f.groups.push({
             tripId: group.id,
             tripName: group.name,
+            isDirect: group.isDirect,
             currency,
             netMinor: -t.amount,
             myMemberId: myMember.id,
