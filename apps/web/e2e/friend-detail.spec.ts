@@ -292,7 +292,7 @@ test.describe("Friend Detail (/people/:id & /friends/:key) E2E", () => {
     // 7. Offline Banner screenshot
     await ctx1.setOffline(true);
     await page1.evaluate(() => window.dispatchEvent(new Event("offline")));
-    await expect(page1.getByText(/Offline/i)).toBeVisible();
+    await expect(page1.getByText(/Offline — showing saved balances/i)).toBeVisible();
     await page1.screenshot({ path: path.join(SCREEN_DIR, "09-offline-banner.png") });
     await ctx1.setOffline(false);
     await page1.evaluate(() => window.dispatchEvent(new Event("online")));
@@ -305,7 +305,8 @@ test.describe("Friend Detail (/people/:id & /friends/:key) E2E", () => {
     await expect(page1.getByText("ALL SETTLED ✓")).toBeVisible();
     await page1.screenshot({ path: path.join(SCREEN_DIR, "02-empty-settled.png"), fullPage: true });
 
-    // 9. Error Retry state screenshot
+    // 9. Error Retry state screenshot (clear persisted offline cache so 500 triggers cold LoadError)
+    await page1.evaluate(() => localStorage.removeItem("hisab_query_cache_v1"));
     await page1.route(`**/api/people/${fKeyU2}/summary`, (route) =>
       route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "server_error" }) }),
     );

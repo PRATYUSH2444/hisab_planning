@@ -102,6 +102,12 @@ test.describe("Quick Tab (Final Spec) E2E", () => {
     const u1 = u1Res.body as { id: string; token: string };
     const u2 = u2Res.body as { id: string; token: string };
 
+    // Mark first-run tour seen so visiting / in step 7 goes straight to Home instead of Splash/Welcome
+    await request.patch("/api/me", {
+      data: { hasSeenTour: true },
+      headers: { Authorization: `Bearer ${u1.token}` },
+    });
+
     // Add contacts so Chanda, Dhruv, Anmol are owned friends of Pratyush
     await apiPost(request, "/api/ledger/contacts", { name: "Chanda Singh", email: `qt_p2_${tag}@test.hisab` }, u1.token);
     await apiPost(request, "/api/ledger/contacts", { name: "Dhruv", email: `qt_p3_${tag}@test.hisab` }, u1.token);
@@ -143,7 +149,7 @@ test.describe("Quick Tab (Final Spec) E2E", () => {
     await page1.getByRole("button", { name: "Quick Tab", exact: true }).click(); // Tap 1
     const dialog = page1.getByRole("dialog", { name: "Quick Tab" });
     await expect(dialog).toBeVisible();
-    await expect(dialog.getByText("Small spends. Sorted instantly.")).toBeVisible();
+    await expect(dialog.getByText("Chai pi? Hisab kar lo — no group needed.")).toBeVisible();
     // Ensure forbidden bill-splitter controls do not exist
     await expect(dialog.getByText(/Paid by.*Equal/i)).toHaveCount(0);
     await expect(dialog.getByText(/INR 0/)).toHaveCount(0);
@@ -278,15 +284,15 @@ test.describe("Quick Tab (Final Spec) E2E", () => {
     await page1.evaluate(() => window.dispatchEvent(new Event("offline")));
     await page1.getByRole("button", { name: "Repeat" }).click();
     const qtOff = page1.getByRole("dialog", { name: "Quick Tab" });
-    await expect(qtOff.getByText("Saved offline, will sync")).toBeVisible();
+    await expect(qtOff.getByText("Saved on device — waiting for network")).toBeVisible();
     await qtOff.getByLabel("Amount").fill("15");
     await qtOff.getByRole("button", { name: "Log Quick Tab" }).click();
-    await expect(page1.getByText("Pending sync")).toBeVisible();
+    await expect(page1.getByText("Waiting to send").first()).toBeVisible();
     await page1.screenshot({ path: path.join(SCREEN_DIR, "08-offline-queued.png") });
 
     await ctx1.setOffline(false);
     await page1.evaluate(() => window.dispatchEvent(new Event("online")));
-    await expect(page1.getByText("Pending sync")).toHaveCount(0, { timeout: 15_000 });
+    await expect(page1.getByText("Waiting to send")).toHaveCount(0, { timeout: 15_000 });
 
     // 9. Responsive viewports + Light theme + Hindi at 200% font scale
     const hiCtx = await browser.newContext({ viewport: { width: 360, height: 800 } });

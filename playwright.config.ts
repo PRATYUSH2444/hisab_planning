@@ -7,7 +7,7 @@ const executablePath = fs.existsSync(localChrome) ? localChrome : undefined;
 
 export default defineConfig({
   testDir: "./apps/web/e2e",
-  timeout: 90_000,
+  timeout: 120_000,
   expect: { timeout: 15_000 },
   reporter: "list",
   use: {

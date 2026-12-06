@@ -51,7 +51,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const today = () => new Date().toISOString().slice(0, 10);
 
 function appBaseUrl(): string {
-  const raw = process.env.APP_URL || process.env.WEB_URL || process.env.CORS_ORIGIN?.split(",")[0] || "https://hisabplanning.vercel.app";
+  const raw = process.env.APP_URL || process.env.WEB_URL || process.env.CORS_ORIGIN?.split(",")[0] || "https://hisab-planning.vercel.app";
   return raw.trim().replace(/\/+$/, "");
 }
 
