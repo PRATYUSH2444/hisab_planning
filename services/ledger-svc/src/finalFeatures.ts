@@ -35,6 +35,7 @@ import {
 import {
   amountToText,
   canonicalFriendKey,
+  formatMoney,
   prorateReceiptTaxesAndTips,
   splitByWeights,
 } from "@hisab/core";
@@ -66,6 +67,7 @@ import {
 import { notifyUsersDirect } from "@hisab/notify-svc";
 import {
   ApiError,
+  cacheIncr,
   newId,
   publishSyncEvent,
   readBody,
@@ -535,7 +537,12 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     const id = c.req.param("id");
     const body = await readBody(c, contactInputSchema.partial());
     const db = await getDb();
-    const existing = (await db.select().from(userContacts).where(and(eq(userContacts.id, id), eq(userContacts.userId, userId))))[0];
+    const existing = (
+      await db
+        .select()
+        .from(userContacts)
+        .where(and(eq(userContacts.id, id), eq(userContacts.userId, userId), isNull(userContacts.deletedAt)))
+    )[0];
     if (!existing) throw new ApiError(404, "not_found");
 
     const name = body.name ? body.name.trim().slice(0, 80) : existing.name;
@@ -3294,43 +3301,207 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
     const filename = `hisab-spend${monthFilter ? `-${monthFilter}` : ""}.csv`;
     c.header("Content-Type", "text/csv; charset=utf-8");
     c.header("Content-Disposition", `attachment; filename="${filename}"`);
-    c.header("Cache-Control", "no-store");
+    c.header("Cache-Control", "no-store, no-cache, must-revalidate, private");
+    c.header("Pragma", "no-cache");
+    c.header("X-Content-Type-Options", "nosniff");
     return c.body(csvBody);
   });
 
   app.get("/ledger/export", async (c) => {
     const userId = requireUserId(c);
+    const rate = await cacheIncr(`export:${userId}`, 60);
+    if (rate > 12) throw new ApiError(429, "rate_limited");
+
+    const format = c.req.query("format")?.trim().toLowerCase() === "csv" ? "csv" : "json";
     const ctx = await loadViewerFriendContext(userId);
     const db = await getDb();
     const [contacts, ownedCollections] = await Promise.all([
-      db.select().from(userContacts).where(eq(userContacts.userId, userId)),
-      db.select().from(collections).where(eq(collections.ownerId, userId)),
+      db
+        .select({
+          name: userContacts.name,
+          email: userContacts.email,
+          phone: userContacts.phone,
+        })
+        .from(userContacts)
+        .where(and(eq(userContacts.userId, userId), isNull(userContacts.deletedAt)))
+        .orderBy(asc(userContacts.name)),
+      db
+        .select({
+          title: collections.title,
+          occasion: collections.occasion,
+          currency: collections.currency,
+          status: collections.status,
+          targetAmount: collections.targetAmount,
+          deadline: collections.deadline,
+        })
+        .from(collections)
+        .where(and(eq(collections.ownerId, userId), isNull(collections.deletedAt)))
+        .orderBy(desc(collections.createdAt)),
     ]);
+
+    const repaidByLoan = new Map<string, number>();
+    const activeLoanIds = ctx.loanRows.map((l) => l.id);
+    if (activeLoanIds.length > 0) {
+      const reps = await db
+        .select({ loanId: loanRepayments.loanId, amount: loanRepayments.amount })
+        .from(loanRepayments)
+        .where(and(inArray(loanRepayments.loanId, activeLoanIds), eq(loanRepayments.status, "confirmed")));
+      for (const r of reps) {
+        repaidByLoan.set(r.loanId, (repaidByLoan.get(r.loanId) ?? 0) + r.amount);
+      }
+    }
+
+    const lang = ctx.viewer.lang === "hi" ? "hi" : "en";
+    const groupsSummary = ctx.groups.map((g) => ({
+      name: g.isDirect ? "Direct split" : g.name,
+      kind: g.isDirect ? ("Direct" as const) : ("Group" as const),
+      memberCount: g.members.length,
+      expenseCount: g.expenses.length,
+    }));
+
+    const friendsSummary = ctx.aggregated
+      .filter((f) => f.userId !== userId)
+      .map((f) => {
+        const balances = Object.fromEntries(
+          Object.entries(f.nets)
+            .filter(([, minor]) => minor !== 0)
+            .map(([cur, minor]) => [
+              cur,
+              minor > 0 ? `Owes you ${formatMoney(minor, cur, lang)}` : `You owe ${formatMoney(Math.abs(minor), cur, lang)}`,
+            ]),
+        );
+        return {
+          name: f.name,
+          email: f.email ?? null,
+          status: Object.keys(balances).length === 0 ? "Settled" : "Active balance",
+          balances,
+        };
+      });
+
+    const loansSummary = ctx.loanRows.map((l) => {
+      const iLent = l.lenderUserId === userId;
+      const remainingMinor = Math.max(0, l.principal - (repaidByLoan.get(l.id) ?? 0) - l.forgivenMinor);
+      return {
+        with: iLent ? l.borrowerName : l.lenderName,
+        role: iLent ? ("Lent" as const) : ("Borrowed" as const),
+        currency: l.currency,
+        amount: formatMoney(l.principal, l.currency, lang),
+        remaining: formatMoney(remainingMinor, l.currency, lang),
+        status: l.status === "pending_confirm" ? "Pending confirmation" : l.status,
+        date: l.date,
+        dueDate: l.dueDate ?? null,
+        note: l.note ?? null,
+      };
+    });
+
+    const contactsSummary = contacts.map((ct) => ({
+      name: ct.name,
+      email: ct.email ?? null,
+      phone: ct.phone ?? null,
+    }));
+
+    const collectionsSummary = ownedCollections.map((col) => ({
+      title: col.title,
+      occasion: col.occasion,
+      currency: col.currency,
+      status: col.status,
+      targetAmount: col.targetAmount != null ? formatMoney(col.targetAmount, col.currency, lang) : null,
+      deadline: col.deadline ?? null,
+    }));
+
+    c.header("Cache-Control", "no-store, no-cache, must-revalidate, private");
+    c.header("Pragma", "no-cache");
+    c.header("X-Content-Type-Options", "nosniff");
+
+    if (format === "csv") {
+      const escapeCsv = (val: string | number | null | undefined): string => {
+        let s = String(val ?? "");
+        if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+        if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+        return s;
+      };
+      const csvRows: string[] = [
+        ["Section", "Name / Title", "Role / Details", "Email / Phone", "Currency", "Amount / Balance", "Status", "Date", "Note"]
+          .map(escapeCsv)
+          .join(","),
+        [
+          "Profile",
+          ctx.viewer.name,
+          `Language: ${lang === "hi" ? "Hindi" : "English"}`,
+          ctx.viewer.email,
+          ctx.viewer.currency,
+          ctx.viewer.monthlyAllowanceMinor != null
+            ? `Budget: ${formatMoney(ctx.viewer.monthlyAllowanceMinor, ctx.viewer.currency, lang)}`
+            : "",
+          ctx.viewer.upiId ? `${(ctx.viewer.paymentRail ?? "upi").toUpperCase()}: ${ctx.viewer.upiId}` : "",
+          new Date().toISOString().slice(0, 10),
+          "",
+        ]
+          .map(escapeCsv)
+          .join(","),
+      ];
+      for (const f of friendsSummary) {
+        const balStr = Object.values(f.balances).join("; ") || "Settled";
+        csvRows.push(["Friend", f.name, "", f.email ?? "", "", balStr, f.status, "", ""].map(escapeCsv).join(","));
+      }
+      for (const g of groupsSummary) {
+        csvRows.push(
+          ["Group", g.name, g.kind, `${g.memberCount} people`, "", `${g.expenseCount} bills`, "Active", "", ""].map(escapeCsv).join(","),
+        );
+      }
+      for (const l of loansSummary) {
+        csvRows.push(
+          ["Udhaar", l.with, l.role, "", l.currency, `${l.amount} (left: ${l.remaining})`, l.status, l.date, l.note ?? ""]
+            .map(escapeCsv)
+            .join(","),
+        );
+      }
+      for (const ct of contactsSummary) {
+        csvRows.push(
+          ["Contact", ct.name, "", [ct.email, ct.phone].filter(Boolean).join(" · "), "", "", "Saved", "", ""].map(escapeCsv).join(","),
+        );
+      }
+      for (const col of collectionsSummary) {
+        csvRows.push(
+          ["Collection", col.title, col.occasion, "", col.currency, col.targetAmount ?? "", col.status, col.deadline ?? "", ""]
+            .map(escapeCsv)
+            .join(","),
+        );
+      }
+      c.header("Content-Type", "text/csv; charset=utf-8");
+      c.header("Content-Disposition", 'attachment; filename="hisab-my-data.csv"');
+      return c.body(`\uFEFF${csvRows.join("\r\n")}`);
+    }
 
     const payload = {
       exportedAt: new Date().toISOString(),
       user: {
-        id: ctx.viewer.id,
         name: ctx.viewer.name,
         email: ctx.viewer.email,
         currency: ctx.viewer.currency,
-        lang: ctx.viewer.lang,
-        upiId: ctx.viewer.upiId,
-        monthlyAllowanceMinor: ctx.viewer.monthlyAllowanceMinor ?? null,
+        language: lang === "hi" ? "Hindi" : "English",
+        monthlyBudget:
+          ctx.viewer.monthlyAllowanceMinor != null
+            ? formatMoney(ctx.viewer.monthlyAllowanceMinor, ctx.viewer.currency, lang)
+            : null,
+        paymentHandle: ctx.viewer.upiId ?? null,
       },
-      groups: ctx.groups.map((g) => ({
-        id: g.id,
-        name: g.name,
-        memberCount: g.members.length,
-        expenseCount: g.expenses.length,
-      })),
-      friends: ctx.aggregated,
-      loans: ctx.loanRows,
-      contacts,
-      collections: ownedCollections,
+      summary: {
+        groupsCount: groupsSummary.filter((g) => g.kind === "Group").length,
+        directSplitsCount: groupsSummary.filter((g) => g.kind === "Direct").length,
+        friendsCount: friendsSummary.length,
+        loansCount: loansSummary.length,
+        contactsCount: contactsSummary.length,
+        collectionsCount: collectionsSummary.length,
+      },
+      groups: groupsSummary,
+      friends: friendsSummary,
+      loans: loansSummary,
+      contacts: contactsSummary,
+      collections: collectionsSummary,
     };
 
-    c.header("Content-Disposition", 'attachment; filename="hisab-export.json"');
+    c.header("Content-Disposition", 'attachment; filename="hisab-my-data.json"');
     return c.json(payload);
   });
 }

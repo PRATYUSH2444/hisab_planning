@@ -1,4 +1,5 @@
 import {
+  downloadAccountExport,
   downloadMySpendCsv,
   uploadReceipt,
   useCleanupPublicLinks,
@@ -87,6 +88,8 @@ export function Account() {
   const [csvName, setCsvName] = useState("");
   const [csvText, setCsvText] = useState("");
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportBusy, setExportBusy] = useState<"csv" | "json" | null>(null);
   const [exportErr, setExportErr] = useState<Error | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
   const [pushActive, setPushActive] = useState(false);
@@ -631,25 +634,9 @@ export function Account() {
 
         <button
           type="button"
-          onClick={async () => {
+          onClick={() => {
             setExportErr(null);
-            try {
-              const base = (import.meta.env.VITE_API_URL ?? "/api").replace(/\/$/, "");
-              const tok = localStorage.getItem("hisab_auth_token");
-              const res = await fetch(`${base}/ledger/export`, {
-                credentials: "include",
-                headers: tok ? { Authorization: `Bearer ${tok}` } : {},
-              });
-              if (!res.ok) throw new Error(t("errors.generic"));
-              const blob = await res.blob();
-              const a = document.createElement("a");
-              a.href = URL.createObjectURL(blob);
-              a.download = "hisab-export.json";
-              a.click();
-              URL.revokeObjectURL(a.href);
-            } catch (err) {
-              setExportErr(err instanceof Error ? err : new Error(t("errors.generic")));
-            }
+            setExportOpen(true);
           }}
           className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-canvas/60"
         >
@@ -711,6 +698,86 @@ export function Account() {
         title={t("finalSpec.accountExtra.deleteAccountConfirm")}
         onConfirm={() => deleteMe.mutate()}
       />
+
+      <Sheet open={exportOpen} onClose={() => setExportOpen(false)} label={t("finalSpec.accountExtra.exportDataTitle")}>
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-lg font-extrabold text-ink">{t("finalSpec.accountExtra.exportDataTitle")}</h2>
+              <p className="text-xs text-muted">{t("finalSpec.accountExtra.exportModalSub")}</p>
+            </div>
+            <IconButton ariaLabel={t("common.close")} variant="ghost" onClick={() => setExportOpen(false)}>
+              <XIcon size={18} weight="bold" />
+            </IconButton>
+          </div>
+          <p className="rounded-md border border-line bg-canvas p-3 text-xs leading-relaxed text-muted">
+            {t("finalSpec.accountExtra.exportModalPrivacy")}
+          </p>
+          <ErrorNote error={exportErr} />
+          <div className="space-y-2.5">
+            <Button
+              variant="primary"
+              className="w-full justify-between px-4 py-3 text-left"
+              disabled={exportBusy !== null}
+              onClick={async () => {
+                setExportErr(null);
+                setExportBusy("csv");
+                try {
+                  const blob = await downloadAccountExport("csv");
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = "hisab-my-data.csv";
+                  a.click();
+                  URL.revokeObjectURL(url);
+                  setExportOpen(false);
+                  showSnackbar({ message: t("finalSpec.accountExtra.exportSuccess") });
+                } catch (err) {
+                  setExportErr(err instanceof Error ? err : new Error(t("errors.generic")));
+                } finally {
+                  setExportBusy(null);
+                }
+              }}
+            >
+              <span>
+                <span className="block text-sm font-bold">{t("finalSpec.accountExtra.exportCsvBtn")}</span>
+                <span className="block text-[11px] font-medium opacity-80">{t("finalSpec.accountExtra.exportCsvHint")}</span>
+              </span>
+              <DownloadSimpleIcon size={18} weight="bold" className="shrink-0" />
+            </Button>
+            <Button
+              variant="secondary"
+              className="w-full justify-between px-4 py-3 text-left"
+              disabled={exportBusy !== null}
+              onClick={async () => {
+                setExportErr(null);
+                setExportBusy("json");
+                try {
+                  const blob = await downloadAccountExport("json");
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = "hisab-my-data.json";
+                  a.click();
+                  URL.revokeObjectURL(url);
+                  setExportOpen(false);
+                  showSnackbar({ message: t("finalSpec.accountExtra.exportSuccess") });
+                } catch (err) {
+                  setExportErr(err instanceof Error ? err : new Error(t("errors.generic")));
+                } finally {
+                  setExportBusy(null);
+                }
+              }}
+            >
+              <span>
+                <span className="block text-sm font-bold text-ink">{t("finalSpec.accountExtra.exportJsonBtn")}</span>
+                <span className="block text-[11px] font-medium text-muted">{t("finalSpec.accountExtra.exportJsonHint")}</span>
+              </span>
+              <DownloadSimpleIcon size={18} weight="duotone" className="shrink-0 text-muted" />
+            </Button>
+          </div>
+        </div>
+      </Sheet>
 
       <Sheet open={importOpen} onClose={() => setImportOpen(false)} label={t("finalSpec.accountExtra.importTitle")}>
         <form

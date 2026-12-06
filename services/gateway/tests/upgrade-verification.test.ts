@@ -700,5 +700,36 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     expect(csvRes.raw).toContain("Direct split");
     expect(csvRes.raw).toContain("Quick Tab");
     expect(csvRes.raw).toContain("'=Ginger chai");
+
+    // 6. Export security: strips internal DB IDs/timestamps, excludes soft-deleted contacts & enforces no-store headers
+    const keepCt = await u1Client("POST", "/ledger/contacts", { name: "Kiran Active", phone: "9000011111" });
+    expect(keepCt.status).toBe(201);
+    const delCt = await u1Client("POST", "/ledger/contacts", { name: "Ghost Deleted", phone: "9000022222" });
+    expect(delCt.status).toBe(201);
+    expect((await u1Client("DELETE", `/ledger/contacts/${delCt.body.id}`)).status).toBe(200);
+
+    // Soft-deleted contacts must reject edits (404)
+    expect((await u1Client("PATCH", `/ledger/contacts/${delCt.body.id}`, { name: "Hijack" })).status).toBe(404);
+
+    const exportJsonRes = await u1Client("GET", "/ledger/export?format=json");
+    expect(exportJsonRes.status).toBe(200);
+    expect(exportJsonRes.headers.get("cache-control")).toContain("no-store");
+    expect(exportJsonRes.headers.get("x-content-type-options")).toBe("nosniff");
+
+    const serializedExport = JSON.stringify(exportJsonRes.body);
+    expect(serializedExport).toContain("Kiran Active");
+    expect(serializedExport).not.toContain("Ghost Deleted");
+    expect(serializedExport).not.toContain(u1.id);
+    expect(serializedExport).not.toContain(u2Reg.body.id);
+    expect(serializedExport).not.toContain('"deletedAt"');
+    expect(serializedExport).not.toContain('"friendKey"');
+    expect(serializedExport).not.toContain('"userId"');
+
+    const exportCsvRes = await u1Client("GET", "/ledger/export?format=csv");
+    expect(exportCsvRes.status).toBe(200);
+    expect(exportCsvRes.headers.get("content-type")).toContain("text/csv");
+    expect(exportCsvRes.raw).toContain("Kiran Active");
+    expect(exportCsvRes.raw).not.toContain("Ghost Deleted");
+    expect(exportCsvRes.raw).not.toContain(u1.id);
   });
 });

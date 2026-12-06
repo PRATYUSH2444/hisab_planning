@@ -2006,7 +2006,10 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
     }
 
     // 1b. Pending Collection Contributions needing organiser confirmation
-    const myCols = await db.select().from(collections).where(eq(collections.ownerId, userId));
+    const myCols = await db
+      .select()
+      .from(collections)
+      .where(and(eq(collections.ownerId, userId), isNull(collections.deletedAt)));
     if (myCols.length > 0) {
       const colById = new Map(myCols.map((col) => [col.id, col]));
       const pendingContribs = await db

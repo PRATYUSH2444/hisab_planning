@@ -1546,6 +1546,17 @@ export async function downloadMySpendCsv(month?: string): Promise<Blob> {
   return res.blob();
 }
 
+export async function downloadAccountExport(format: "csv" | "json"): Promise<Blob> {
+  const headers: Record<string, string> = {};
+  if (authToken) headers.Authorization = `Bearer ${authToken}`;
+  const res = await fetch(`${apiBase}/ledger/export?format=${format}`, {
+    credentials: "include",
+    headers,
+  });
+  if (!res.ok) throw new ApiError(res.status, "export_download_failed");
+  return res.blob();
+}
+
 // ---------------------------------------------------------------------------
 // People / Upgraded Friend Detail Hooks
 // ---------------------------------------------------------------------------
