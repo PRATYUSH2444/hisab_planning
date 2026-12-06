@@ -1,7 +1,8 @@
 import {
   api,
   fetchSignedReceiptUrl,
-  uploadReceipt,
+  isOfflineBlobKey,
+  uploadReceiptOfflineAware,
   useAddExpenseComment,
   useCreateClaimLink,
   useCreateDirectSplit,
@@ -277,7 +278,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
     try {
       const compressedForVault = await compressReceiptForUpload(file);
       const [uploadRes, encodedImg, scanRes] = await Promise.all([
-        uploadReceipt(compressedForVault).catch(() => null),
+        uploadReceiptOfflineAware(compressedForVault).catch(() => null),
         encodeReceiptImageForAi(file),
         extractReceiptText(file, setOcrProgress).catch(() => ({ text: "", confidence: 0 })),
       ]);
@@ -289,7 +290,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
         let parsed: OcrReceiptResult;
         try {
           parsed = await ocr.mutateAsync({
-            r2Key,
+            r2Key: r2Key && !isOfflineBlobKey(r2Key) ? r2Key : undefined,
             imageBase64: encodedImg?.imageBase64,
             mimeType: encodedImg?.mimeType,
             text: rawText || undefined,
@@ -383,19 +384,16 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
     const memberClaims = Object.fromEntries(
       members.map((mId) => [mId, items.filter((_, idx) => (ocrAssignments[idx] ?? new Set(members)).has(mId)).map((it) => it.id)]),
     );
-    const sharesMap = prorateReceiptTaxesAndTips(items, ocrResult.taxMinor, ocrResult.tipMinor ?? 0, memberClaims);
-    const discountMinor = ocrResult.discountMinor ?? 0;
+    const sharesMap = prorateReceiptTaxesAndTips(
+      items,
+      ocrResult.taxMinor,
+      ocrResult.tipMinor ?? 0,
+      memberClaims,
+      ocrResult.discountMinor ?? 0,
+    );
     const memberTotals: Record<string, number> = Object.fromEntries(
       members.map((mId) => [mId, sharesMap[mId]?.totalMinor ?? 0]),
     );
-    if (discountMinor > 0) {
-      const weights = members.map((mId) => sharesMap[mId]?.foodMinor ?? 0);
-      const totalWeights = weights.reduce((a, b) => a + b, 0);
-      const discountShares = splitByWeights(discountMinor, totalWeights > 0 ? weights : members.map(() => 1));
-      members.forEach((mId, i) => {
-        memberTotals[mId] = Math.max(0, (memberTotals[mId] ?? 0) - (discountShares[i] ?? 0));
-      });
-    }
     const computedTotal = Object.values(memberTotals).reduce((sum, v) => sum + v, 0);
 
     setDescription(ocrResult.merchant);
@@ -594,6 +592,10 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
                 <button
                   type="button"
                   onClick={async () => {
+                    if (isOfflineBlobKey(receiptKey)) {
+                      showSnackbar({ message: t("offline.photoSavedLocal") });
+                      return;
+                    }
                     setPhotoModalOpen(true);
                     setPhotoLoading(true);
                     try {
@@ -608,7 +610,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
                   className="inline-flex items-center gap-1.5 rounded-md border border-line bg-canvas px-3 py-1.5 text-xs font-bold text-ink hover:border-ink"
                 >
                   <ReceiptIcon size={14} weight="bold" className="text-saffron-400" />
-                  {t("friends.viewBillPhoto")}
+                  {isOfflineBlobKey(receiptKey) ? t("offline.photoSavedLocal") : t("friends.viewBillPhoto")}
                 </button>
                 <button
                   type="button"

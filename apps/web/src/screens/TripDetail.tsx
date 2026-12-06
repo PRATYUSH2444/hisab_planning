@@ -14,8 +14,10 @@ import {
   useMoveOutMember,
   useRecurringBills,
   useRemoveMember,
+  useRotateInvite,
   useTrip,
   useTurnTrackers,
+  useUpdateItinerary,
   useUpdateMember,
   useUpdateTrip,
 } from "@hisab/api-client";
@@ -104,7 +106,7 @@ function ExpenseRow({ e, trip }: { e: Expense; trip: Trip }) {
             {e.receiptKey && <ReceiptIcon size={13} weight="bold" className="shrink-0 text-saffron-400" />}
             {e.fromKitty && (
               <span className="shrink-0 rounded bg-saffron-100 px-1.5 py-0.5 text-[10px] font-bold text-saffron-700">
-                Gullak
+                {t("phase5.chipGullak")}
               </span>
             )}
             {e.hiddenFromMember && (
@@ -138,7 +140,7 @@ function ExpenseRow({ e, trip }: { e: Expense; trip: Trip }) {
 }
 
 function PaymentRow({ p, trip }: { p: Settlement; trip: Trip }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const name = useMemberName(trip);
   const money = useMoney();
   const remove = useDeleteSettlement(trip.id);
@@ -153,9 +155,17 @@ function PaymentRow({ p, trip }: { p: Settlement; trip: Trip }) {
       </span>
       <span className="min-w-0 flex-1 text-sm text-muted">
         {t("trips.paymentRow", { from: name(p.from), to: name(p.to) })}
-        {(p.reference || p.note) && (
+        {(p.reference || p.note || (p.paidCurrency && p.paidAmount)) && (
           <span className="block truncate text-xs">
-            {[p.reference ? `Ref: ${p.reference}` : null, p.note].filter(Boolean).join(" · ")}
+            {[
+              p.reference ? `${t("trips.refPrefix")}: ${p.reference}` : null,
+              p.paidCurrency && p.paidAmount && p.fxRate
+                ? `${formatMoney(p.paidAmount, p.paidCurrency, i18n.language)} @ ${p.fxRate}`
+                : null,
+              p.note,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
           </span>
         )}
       </span>
@@ -170,6 +180,13 @@ function PaymentRow({ p, trip }: { p: Settlement; trip: Trip }) {
         </button>
       )}
       <Money minor={p.amount} currency={p.currency} className="text-sm font-semibold text-muted" />
+      <Link
+        to={`/trips/${trip.id}/settle?edit=${p.id}`}
+        aria-label={t("trips.editPayment")}
+        className="inline-flex size-9 shrink-0 items-center justify-center rounded-md text-muted hover:bg-canvas hover:text-ink"
+      >
+        <PencilSimpleIcon size={16} />
+      </Link>
       <button type="button" aria-label={t("trips.deletePayment")} onClick={() => setConfirm(true)} className="inline-flex size-9 shrink-0 items-center justify-center rounded-md text-muted hover:bg-owe-50 hover:text-owe-600">
         <TrashIcon size={18} />
       </button>
@@ -398,7 +415,9 @@ function TripView({ trip }: { trip: Trip }) {
   const update = useUpdateTrip(trip.id);
   const deleteTrip = useDeleteTrip(trip.id);
   const leaveTrip = useLeaveTrip(trip.id);
+  const rotateInvite = useRotateInvite(trip.id);
   const addItinerary = useAddItinerary(trip.id);
+  const updateItinerary = useUpdateItinerary(trip.id);
   const delItinerary = useDeleteItinerary(trip.id);
   const aiChat = useAiChat(trip.id);
   const moveOut = useMoveOutMember(trip.id);
@@ -423,8 +442,10 @@ function TripView({ trip }: { trip: Trip }) {
   const [egDestination, setEgDestination] = useState(trip.destination ?? "");
   const [confirmDeleteTrip, setConfirmDeleteTrip] = useState(false);
   const [confirmLeaveTrip, setConfirmLeaveTrip] = useState(false);
+  const [confirmRotateInvite, setConfirmRotateInvite] = useState(false);
   const [copied, setCopied] = useState(false);
   const [addStopOpen, setAddStopOpen] = useState(false);
+  const [editingStopId, setEditingStopId] = useState<string | null>(null);
   const [stopTitle, setStopTitle] = useState("");
   const [stopDay, setStopDay] = useState(1);
   const [stopType, setStopType] = useState<ItineraryType>("explore");
@@ -532,14 +553,14 @@ function TripView({ trip }: { trip: Trip }) {
               <UserPlusIcon size={14} weight="bold" />
               {t("trips.invite")}
             </button>
-            <a
-              href={buildWhatsAppShareUrl(`${t("trips.shareText", { group: trip.name })}: ${inviteLink}`)}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 rounded-md bg-[#25D366] px-2.5 py-1.5 text-xs font-bold text-zinc-950"
-            >
-              WhatsApp
-            </a>
+              <a
+                href={buildWhatsAppShareUrl(`${t("trips.shareText", { group: trip.name })}: ${inviteLink}`)}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 rounded-md bg-[#25D366] px-2.5 py-1.5 text-xs font-bold text-zinc-950"
+              >
+                {t("trips.whatsappBtn")}
+              </a>
             <button
               type="button"
               onClick={() => ("share" in navigator ? void navigator.share({ text: t("trips.shareText", { group: trip.name }), url: inviteLink }).catch(() => undefined) : handleCopy())}
@@ -609,7 +630,7 @@ function TripView({ trip }: { trip: Trip }) {
           className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-2 text-xs font-bold text-ink hover:border-ink"
         >
           <PiggyBankIcon size={15} weight="duotone" className="text-saffron-400" />
-          Gullak
+          {t("phase5.chipGullak")}
         </button>
         <button
           type="button"
@@ -617,7 +638,7 @@ function TripView({ trip }: { trip: Trip }) {
           className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-2 text-xs font-bold text-ink hover:border-ink"
         >
           <CalendarCheckIcon size={15} weight="duotone" className="text-saffron-400" />
-          Flat & Bijli
+          {t("phase5.chipFlatBills")}
         </button>
         <button
           type="button"
@@ -625,7 +646,7 @@ function TripView({ trip }: { trip: Trip }) {
           className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-2 text-xs font-bold text-ink hover:border-ink"
         >
           <ArrowsClockwiseIcon size={15} weight="duotone" className="text-saffron-400" />
-          Baari
+          {t("phase5.chipBaari")}
         </button>
         <button
           type="button"
@@ -641,7 +662,7 @@ function TripView({ trip }: { trip: Trip }) {
           className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-2 text-xs font-bold text-ink hover:border-ink"
         >
           <VaultIcon size={15} weight="duotone" />
-          Vault
+          {t("phase5.chipVault")}
         </button>
       </div>
 
@@ -720,9 +741,9 @@ function TripView({ trip }: { trip: Trip }) {
                         {t("phase5.nextDue", { date: b.nextDueDate })} · {b.isVariable ? t("phase5.recurringVariable") : t("phase5.cadenceMonthly")}
                       </p>
                     </div>
-                    <span className="num font-extrabold text-ink">
-                      {b.amount ? formatMoney(b.amount, b.currency, i18n.language) : "Variable"}
-                    </span>
+                      <span className="num font-extrabold text-ink">
+                        {b.amount ? formatMoney(b.amount, b.currency, i18n.language) : t("phase5.variableLabel")}
+                      </span>
                   </div>
                 ))}
               </div>
@@ -837,9 +858,26 @@ function TripView({ trip }: { trip: Trip }) {
                           )}
                         </div>
                       </div>
-                      <button type="button" onClick={() => delItinerary.mutate(it.id)} className="text-muted hover:text-owe-600">
-                        <TrashIcon size={16} />
-                      </button>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingStopId(it.id);
+                            setStopTitle(it.title);
+                            setStopDay(it.dayNumber);
+                            setStopType(it.type);
+                            setStopTime(it.startTime ?? "");
+                            setAddStopOpen(true);
+                          }}
+                          className="text-muted hover:text-ink"
+                          aria-label={t("plan.editStop")}
+                        >
+                          <PencilSimpleIcon size={16} />
+                        </button>
+                        <button type="button" onClick={() => delItinerary.mutate(it.id)} className="text-muted hover:text-owe-600">
+                          <TrashIcon size={16} />
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </Card>
@@ -1169,18 +1207,38 @@ function TripView({ trip }: { trip: Trip }) {
         </div>
       </Sheet>
 
-      <Sheet open={addStopOpen} onClose={() => setAddStopOpen(false)} label={t("plan.addStop")}>
+      <Sheet
+        open={addStopOpen}
+        onClose={() => {
+          setAddStopOpen(false);
+          setEditingStopId(null);
+        }}
+        label={editingStopId ? t("plan.editStop") : t("plan.addStop")}
+      >
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            addItinerary.mutate(
-              { dayNumber: stopDay, type: stopType, title: stopTitle.trim(), startTime: stopTime || null },
-              { onSuccess: () => { setStopTitle(""); setAddStopOpen(false); } },
-            );
+            if (editingStopId) {
+              updateItinerary.mutate(
+                { itemId: editingStopId, patch: { dayNumber: stopDay, type: stopType, title: stopTitle.trim(), startTime: stopTime || null } },
+                {
+                  onSuccess: () => {
+                    setStopTitle("");
+                    setEditingStopId(null);
+                    setAddStopOpen(false);
+                  },
+                },
+              );
+            } else {
+              addItinerary.mutate(
+                { dayNumber: stopDay, type: stopType, title: stopTitle.trim(), startTime: stopTime || null },
+                { onSuccess: () => { setStopTitle(""); setAddStopOpen(false); } },
+              );
+            }
           }}
           className="space-y-4"
         >
-          <h2 className="text-lg font-extrabold">{t("plan.addStop")}</h2>
+          <h2 className="text-lg font-extrabold">{editingStopId ? t("plan.editStop") : t("plan.addStop")}</h2>
           <input required placeholder={t("plan.titleLabel")} value={stopTitle} onChange={(e) => setStopTitle(e.target.value)} className={inputClass} />
           <div className="grid grid-cols-2 gap-3">
             <select value={stopType} onChange={(e) => setStopType(e.target.value as ItineraryType)} className={inputClass}>
@@ -1193,7 +1251,7 @@ function TripView({ trip }: { trip: Trip }) {
             <input type="number" min={1} max={30} value={stopDay} onChange={(e) => setStopDay(Number(e.target.value) || 1)} className={inputClass} />
           </div>
           <input placeholder={t("plan.timeLabel")} value={stopTime} onChange={(e) => setStopTime(e.target.value)} className={inputClass} />
-          <PrimaryButton type="submit" disabled={!stopTitle.trim() || addItinerary.isPending}>
+          <PrimaryButton type="submit" disabled={!stopTitle.trim() || addItinerary.isPending || updateItinerary.isPending}>
             {t("common.save")}
           </PrimaryButton>
         </form>
@@ -1204,6 +1262,23 @@ function TripView({ trip }: { trip: Trip }) {
         onClose={() => setConfirmDeleteTrip(false)}
         title={t("trips.deleteGroupConfirm", { group: trip.name })}
         onConfirm={() => deleteTrip.mutate(undefined, { onSuccess: () => navigate("/trips", { replace: true }) })}
+      />
+
+      <ConfirmSheet
+        open={confirmRotateInvite}
+        onClose={() => setConfirmRotateInvite(false)}
+        title={t("trips.rotateInviteConfirm")}
+        confirmLabel={t("trips.rotateInvite")}
+        danger={false}
+        onConfirm={() =>
+          rotateInvite.mutate(undefined, {
+            onSuccess: (res) => {
+              const nextUrl = `${location.origin}/join/${res.inviteToken}`;
+              void navigator.clipboard?.writeText(nextUrl).catch(() => {});
+              showSnackbar({ message: t("trips.rotateInviteDone") });
+            },
+          })
+        }
       />
 
       <ConfirmSheet
@@ -1347,6 +1422,17 @@ function TripView({ trip }: { trip: Trip }) {
           </button>
           {!trip.isDirect && (
             <>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  setConfirmRotateInvite(true);
+                }}
+                className="flex w-full items-center gap-3 rounded-card border border-line bg-canvas p-3.5 text-left hover:border-ink"
+              >
+                <ArrowsClockwiseIcon size={20} weight="duotone" />
+                <span className="text-sm font-bold text-ink">{t("trips.rotateInvite")}</span>
+              </button>
               <ErrorNote error={leaveTrip.error} />
               <button
                 type="button"

@@ -46,6 +46,7 @@ import { Link, useNavigate } from "react-router";
 import { Avatar } from "../components/Avatar";
 import { Button, MetaChip, Segmented, inputClass } from "../components/controls";
 import { EmptyState, LoadError, Loading, Sheet, showSnackbar } from "../components/feedback";
+import { BatchSmsImportSheet } from "../components/FinalSpecModals";
 import { LogoArcs } from "../components/Logo";
 import { CATEGORY_ICON, QuickTabSheet, type QuickTabPrefill } from "../components/QuickTabSheet";
 import { Card, PrimaryButton, Screen, SectionTitle } from "../components/Screen";
@@ -104,6 +105,7 @@ export function Home() {
 
   const [queuedTabs, setQueuedTabs] = useState<QueuedQuickTab[]>(() => getQueuedQuickTabs());
   const [qtOpen, setQtOpen] = useState(false);
+  const [smsBatchOpen, setSmsBatchOpen] = useState(false);
   const [qtSource, setQtSource] = useState<"sheet" | "repeat">("sheet");
   const [qtPrefill, setQtPrefill] = useState<QuickTabPrefill | null>(null);
 
@@ -624,41 +626,60 @@ export function Home() {
                     : t(`categories.${topCat.category as "general"}`, { defaultValue: topCat.category }))
                 : null;
               const deltaPct = prevSpent > 0 ? Math.round(((monthSpent - prevSpent) / prevSpent) * 100) : null;
+              const hasOverCap = mySpend.data.byCategoryThisMonth?.some((c) => Boolean(c.overBudget));
               return (
-                <Link
-                  to="/account"
-                  className="flex items-center justify-between gap-3 rounded-card border border-line bg-surface px-4 py-3.5 shadow-card transition hover:border-ink/40"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-[11px] font-bold uppercase tracking-wider text-muted">
-                        {t("finalSpec.accountExtra.thisMonth", { month: mySpend.data.month })}
-                      </p>
-                      <div className="flex items-center gap-1.5">
-                        {deltaPct !== null && (
-                          <span className={cn("num text-[11px] font-bold", deltaPct > 0 ? "text-owe-600" : "text-owed-700")}>
-                            {deltaPct > 0 ? `+${deltaPct}%` : `${deltaPct}%`}
+                <div className="space-y-2">
+                  <Link
+                    to="/account"
+                    className="flex items-center justify-between gap-3 rounded-card border border-line bg-surface px-4 py-3.5 shadow-card transition hover:border-ink/40"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-muted">
+                          {t("finalSpec.accountExtra.thisMonth", { month: mySpend.data.month })}
+                        </p>
+                        <div className="flex items-center gap-1.5">
+                          {hasOverCap && (
+                            <span className="rounded bg-owe-50 px-1.5 py-0.5 text-[10px] font-extrabold text-owe-600">
+                              {t("finalSpec.accountExtra.overBudgetBadge")}
+                            </span>
+                          )}
+                          {deltaPct !== null && (
+                            <span className={cn("num text-[11px] font-bold", deltaPct > 0 ? "text-owe-600" : "text-owed-700")}>
+                              {deltaPct > 0 ? `+${deltaPct}%` : `${deltaPct}%`}
+                            </span>
+                          )}
+                          {pct !== null && <span className="num text-[11px] font-bold text-saffron-700">{pct}%</span>}
+                        </div>
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-baseline gap-2">
+                        <p className="num text-lg font-extrabold text-ink">{formatMoney(monthSpent, main, lang)}</p>
+                        {topCatLabel && (
+                          <span className="rounded-full border border-line bg-canvas px-2 py-0.5 text-[11px] font-semibold text-muted">
+                            {t("finalSpec.accountExtra.topCategoryChip", { category: topCatLabel })}
                           </span>
                         )}
-                        {pct !== null && <span className="num text-[11px] font-bold text-saffron-700">{pct}%</span>}
                       </div>
-                    </div>
-                    <div className="mt-0.5 flex flex-wrap items-baseline gap-2">
-                      <p className="num text-lg font-extrabold text-ink">{formatMoney(monthSpent, main, lang)}</p>
-                      {topCatLabel && (
-                        <span className="rounded-full border border-line bg-canvas px-2 py-0.5 text-[11px] font-semibold text-muted">
-                          {t("finalSpec.accountExtra.topCategoryChip", { category: topCatLabel })}
-                        </span>
+                      {pct !== null && (
+                        <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-canvas">
+                          <div className={cn("h-full rounded-full", pct >= 100 ? "bg-owe-600" : "bg-saffron-400")} style={{ width: `${pct}%` }} />
+                        </div>
                       )}
                     </div>
-                    {pct !== null && (
-                      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-canvas">
-                        <div className={cn("h-full rounded-full", pct >= 100 ? "bg-owe-600" : "bg-saffron-400")} style={{ width: `${pct}%` }} />
-                      </div>
-                    )}
-                  </div>
-                  <ArrowRightIcon size={16} weight="bold" className="shrink-0 text-muted" />
-                </Link>
+                    <ArrowRightIcon size={16} weight="bold" className="shrink-0 text-muted" />
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => setSmsBatchOpen(true)}
+                    className="flex w-full items-center justify-between gap-2 rounded-card border border-line bg-surface px-4 py-2.5 text-left text-xs font-bold text-ink transition hover:border-ink/40"
+                  >
+                    <span className="flex items-center gap-2">
+                      <ReceiptIcon size={15} weight="duotone" className="text-saffron-400" />
+                      <span>{t("finalSpec.accountExtra.smsBatchActionLabel")}</span>
+                    </span>
+                    <span className="text-[11px] font-semibold text-muted">{t("finalSpec.accountExtra.smsBatchParseBtn")}</span>
+                  </button>
+                </div>
               );
             })()}
           </div>
@@ -942,6 +963,7 @@ export function Home() {
         source={qtSource}
         prefill={qtPrefill}
       />
+      <BatchSmsImportSheet open={smsBatchOpen} onClose={() => setSmsBatchOpen(false)} />
     </Screen>
   );
 }

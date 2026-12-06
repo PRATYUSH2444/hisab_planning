@@ -1,7 +1,17 @@
 import {
+  discardOfflineMutation,
   fetchSignedReceiptUrl,
+  flushOfflineMutations,
+  flushOfflineQuickTabs,
+  getQueuedMutations,
+  getQueuedQuickTabs,
+  isOfflineBlobKey,
+  retryOfflineMutation,
+  subscribeOfflineMutations,
+  subscribeOfflineQuickTabs,
   useAcceptFriendRequest,
   useActivity,
+  useBatchImportSms,
   useCollections,
   useConfirmCollectionContribution,
   useConfirmLoan,
@@ -17,9 +27,12 @@ import {
   useTodayFeed,
   useTrips,
   useUser,
+  type QueuedMutation,
+  type QueuedQuickTab,
 } from "@hisab/api-client";
-import { formatMoney, parseOneLineExpense, parsePaymentAlertText } from "@hisab/core";
+import { formatMoney, parseBatchPaymentAlerts, parseOneLineExpense, parsePaymentAlertText, type ParsedBatchPaymentAlert } from "@hisab/core";
 import {
+  ArrowsClockwiseIcon,
   BellIcon,
   CheckIcon,
   DiceFiveIcon,
@@ -29,16 +42,18 @@ import {
   PiggyBankIcon,
   ReceiptIcon,
   SparkleIcon,
+  TrashIcon,
   UsersIcon,
   UsersThreeIcon,
+  WarningCircleIcon,
   XIcon,
 } from "@phosphor-icons/react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link, useNavigate } from "react-router";
 import { Avatar } from "./Avatar";
 import { inputClass } from "./controls";
-import { ErrorNote, LoadError, Loading, Sheet } from "./feedback";
+import { ErrorNote, LoadError, Loading, Sheet, showSnackbar } from "./feedback";
 import { PrimaryButton } from "./Screen";
 import { cn } from "../lib/format";
 
@@ -767,6 +782,414 @@ export function BillRouletteSheet({ open, onClose, tripId }: { open: boolean; on
           <DiceFiveIcon size={18} weight="bold" />
           {t("finalSpec.quickAdd.rouletteSpin")}
         </PrimaryButton>
+      </div>
+    </Sheet>
+  );
+}
+
+export function OfflineSyncQueueSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { t, i18n } = useTranslation();
+  const [mutations, setMutations] = useState<QueuedMutation[]>(() => getQueuedMutations());
+  const [quickTabs, setQuickTabs] = useState<QueuedQuickTab[]>(() => getQueuedQuickTabs());
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setMutations(getQueuedMutations());
+    setQuickTabs(getQueuedQuickTabs());
+    const unsubM = subscribeOfflineMutations(setMutations);
+    const unsubQ = subscribeOfflineQuickTabs(setQuickTabs);
+    return () => {
+      unsubM();
+      unsubQ();
+    };
+  }, [open]);
+
+  const failedCount = mutations.filter((m) => m.status === "failed").length;
+  const totalCount = mutations.length + quickTabs.length;
+
+  const handleSyncAll = async (includeFailed: boolean) => {
+    setBusy(true);
+    try {
+      await Promise.all([flushOfflineQuickTabs(), flushOfflineMutations({ includeFailed })]);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Sheet open={open} onClose={onClose} label={t("offline.queueTitle")}>
+      <div className="space-y-4">
+        <div className="flex items-center justify-between border-b border-line pb-2.5">
+          <div className="flex items-center gap-2">
+            <ArrowsClockwiseIcon size={18} weight="bold" className="text-saffron-400" />
+            <h2 className="text-lg font-extrabold text-ink">{t("offline.queueTitle")}</h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t("common.close")}
+            className="inline-flex size-8 items-center justify-center rounded-md text-muted hover:text-ink"
+          >
+            <XIcon size={18} weight="bold" />
+          </button>
+        </div>
+
+        {totalCount === 0 ? (
+          <p className="py-8 text-center text-xs font-medium text-muted">{t("offline.queueEmpty")}</p>
+        ) : (
+          <div className="max-h-[55dvh] space-y-2.5 overflow-y-auto pr-0.5">
+            {mutations.map((m) => {
+              const hasLocalPhoto =
+                isOfflineBlobKey(m.payload.receiptKey as string | undefined) ||
+                isOfflineBlobKey(m.payload.proofKey as string | undefined);
+              const isFailed = m.status === "failed";
+              return (
+                <div
+                  key={m.localId}
+                  className={cn(
+                    "space-y-2 rounded-card border p-3 text-xs",
+                    isFailed ? "border-owe-300/60 bg-owe-50/40" : "border-line bg-surface",
+                  )}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="rounded bg-canvas px-1.5 py-0.5 text-[10px] font-extrabold uppercase text-ink">
+                          {m.method ?? "POST"} · {m.kind}
+                        </span>
+                        <span
+                          className={cn(
+                            "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-bold",
+                            isFailed ? "bg-owe-100 text-owe-600" : "bg-amber-500/15 text-amber-800 dark:text-amber-200",
+                          )}
+                        >
+                          {isFailed ? <WarningCircleIcon size={11} weight="fill" /> : null}
+                          {isFailed ? t("offline.failedStatus") : t("offline.pendingStatus")}
+                        </span>
+                      </div>
+                      <p className="mt-1 truncate text-sm font-bold text-ink">{m.label || m.path}</p>
+                      {hasLocalPhoto && (
+                        <p className="mt-0.5 flex items-center gap-1 text-[11px] font-semibold text-saffron-700">
+                          <ReceiptIcon size={12} weight="bold" />
+                          {t("offline.photoSavedLocal")}
+                        </p>
+                      )}
+                      {isFailed && m.lastError && (
+                        <p className="mt-0.5 text-[11px] font-semibold text-owe-600">
+                          {t(`errors.${m.lastError}`, { defaultValue: m.lastError })}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={busy || (typeof navigator !== "undefined" && navigator.onLine === false)}
+                        onClick={async () => {
+                          setBusy(true);
+                          try {
+                            await retryOfflineMutation(m.localId);
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                        className="rounded-md border border-line bg-canvas px-2.5 py-1 text-[11px] font-bold text-ink hover:border-ink disabled:opacity-45"
+                      >
+                        {t("offline.retryBtn")}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void discardOfflineMutation(m.localId)}
+                        aria-label={t("offline.discardBtn")}
+                        className="rounded-md border border-line bg-canvas p-1.5 text-owe-600 hover:bg-owe-50"
+                      >
+                        <TrashIcon size={13} />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+
+            {quickTabs.map((qt) => {
+              const qtTotal = qt.payload.entries.reduce((s, e) => s + (e.amountMinor ?? 0), 0);
+              const qtCurrency = qt.payload.currency ?? "INR";
+              return (
+                <div key={qt.localId} className="rounded-card border border-line bg-surface p-3 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <span className="rounded bg-canvas px-1.5 py-0.5 text-[10px] font-extrabold uppercase text-ink">
+                        Quick Tab
+                      </span>
+                      <p className="mt-1 truncate text-sm font-bold text-ink">
+                        {qt.payload.note || qt.friendNames.join(", ")}
+                      </p>
+                      <p className="text-[11px] text-muted">
+                        {formatMoney(qtTotal, qtCurrency, i18n.language)} · {t("offline.pendingStatus")}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {totalCount > 0 && (
+          <div className="flex gap-2">
+            {failedCount > 0 && (
+              <button
+                type="button"
+                disabled={busy || (typeof navigator !== "undefined" && navigator.onLine === false)}
+                onClick={() => void handleSyncAll(true)}
+                className="flex-1 rounded-md border border-line bg-surface py-2.5 text-xs font-bold text-ink hover:border-ink disabled:opacity-45"
+              >
+                {t("offline.retryAllBtn")}
+              </button>
+            )}
+            <PrimaryButton
+              disabled={busy || (typeof navigator !== "undefined" && navigator.onLine === false)}
+              onClick={() => void handleSyncAll(false)}
+            >
+              <ArrowsClockwiseIcon size={16} weight="bold" className={busy ? "animate-spin" : ""} />
+              {busy ? t("offline.syncing") : t("offline.syncNow")}
+            </PrimaryButton>
+          </div>
+        )}
+      </div>
+    </Sheet>
+  );
+}
+
+export function BatchSmsImportSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { t, i18n } = useTranslation();
+  const me = useUser();
+  const trips = useTrips();
+  const friends = useFriendLedgers();
+  const batchImport = useBatchImportSms();
+
+  const [rawText, setRawText] = useState("");
+  const [parsed, setParsed] = useState<ParsedBatchPaymentAlert[]>([]);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [targetType, setTargetType] = useState<"direct" | "group">("direct");
+  const [tripId, setTripId] = useState("");
+  const [friendKey, setFriendKey] = useState("");
+  const [customFriendName, setCustomFriendName] = useState("");
+  const [splitEqually, setSplitEqually] = useState(true);
+  const [emptyParsed, setEmptyParsed] = useState(false);
+
+  const nonDirectTrips = useMemo(() => (trips.data ?? []).filter((g) => !g.isDirect), [trips.data]);
+
+  useEffect(() => {
+    if (!tripId && nonDirectTrips[0]) setTripId(nonDirectTrips[0].id);
+    if (!friendKey && friends.data?.[0]) setFriendKey(friends.data[0].friendKey);
+  }, [nonDirectTrips, friends.data, tripId, friendKey]);
+
+  const handleParse = () => {
+    const items = parseBatchPaymentAlerts(rawText, me.currency);
+    setParsed(items);
+    setSelectedIds(new Set(items.map((x) => x.id)));
+    setEmptyParsed(items.length === 0);
+  };
+
+  const selectedItems = parsed.filter((p) => selectedIds.has(p.id));
+  const pickedFriend = (friends.data ?? []).find((f) => f.friendKey === friendKey);
+  const resolvedFriendName = customFriendName.trim() || pickedFriend?.name || "";
+  const canImport =
+    selectedItems.length > 0 &&
+    !batchImport.isPending &&
+    (targetType === "group" ? Boolean(tripId) : Boolean(customFriendName.trim() || friendKey));
+
+  const handleImport = () => {
+    if (!canImport) return;
+    batchImport.mutate(
+      {
+        items: selectedItems.map((it) => ({
+          description: it.merchant,
+          amountMinor: it.amountMinor,
+          currency: it.currency,
+          category: it.category === "general" ? "general" : it.category,
+          date: it.date,
+          reference: it.reference ?? null,
+          targetType,
+          ...(targetType === "group"
+            ? { tripId }
+            : {
+                friendKey: customFriendName.trim() ? undefined : friendKey,
+                friendName: resolvedFriendName,
+              }),
+          splitEqually,
+        })),
+      },
+      {
+        onSuccess: (res) => {
+          setRawText("");
+          setParsed([]);
+          setSelectedIds(new Set());
+          onClose();
+          showSnackbar({ message: t("finalSpec.accountExtra.smsBatchImportedToast", { count: res.importedCount }) });
+        },
+      },
+    );
+  };
+
+  return (
+    <Sheet open={open} onClose={onClose} label={t("finalSpec.accountExtra.smsBatchTitle")}>
+      <div className="space-y-4">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h2 className="text-lg font-extrabold text-ink">{t("finalSpec.accountExtra.smsBatchTitle")}</h2>
+            <p className="text-xs text-muted">{t("finalSpec.accountExtra.smsBatchSub")}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t("common.close")}
+            className="inline-flex size-8 items-center justify-center rounded-md text-muted hover:text-ink"
+          >
+            <XIcon size={18} weight="bold" />
+          </button>
+        </div>
+
+        <textarea
+          rows={4}
+          value={rawText}
+          onChange={(e) => {
+            setRawText(e.target.value);
+            setEmptyParsed(false);
+          }}
+          placeholder={t("finalSpec.accountExtra.smsBatchPlaceholder")}
+          className={cn(inputClass, "font-mono text-xs")}
+        />
+
+        <button
+          type="button"
+          disabled={!rawText.trim()}
+          onClick={handleParse}
+          className="w-full rounded-md border border-line bg-surface py-2.5 text-xs font-bold text-ink transition hover:border-ink disabled:opacity-45"
+        >
+          {t("finalSpec.accountExtra.smsBatchParseBtn")}
+        </button>
+
+        {emptyParsed && (
+          <p className="rounded-md border border-line bg-canvas px-3 py-2 text-xs text-muted">
+            {t("finalSpec.accountExtra.smsBatchEmpty")}
+          </p>
+        )}
+
+        {parsed.length > 0 && (
+          <>
+            <div className="max-h-44 divide-y divide-line overflow-y-auto rounded-card border border-line bg-surface">
+              {parsed.map((item) => {
+                const checked = selectedIds.has(item.id);
+                return (
+                  <label key={item.id} className="flex cursor-pointer items-center gap-2.5 px-3 py-2.5 text-xs hover:bg-canvas/60">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => {
+                        const next = new Set(selectedIds);
+                        if (checked) next.delete(item.id);
+                        else next.add(item.id);
+                        setSelectedIds(next);
+                      }}
+                      className="size-4 accent-ink"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-bold text-ink">{item.merchant}</p>
+                      <p className="truncate text-[11px] text-muted">
+                        {item.date} · {t(`categories.${item.category}`)}
+                        {item.reference ? ` · ${item.reference}` : ""}
+                      </p>
+                    </div>
+                    <span className="num shrink-0 font-extrabold text-ink">
+                      {formatMoney(item.amountMinor, item.currency, i18n.language)}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+
+            <div className="space-y-2.5 rounded-card border border-line bg-canvas p-3">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-muted">
+                {t("finalSpec.accountExtra.smsBatchTargetLabel")}
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTargetType("direct")}
+                  className={cn(
+                    "rounded-md border px-3 py-2 text-xs font-bold transition",
+                    targetType === "direct" ? "border-ink bg-ink text-canvas" : "border-line bg-surface text-muted",
+                  )}
+                >
+                  {t("finalSpec.accountExtra.smsBatchDirectTarget")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTargetType("group")}
+                  className={cn(
+                    "rounded-md border px-3 py-2 text-xs font-bold transition",
+                    targetType === "group" ? "border-ink bg-ink text-canvas" : "border-line bg-surface text-muted",
+                  )}
+                >
+                  {t("finalSpec.accountExtra.smsBatchGroupTarget")}
+                </button>
+              </div>
+
+              {targetType === "group" ? (
+                <select value={tripId} onChange={(e) => setTripId(e.target.value)} className={inputClass}>
+                  {nonDirectTrips.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <div className="space-y-2">
+                  {(friends.data ?? []).length > 0 && (
+                    <select
+                      value={friendKey}
+                      onChange={(e) => {
+                        setFriendKey(e.target.value);
+                        setCustomFriendName("");
+                      }}
+                      className={inputClass}
+                    >
+                      {(friends.data ?? []).map((f) => (
+                        <option key={f.friendKey} value={f.friendKey}>
+                          {f.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <input
+                    value={customFriendName}
+                    onChange={(e) => setCustomFriendName(e.target.value)}
+                    placeholder={t("trips.personName")}
+                    className={inputClass}
+                  />
+                </div>
+              )}
+
+              <label className="flex items-center gap-2 text-xs font-semibold text-ink">
+                <input
+                  type="checkbox"
+                  checked={splitEqually}
+                  onChange={(e) => setSplitEqually(e.target.checked)}
+                  className="size-4 accent-ink"
+                />
+                {splitEqually ? t("finalSpec.accountExtra.smsBatchSplitEqually") : t("finalSpec.accountExtra.smsBatchPersonalOnly")}
+              </label>
+            </div>
+
+            <ErrorNote error={batchImport.error} />
+            <PrimaryButton disabled={!canImport} onClick={handleImport}>
+              <ReceiptIcon size={17} weight="bold" />
+              {t("finalSpec.accountExtra.smsBatchImportBtn", { count: selectedItems.length })}
+            </PrimaryButton>
+          </>
+        )}
       </div>
     </Sheet>
   );

@@ -51,6 +51,7 @@ export const users = pgTable(
     paymentRail: text("payment_rail").$type<PaymentRail>().default("upi"),
     paymentQrKey: text("payment_qr_key"),
     monthlyAllowanceMinor: bigint("monthly_allowance_minor", { mode: "number" }),
+    categoryBudgets: jsonb("category_budgets").$type<Record<string, number>>().notNull().default({}),
     pushToken: text("push_token"),
     notifyGroup: boolean("notify_group").notNull().default(true),
     notifyExpense: boolean("notify_expense").notNull().default(true),
@@ -301,6 +302,9 @@ export const settlements = pgTable(
     method: text("method").$type<PaymentMethod>().notNull().default("upi"),
     reference: text("reference"),
     proofKey: text("proof_key").references(() => receiptBlobs.key, { onDelete: "set null" }),
+    paidCurrency: text("paid_currency"),
+    paidAmount: bigint("paid_amount", { mode: "number" }),
+    fxRate: doublePrecision("fx_rate"),
     note: text("note"),
     createdBy: text("created_by")
       .notNull()
@@ -515,6 +519,9 @@ export const loanRepayments = pgTable(
     method: text("method").$type<PaymentMethod>().notNull().default("upi"),
     reference: text("reference"),
     proofKey: text("proof_key").references(() => receiptBlobs.key, { onDelete: "set null" }),
+    paidCurrency: text("paid_currency"),
+    paidAmount: bigint("paid_amount", { mode: "number" }),
+    fxRate: doublePrecision("fx_rate"),
     note: text("note"),
     enteredBy: text("entered_by")
       .notNull()

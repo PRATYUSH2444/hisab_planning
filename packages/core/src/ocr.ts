@@ -752,7 +752,7 @@ export function normalizeOcrResult(
 }
 
 /**
- * Distributes receipt taxes and tips proportionally across members based on
+ * Distributes receipt taxes, tips, and optional discounts proportionally across members based on
  * the items they consumed, using the deterministic largest-remainder algorithm.
  */
 export function prorateReceiptTaxesAndTips(
@@ -760,11 +760,12 @@ export function prorateReceiptTaxesAndTips(
   taxMinor: number,
   tipMinor: number,
   memberItemClaims: Record<string, string[]>,
-): Record<string, { foodMinor: number; taxMinor: number; tipMinor: number; totalMinor: number }> {
-  const result: Record<string, { foodMinor: number; taxMinor: number; tipMinor: number; totalMinor: number }> = {};
+  discountMinor = 0,
+): Record<string, { foodMinor: number; taxMinor: number; tipMinor: number; discountMinor: number; totalMinor: number }> {
+  const result: Record<string, { foodMinor: number; taxMinor: number; tipMinor: number; discountMinor: number; totalMinor: number }> = {};
   const allMembers = Object.keys(memberItemClaims);
   for (const mId of allMembers) {
-    result[mId] = { foodMinor: 0, taxMinor: 0, tipMinor: 0, totalMinor: 0 };
+    result[mId] = { foodMinor: 0, taxMinor: 0, tipMinor: 0, discountMinor: 0, totalMinor: 0 };
   }
 
   for (const item of items) {
@@ -779,26 +780,19 @@ export function prorateReceiptTaxesAndTips(
   }
 
   const totalFoodClaimed = Object.values(result).reduce((sum, r) => sum + r.foodMinor, 0);
-  if (totalFoodClaimed > 0) {
-    const weights = allMembers.map((mId) => result[mId]!.foodMinor);
-    const taxShares = splitByWeights(taxMinor, weights);
-    const tipShares = splitByWeights(tipMinor, weights);
+  const safeDiscount = Math.max(0, Math.round(discountMinor));
+  const weights = totalFoodClaimed > 0 ? allMembers.map((mId) => result[mId]!.foodMinor) : allMembers.map(() => 1);
+  const taxShares = splitByWeights(taxMinor, weights);
+  const tipShares = splitByWeights(tipMinor, weights);
+  const discountShares = safeDiscount > 0 ? splitByWeights(safeDiscount, weights) : allMembers.map(() => 0);
 
-    allMembers.forEach((mId, i) => {
-      result[mId]!.taxMinor = taxShares[i] ?? 0;
-      result[mId]!.tipMinor = tipShares[i] ?? 0;
-      result[mId]!.totalMinor = result[mId]!.foodMinor + result[mId]!.taxMinor + result[mId]!.tipMinor;
-    });
-  } else {
-    const weights = allMembers.map(() => 1);
-    const taxShares = splitByWeights(taxMinor, weights);
-    const tipShares = splitByWeights(tipMinor, weights);
-    allMembers.forEach((mId, i) => {
-      result[mId]!.taxMinor = taxShares[i] ?? 0;
-      result[mId]!.tipMinor = tipShares[i] ?? 0;
-      result[mId]!.totalMinor = result[mId]!.taxMinor + result[mId]!.tipMinor;
-    });
-  }
+  allMembers.forEach((mId, i) => {
+    const entry = result[mId]!;
+    entry.taxMinor = taxShares[i] ?? 0;
+    entry.tipMinor = tipShares[i] ?? 0;
+    entry.discountMinor = discountShares[i] ?? 0;
+    entry.totalMinor = Math.max(0, entry.foodMinor + entry.taxMinor + entry.tipMinor - entry.discountMinor);
+  });
 
   return result;
 }

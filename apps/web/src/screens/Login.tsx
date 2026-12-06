@@ -180,10 +180,11 @@ export function Login() {
   const config = useConfig();
 
   const nextParam = params.get("next") ?? "";
+  const modeParam = params.get("mode");
   const inviteTokenMatch = /^\/friend-invite\/([^/?#]+)/.exec(nextParam);
   const friendInvite = usePublicFriendInvite(inviteTokenMatch?.[1]);
 
-  const [flow, setFlow] = useState<AuthFlow>("login");
+  const [flow, setFlow] = useState<AuthFlow>(modeParam === "register" ? "register" : "login");
   const [otpStep, setOtpStep] = useState<"email" | "code">("email");
 
   const [name, setName] = useState("");

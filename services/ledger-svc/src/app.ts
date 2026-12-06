@@ -3,6 +3,7 @@ import {
   settlementInputSchema,
   type ActivityData,
   type ActivityItem,
+  type ActivityPagedResponse,
   type ExpenseInput,
   type FxRatesResponse,
   type Member,
@@ -443,6 +444,9 @@ export function createLedgerApp() {
           method: body.method,
           reference: body.reference?.trim() || null,
           proofKey: validProofKey,
+          paidCurrency: body.paidCurrency ?? null,
+          paidAmount: body.paidAmount ?? null,
+          fxRate: body.fxRate ?? null,
           note: body.note ?? null,
           createdBy: userId,
           createdAt: now,
@@ -501,9 +505,15 @@ export function createLedgerApp() {
         method: body.method,
         reference: body.reference !== undefined ? body.reference?.trim() || null : row.reference,
         proofKey: validProofKey,
+        paidCurrency: body.paidCurrency !== undefined ? (body.paidCurrency ?? null) : row.paidCurrency,
+        paidAmount: body.paidAmount !== undefined ? (body.paidAmount ?? null) : row.paidAmount,
+        fxRate: body.fxRate !== undefined ? (body.fxRate ?? null) : row.fxRate,
         note: body.note ?? null,
       })
       .where(eq(settlements.id, id));
+    const audience = members.map((m) => m.userId).filter((u): u is string => Boolean(u));
+    publishSyncEvent(audience, { kind: "trip", resourceId: g.id, action: "payment_updated" });
+    await emitFriendBalanceUpdated(audience);
     return c.json({ ok: true });
   });
 
@@ -823,6 +833,12 @@ export function createLedgerApp() {
     }
 
     merged.sort((a, b) => b.createdAt - a.createdAt);
+    if (c.req.query("paginated") === "1") {
+      const pageLimit = Math.min(100, Math.max(10, Number(c.req.query("limit") ?? 40) || 40));
+      const items = merged.slice(0, pageLimit);
+      const nextCursor = merged.length > pageLimit && items.length > 0 ? items[items.length - 1]!.createdAt : null;
+      return c.json<ActivityPagedResponse>({ items, nextCursor });
+    }
     return c.json<ActivityItem[]>(merged.slice(0, 100));
   });
 

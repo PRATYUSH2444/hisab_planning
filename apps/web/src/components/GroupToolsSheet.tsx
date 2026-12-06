@@ -13,16 +13,19 @@ import {
   useRefundAllKitty,
   useToggleRecurringBill,
   useTurnTrackers,
+  useUpdateRecurringBill,
+  useUpdateTurnTracker,
   useWrapup,
 } from "@hisab/api-client";
 import { CATEGORIES, type Category, type TripDetail } from "@hisab/contracts";
-import { buildWhatsAppUrl, formatMoney, minorDigits, parseAmount } from "@hisab/core";
+import { amountToText, buildWhatsAppUrl, formatMoney, minorDigits, parseAmount } from "@hisab/core";
 import {
   ArrowsClockwiseIcon,
   CalendarCheckIcon,
   CheckIcon,
   CopyIcon,
   PauseIcon,
+  PencilSimpleIcon,
   PiggyBankIcon,
   PlayIcon,
   PlusIcon,
@@ -59,9 +62,11 @@ export function GroupToolsSheet({
   // Recurring state
   const recurring = useRecurringBills(mode === "recurring" ? trip.id : undefined);
   const createRec = useCreateRecurringBill(trip.id);
+  const updateRec = useUpdateRecurringBill(trip.id);
   const postRec = usePostRecurringBill(trip.id);
   const toggleRec = useToggleRecurringBill(trip.id);
   const deleteRec = useDeleteRecurringBill(trip.id);
+  const [editingRecId, setEditingRecId] = useState<string | null>(null);
   const [recTitle, setRecTitle] = useState("");
   const [recAmtText, setRecAmtText] = useState("");
   const [recCategory, setRecCategory] = useState<Category>("utilities");
@@ -75,8 +80,10 @@ export function GroupToolsSheet({
   // Turn tracker state
   const turns = useTurnTrackers(mode === "turns" ? trip.id : undefined);
   const createTurn = useCreateTurnTracker(trip.id);
+  const updateTurn = useUpdateTurnTracker(trip.id);
   const advanceTurn = useAdvanceTurn(trip.id);
   const deleteTurn = useDeleteTurnTracker(trip.id);
+  const [editingTurnId, setEditingTurnId] = useState<string | null>(null);
   const [turnTitle, setTurnTitle] = useState("");
   const [turnMembers, setTurnMembers] = useState<Set<string>>(() => new Set(trip.members.map((m) => m.id)));
 
@@ -105,33 +112,43 @@ export function GroupToolsSheet({
     const parsedAmt = recAmtText.trim() ? parseAmount(recAmtText, trip.currency) : null;
     if (!recTitle.trim()) return;
     if (!recVar && (!parsedAmt || parsedAmt <= 0)) return;
-    createRec.mutate(
-      {
-        title: recTitle.trim(),
-        category: recCategory,
-        currency: trip.currency,
-        amount: parsedAmt,
-        isVariable: recVar,
-        cadence: recCadence,
-        dayOfPeriod: Number(recDue.slice(8, 10)) || 1,
-        paidByMember: recPaidBy,
-        memberIds: trip.members.map((m) => m.id),
-        nextDueDate: recDue,
-      },
-      {
-        onSuccess: () => {
-          setRecTitle("");
-          setRecAmtText("");
-        },
-      },
-    );
+    const payload = {
+      title: recTitle.trim(),
+      category: recCategory,
+      currency: trip.currency,
+      amount: recVar ? null : parsedAmt,
+      isVariable: recVar,
+      cadence: recCadence,
+      dayOfPeriod: Number(recDue.slice(8, 10)) || 1,
+      paidByMember: recPaidBy,
+      memberIds: trip.members.map((m) => m.id),
+      nextDueDate: recDue,
+    };
+    const onDone = () => {
+      setEditingRecId(null);
+      setRecTitle("");
+      setRecAmtText("");
+    };
+    if (editingRecId) {
+      updateRec.mutate({ id: editingRecId, patch: payload }, { onSuccess: onDone });
+    } else {
+      createRec.mutate(payload, { onSuccess: onDone });
+    }
   };
 
   const handleAddTurn = (e: FormEvent) => {
     e.preventDefault();
     const list = trip.members.map((m) => m.id).filter((id) => turnMembers.has(id));
     if (!turnTitle.trim() || list.length < 2) return;
-    createTurn.mutate({ title: turnTitle.trim(), memberIds: list }, { onSuccess: () => setTurnTitle("") });
+    const onDone = () => {
+      setEditingTurnId(null);
+      setTurnTitle("");
+    };
+    if (editingTurnId) {
+      updateTurn.mutate({ id: editingTurnId, patch: { title: turnTitle.trim(), memberIds: list } }, { onSuccess: onDone });
+    } else {
+      createTurn.mutate({ title: turnTitle.trim(), memberIds: list }, { onSuccess: onDone });
+    }
   };
 
   const handleAddKitty = (e: FormEvent) => {
@@ -191,12 +208,29 @@ export function GroupToolsSheet({
                         {bill.paused && <span className="ml-2 rounded bg-line px-1.5 py-0.5 text-[10px]">{t("phase5.paused")}</span>}
                       </p>
                       <p className="text-xs text-muted">
-                        {bill.isVariable ? "Variable" : bill.amount ? formatMoney(bill.amount, bill.currency, lang) : ""} ·{" "}
+                        {bill.isVariable ? t("phase5.variableLabel") : bill.amount ? formatMoney(bill.amount, bill.currency, lang) : ""} ·{" "}
                         {t(bill.cadence === "monthly" ? "phase5.cadenceMonthly" : "phase5.cadenceWeekly")} ·{" "}
                         {t("phase5.nextDue", { date: bill.nextDueDate })} · {nameOf(bill.paidByMember)}
                       </p>
                     </div>
                     <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingRecId(bill.id);
+                          setRecTitle(bill.title);
+                          setRecAmtText(bill.amount ? amountToText(bill.amount, bill.currency) : "");
+                          setRecCategory(bill.category);
+                          setRecCadence(bill.cadence);
+                          setRecVar(bill.isVariable);
+                          setRecDue(bill.nextDueDate);
+                          setRecPaidBy(bill.paidByMember);
+                        }}
+                        aria-label={t("phase5.recurringEdit")}
+                        className="rounded border border-line p-1.5 text-ink hover:border-ink"
+                      >
+                        <PencilSimpleIcon size={13} />
+                      </button>
                       <button
                         type="button"
                         onClick={() => toggleRec.mutate({ id: bill.id, paused: !bill.paused })}
@@ -257,7 +291,24 @@ export function GroupToolsSheet({
           )}
 
           <form onSubmit={handleAddRecurring} className="space-y-3 rounded-card border border-line bg-canvas p-3.5">
-            <p className="text-xs font-extrabold uppercase tracking-wider text-muted">{t("phase5.recurringAdd")}</p>
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-extrabold uppercase tracking-wider text-muted">
+                {editingRecId ? t("phase5.recurringEdit") : t("phase5.recurringAdd")}
+              </p>
+              {editingRecId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingRecId(null);
+                    setRecTitle("");
+                    setRecAmtText("");
+                  }}
+                  className="text-xs font-bold text-muted hover:text-ink"
+                >
+                  {t("common.cancel")}
+                </button>
+              )}
+            </div>
             <input
               required
               value={recTitle}
@@ -294,10 +345,10 @@ export function GroupToolsSheet({
               <input type="checkbox" checked={recVar} onChange={(e) => setRecVar(e.target.checked)} className="size-4 accent-ink" />
               {recVar ? t("phase5.recurringVariable") : t("phase5.recurringFixed")}
             </label>
-            <ErrorNote error={createRec.error ?? postRec.error ?? toggleRec.error ?? deleteRec.error} />
-            <PrimaryButton type="submit" disabled={!recTitle.trim() || (!recVar && !recAmtText.trim()) || createRec.isPending}>
+            <ErrorNote error={createRec.error ?? updateRec.error ?? postRec.error ?? toggleRec.error ?? deleteRec.error} />
+            <PrimaryButton type="submit" disabled={!recTitle.trim() || (!recVar && !recAmtText.trim()) || createRec.isPending || updateRec.isPending}>
               <PlusIcon size={16} weight="bold" />
-              {t("phase5.recurringAdd")}
+              {editingRecId ? t("common.save") : t("phase5.recurringAdd")}
             </PrimaryButton>
           </form>
         </div>
@@ -345,6 +396,18 @@ export function GroupToolsSheet({
                     </button>
                     <button
                       type="button"
+                      onClick={() => {
+                        setEditingTurnId(tr.id);
+                        setTurnTitle(tr.title);
+                        setTurnMembers(new Set(tr.memberIds));
+                      }}
+                      aria-label={t("phase5.turnsEdit")}
+                      className="rounded border border-line p-1.5 text-ink hover:border-ink"
+                    >
+                      <PencilSimpleIcon size={13} />
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => deleteTurn.mutate(tr.id)}
                       className="rounded border border-line p-1.5 text-owe-600"
                     >
@@ -357,7 +420,23 @@ export function GroupToolsSheet({
           )}
 
           <form onSubmit={handleAddTurn} className="space-y-3 rounded-card border border-line bg-canvas p-3.5">
-            <p className="text-xs font-extrabold uppercase tracking-wider text-muted">{t("phase5.turnsAdd")}</p>
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-extrabold uppercase tracking-wider text-muted">
+                {editingTurnId ? t("phase5.turnsEdit") : t("phase5.turnsAdd")}
+              </p>
+              {editingTurnId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingTurnId(null);
+                    setTurnTitle("");
+                  }}
+                  className="text-xs font-bold text-muted hover:text-ink"
+                >
+                  {t("common.cancel")}
+                </button>
+              )}
+            </div>
             <input
               required
               value={turnTitle}
@@ -388,9 +467,9 @@ export function GroupToolsSheet({
                 );
               })}
             </div>
-            <ErrorNote error={createTurn.error ?? advanceTurn.error ?? deleteTurn.error} />
-            <PrimaryButton type="submit" disabled={!turnTitle.trim() || createTurn.isPending}>
-              {t("phase5.turnsAdd")}
+            <ErrorNote error={createTurn.error ?? updateTurn.error ?? advanceTurn.error ?? deleteTurn.error} />
+            <PrimaryButton type="submit" disabled={!turnTitle.trim() || createTurn.isPending || updateTurn.isPending}>
+              {editingTurnId ? t("common.save") : t("phase5.turnsAdd")}
             </PrimaryButton>
           </form>
         </div>

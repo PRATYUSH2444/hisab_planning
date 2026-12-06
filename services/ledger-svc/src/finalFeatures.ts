@@ -12,6 +12,7 @@ import {
   minorAmountSchema,
   PAYMENT_METHODS,
   REMINDER_TONES,
+  smsBatchImportInputSchema,
   type Collection,
   type CollectionContribution,
   type CollectionInvitee,
@@ -30,6 +31,7 @@ import {
   type PublicCollectionDetail,
   type PublicCollectionEntry,
   type ReminderTone,
+  type SmsBatchImportResult,
   type UserContact,
 } from "@hisab/contracts";
 import {
@@ -38,6 +40,7 @@ import {
   formatMoney,
   prorateReceiptTaxesAndTips,
   splitByWeights,
+  splitEqual,
 } from "@hisab/core";
 import {
   activity,
@@ -88,6 +91,7 @@ import {
   setNoIndexHeaders,
 } from "./friendMoney";
 import { ensureCanonicalPublicLink, sealShareToken, unsealShareToken } from "./publicLinkHelpers";
+import { emitFriendBalanceUpdated } from "./peopleRoutes";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const todayIso = () => new Date().toISOString().slice(0, 10);
@@ -3081,14 +3085,23 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       });
     }
 
+    const categoryBudgets = viewer.categoryBudgets ?? {};
     const totalCategoryMinor = [...categoryMap.values()].reduce((s, v) => s + v.amountMinor, 0);
     const byCategoryThisMonth = [...categoryMap.entries()]
-      .map(([category, v]) => ({
-        category,
-        amountMinor: v.amountMinor,
-        count: v.count,
-        pct: totalCategoryMinor > 0 ? Math.round((v.amountMinor / totalCategoryMinor) * 100) : 0,
-      }))
+      .map(([category, v]) => {
+        const budgetRaw = categoryBudgets[category];
+        const budgetMinor = typeof budgetRaw === "number" && budgetRaw > 0 ? budgetRaw : null;
+        const budgetPct = budgetMinor ? Math.round((v.amountMinor / budgetMinor) * 100) : null;
+        return {
+          category,
+          amountMinor: v.amountMinor,
+          count: v.count,
+          pct: totalCategoryMinor > 0 ? Math.round((v.amountMinor / totalCategoryMinor) * 100) : 0,
+          budgetMinor,
+          budgetPct,
+          overBudget: budgetMinor !== null && v.amountMinor >= budgetMinor,
+        };
+      })
       .sort((a, b) => b.amountMinor - a.amountMinor);
 
     const topFriendsThisMonth = [...friendMap.entries()]
@@ -3110,6 +3123,7 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
       month,
       previousMonth,
       monthlyAllowanceMinor: viewer.monthlyAllowanceMinor ?? null,
+      categoryBudgets,
       currency: activeCurrency,
       spentThisMonthByCurrency,
       spentPreviousMonthByCurrency,
@@ -3503,5 +3517,214 @@ export function mountFinalFeaturesRoutes(app: Hono<ServiceEnv>) {
 
     c.header("Content-Disposition", 'attachment; filename="hisab-my-data.json"');
     return c.json(payload);
+  });
+
+  app.post("/ledger/sms-batch-import", async (c) => {
+    const userId = requireUserId(c);
+    const body = await readBody(c, smsBatchImportInputSchema);
+    const db = await getDb();
+    const actor = (await db.select().from(users).where(eq(users.id, userId)))[0];
+    if (!actor) throw new ApiError(401, "not_signed_in");
+
+    const idem = await runWithIdempotency(body.idempotencyKey, userId, "sms_batch_import", async () => {
+      const myDirectRows = await db
+        .select({ trip: trips })
+        .from(trips)
+        .innerJoin(tripMembers, and(eq(tripMembers.tripId, trips.id), eq(tripMembers.userId, userId)))
+        .where(and(isNull(trips.deletedAt), eq(trips.isDirect, true)))
+        .orderBy(desc(trips.createdAt));
+
+      const directIds = myDirectRows.map((r) => r.trip.id);
+      const directMembers = directIds.length
+        ? await db.select().from(tripMembers).where(inArray(tripMembers.tripId, directIds))
+        : [];
+      const emailToUid = new Map<string, string>();
+      const memEmails = [
+        ...new Set(directMembers.map((m) => m.email?.toLowerCase()).filter((e): e is string => Boolean(e))),
+      ];
+      if (memEmails.length > 0) {
+        const matched = await db.select({ id: users.id, email: users.email }).from(users).where(inArray(users.email, memEmails));
+        for (const u of matched) emailToUid.set(u.email.toLowerCase(), u.id);
+      }
+
+      const directCache = new Map<string, { tripId: string; myMemberId: string; memberIds: string[] }>();
+      for (const { trip } of myDirectRows) {
+        const mems = directMembers.filter((m) => m.tripId === trip.id);
+        const myMem = mems.find((m) => m.userId === userId);
+        if (!myMem || mems.length !== 2) continue;
+        const other = mems.find((m) => m.id !== myMem.id);
+        if (!other) continue;
+        const fk = canonicalFriendKey({ userId: other.userId, email: other.email, name: other.name }, emailToUid);
+        if (!directCache.has(fk)) {
+          directCache.set(fk, { tripId: trip.id, myMemberId: myMem.id, memberIds: mems.map((m) => m.id) });
+        }
+      }
+
+      const groupCache = new Map<string, { myMemberId: string; memberIds: string[]; audience: string[] }>();
+      const createdTripIds: string[] = [];
+      const expenseIds: string[] = [];
+      const touchedAudience = new Set<string>([userId]);
+      const nowBase = Date.now();
+
+      for (let idx = 0; idx < body.items.length; idx += 1) {
+        const item = body.items[idx]!;
+        let targetTripId = "";
+        let myMemberId = "";
+        let memberIds: string[] = [];
+
+        if (item.targetType === "group") {
+          if (!item.tripId) throw new ApiError(400, "invalid_input");
+          let cached = groupCache.get(item.tripId);
+          if (!cached) {
+            const g = await loadTripForUser(item.tripId, userId);
+            const mems = await loadTripMembers(g.id);
+            cached = {
+              myMemberId: g.myMemberId,
+              memberIds: mems.map((m) => m.id),
+              audience: mems.map((m) => m.userId).filter((u): u is string => Boolean(u)),
+            };
+            groupCache.set(item.tripId, cached);
+          }
+          targetTripId = item.tripId;
+          myMemberId = cached.myMemberId;
+          memberIds = cached.memberIds;
+          for (const u of cached.audience) touchedAudience.add(u);
+        } else {
+          const fkRaw = item.friendKey?.trim() || "";
+          const fName = (item.friendName || "Friend").trim().slice(0, 60);
+          const resolvedUid = fkRaw.startsWith("u:") ? fkRaw.slice(2) : null;
+          const resolvedEmail = fkRaw.startsWith("e:") ? fkRaw.slice(2).trim().toLowerCase() : null;
+          const targetUser = resolvedUid
+            ? (await db.select().from(users).where(eq(users.id, resolvedUid)))[0]
+            : resolvedEmail
+              ? (await db.select().from(users).where(eq(users.email, resolvedEmail)))[0]
+              : undefined;
+          const canonicalFk = targetUser
+            ? `u:${targetUser.id}`
+            : resolvedEmail
+              ? `e:${resolvedEmail}`
+              : fkRaw || canonicalFriendKey({ name: fName });
+
+          if (targetUser?.id === userId) throw new ApiError(400, "cannot_split_self");
+
+          let cachedDirect = directCache.get(canonicalFk);
+          if (!cachedDirect) {
+            const newTripId = newId();
+            const myMid = newId();
+            const otherMid = newId();
+            const now = nowBase + idx;
+            await db.transaction(async (tx) => {
+              await tx.insert(trips).values({
+                id: newTripId,
+                name: (targetUser?.name ?? fName).slice(0, 60),
+                type: "other",
+                destination: null,
+                currency: item.currency,
+                budgetMinor: null,
+                simplify: true,
+                isDirect: true,
+                inviteToken: newId(),
+                startDate: null,
+                endDate: null,
+                createdBy: userId,
+                createdAt: now,
+              });
+              await tx.insert(tripMembers).values([
+                { id: myMid, tripId: newTripId, userId, name: actor.name, email: actor.email, createdAt: now },
+                {
+                  id: otherMid,
+                  tripId: newTripId,
+                  userId: targetUser?.id ?? null,
+                  name: (targetUser?.name ?? fName).slice(0, 60),
+                  email: targetUser?.email ?? resolvedEmail ?? null,
+                  createdAt: now,
+                },
+              ]);
+              await tx.insert(activity).values({
+                id: newId(),
+                tripId: newTripId,
+                actorId: userId,
+                type: "group_created",
+                data: {},
+                createdAt: now,
+              });
+            });
+            cachedDirect = { tripId: newTripId, myMemberId: myMid, memberIds: [myMid, otherMid] };
+            directCache.set(canonicalFk, cachedDirect);
+            createdTripIds.push(newTripId);
+          }
+          if (targetUser?.id) touchedAudience.add(targetUser.id);
+          targetTripId = cachedDirect.tripId;
+          myMemberId = cachedDirect.myMemberId;
+          memberIds = cachedDirect.memberIds;
+        }
+
+        const owedShares = item.splitEqually
+          ? splitEqual(item.amountMinor, memberIds.length)
+          : memberIds.map((mId) => (mId === myMemberId ? item.amountMinor : 0));
+
+        const expId = newId();
+        const actId = newId();
+        const now = nowBase + idx + 100;
+        const descText = item.reference ? `${item.description} (Ref ${item.reference})`.slice(0, 120) : item.description;
+
+        await db.transaction(async (tx) => {
+          await tx.insert(expenses).values({
+            id: expId,
+            tripId: targetTripId,
+            description: descText,
+            category: item.category,
+            currency: item.currency,
+            amount: item.amountMinor,
+            date: item.date,
+            splitMode: item.splitEqually ? "equal" : "exact",
+            splitInputs: null,
+            receiptKey: null,
+            fromKitty: false,
+            hiddenFromMember: null,
+            pinTag: null,
+            createdBy: userId,
+            createdAt: now,
+            updatedAt: now,
+          });
+          await tx.insert(expenseShares).values(
+            memberIds.map((memberId, mIdx) => ({
+              expenseId: expId,
+              memberId,
+              paid: memberId === myMemberId ? item.amountMinor : 0,
+              owed: owedShares[mIdx] ?? 0,
+            })),
+          );
+          await tx.insert(activity).values({
+            id: actId,
+            tripId: targetTripId,
+            actorId: userId,
+            type: "expense_added",
+            data: {
+              expenseId: expId,
+              description: descText,
+              category: item.category,
+              amount: item.amountMinor,
+              currency: item.currency,
+            },
+            createdAt: now,
+          });
+        });
+        expenseIds.push(expId);
+      }
+
+      const audienceList = [...touchedAudience];
+      publishSyncEvent(audienceList, { kind: "trip", action: "sms_batch_imported" });
+      await emitFriendBalanceUpdated(audienceList);
+
+      const resBody: SmsBatchImportResult = {
+        importedCount: expenseIds.length,
+        createdTripIds,
+        expenseIds,
+      };
+      return { status: 201, body: resBody as unknown as Record<string, unknown> };
+    });
+
+    return c.json(idem.body, idem.status as 201);
   });
 }

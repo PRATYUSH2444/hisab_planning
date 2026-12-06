@@ -25,7 +25,7 @@ import { useTranslation } from "react-i18next";
 import { NavLink, useNavigate } from "react-router";
 import { cn } from "../lib/format";
 import { showSnackbar } from "./feedback";
-import { GlobalSearchSheet, NotificationsSheet } from "./FinalSpecModals";
+import { GlobalSearchSheet, NotificationsSheet, OfflineSyncQueueSheet } from "./FinalSpecModals";
 import { LanguageToggle } from "./LanguageToggle";
 import { LogoMark } from "./Logo";
 import { QuickAddSheet } from "./QuickAddSheet";
@@ -61,9 +61,10 @@ export function Screen({
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [queueOpen, setQueueOpen] = useState(false);
   const [online, setOnline] = useState(() => (typeof navigator === "undefined" ? true : navigator.onLine));
   const [pendingQuickTabs, setPendingQuickTabs] = useState(() => getQueuedQuickTabs().length);
-  const [pendingMutations, setPendingMutations] = useState(() => getQueuedMutations().length);
+  const [queuedMutations, setQueuedMutations] = useState(() => getQueuedMutations());
   const [syncingOffline, setSyncingOffline] = useState(false);
 
   useEffect(() => {
@@ -72,7 +73,7 @@ export function Screen({
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
     const unsubQt = subscribeOfflineQuickTabs((items) => setPendingQuickTabs(items.length));
-    const unsubMut = subscribeOfflineMutations((items) => setPendingMutations(items.length));
+    const unsubMut = subscribeOfflineMutations(setQueuedMutations);
     return () => {
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
@@ -81,7 +82,8 @@ export function Screen({
     };
   }, []);
 
-  const pendingOfflineCount = pendingQuickTabs + pendingMutations;
+  const pendingOfflineCount = pendingQuickTabs + queuedMutations.length;
+  const failedOfflineCount = queuedMutations.filter((m) => m.status === "failed").length;
   const handleSyncOffline = async () => {
     setSyncingOffline(true);
     try {
@@ -166,25 +168,45 @@ export function Screen({
 
       <main className={cn("mx-auto max-w-lg px-4 pt-4", tabs && addExpenseFor ? "pb-40" : tabs ? "pb-24" : action ? "pb-28" : "pb-10")}>
         {(!online || pendingOfflineCount > 0) && (
-          <div className="mb-3 flex items-center justify-between gap-2 rounded-card border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-900 dark:text-amber-200 print:hidden">
+          <div
+            className={cn(
+              "mb-3 flex items-center justify-between gap-2 rounded-card border px-3 py-2 text-xs font-semibold print:hidden",
+              failedOfflineCount > 0
+                ? "border-owe-300/60 bg-owe-50/70 text-owe-700"
+                : "border-amber-500/30 bg-amber-500/10 text-amber-900 dark:text-amber-200",
+            )}
+          >
             <span className="flex min-w-0 items-center gap-2">
-              <WarningCircleIcon size={15} weight="fill" className="shrink-0 text-amber-500" />
+              <WarningCircleIcon size={15} weight="fill" className={cn("shrink-0", failedOfflineCount > 0 ? "text-owe-600" : "text-amber-500")} />
               <span className="truncate">
                 {!online
                   ? t("offline.bannerOffline")
-                  : t("offline.bannerPending", { count: pendingOfflineCount })}
+                  : failedOfflineCount > 0
+                    ? t("offline.bannerFailed", { count: failedOfflineCount })
+                    : t("offline.bannerPending", { count: pendingOfflineCount })}
               </span>
             </span>
-            {online && pendingOfflineCount > 0 && (
-              <button
-                type="button"
-                disabled={syncingOffline}
-                onClick={handleSyncOffline}
-                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-500/40 bg-surface px-2.5 py-1 text-[11px] font-bold text-ink transition hover:border-ink/40 disabled:opacity-50"
-              >
-                <ArrowsClockwiseIcon size={12} weight="bold" className={syncingOffline ? "animate-spin" : ""} />
-                {syncingOffline ? t("offline.syncing") : t("offline.syncNow")}
-              </button>
+            {pendingOfflineCount > 0 && (
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setQueueOpen(true)}
+                  className="rounded-md border border-line bg-surface px-2.5 py-1 text-[11px] font-bold text-ink transition hover:border-ink/40"
+                >
+                  {t("offline.viewQueue")}
+                </button>
+                {online && (
+                  <button
+                    type="button"
+                    disabled={syncingOffline}
+                    onClick={handleSyncOffline}
+                    className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-surface px-2.5 py-1 text-[11px] font-bold text-ink transition hover:border-ink/40 disabled:opacity-50"
+                  >
+                    <ArrowsClockwiseIcon size={12} weight="bold" className={syncingOffline ? "animate-spin" : ""} />
+                    {syncingOffline ? t("offline.syncing") : t("offline.syncNow")}
+                  </button>
+                )}
+              </div>
             )}
           </div>
         )}
@@ -253,6 +275,7 @@ export function Screen({
       />
       <GlobalSearchSheet open={searchOpen} onClose={() => setSearchOpen(false)} />
       <NotificationsSheet open={notifOpen} onClose={() => setNotifOpen(false)} />
+      <OfflineSyncQueueSheet open={queueOpen} onClose={() => setQueueOpen(false)} />
     </div>
   );
 }

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { parseOneLineExpense, parseSplitwiseCsv, prorateStayRent, suggestBaariPayer } from "../src/finalFeatures";
+import {
+  parseBatchPaymentAlerts,
+  parseOneLineExpense,
+  parseSplitwiseCsv,
+  prorateStayRent,
+  suggestBaariPayer,
+} from "../src/finalFeatures";
+import { prorateReceiptTaxesAndTips } from "../src/ocr";
 
 describe("Phase Final core helpers", () => {
   it("parses English and Hinglish one-line expense entries cleanly", () => {
@@ -48,5 +55,38 @@ describe("Phase Final core helpers", () => {
       costMinor: 120000,
       memberNetsMinor: { Alice: 60000, Bob: -60000 },
     });
+  });
+
+  it("parses and deduplicates batch UPI/bank debit SMS alerts while skipping credits", () => {
+    const raw = `
+Paid Rs.480.00 to Blue Tokai via UPI Ref 432198765432 on 05-12-2026
+Paid Rs.480.00 to Blue Tokai via UPI Ref 432198765432 on 05-12-2026
+INR 500.00 credited to your A/c from Rahul
+Sent ₹1,200 to Uber via GPay on 06-12-2026
+`;
+    const items = parseBatchPaymentAlerts(raw, "INR");
+    expect(items).toHaveLength(2);
+    expect(items[0]?.merchant).toBe("Blue Tokai");
+    expect(items[0]?.amountMinor).toBe(48000);
+    expect(items[0]?.reference).toBe("432198765432");
+    expect(items[0]?.date).toBe("2026-12-05");
+    expect(items[1]?.merchant).toBe("Uber");
+    expect(items[1]?.amountMinor).toBe(120000);
+    expect(items[1]?.category).toBe("travel");
+  });
+
+  it("prorates itemized taxes, tips, and discounts proportionally", () => {
+    const res = prorateReceiptTaxesAndTips(
+      [
+        { id: "i1", name: "Pasta", priceMinor: 40000 },
+        { id: "i2", name: "Salad", priceMinor: 20000 },
+      ],
+      6000,
+      0,
+      { m1: ["i1"], m2: ["i2"] },
+      3000,
+    );
+    expect(res.m1?.totalMinor).toBe(42000);
+    expect(res.m2?.totalMinor).toBe(21000);
   });
 });

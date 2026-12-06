@@ -75,7 +75,7 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     const diskSql = fs.readFileSync(sqlPath, "utf8").replace(/\r\n/g, "\n");
     const diskChecksum = crypto.createHash("sha256").update(diskSql, "utf8").digest("hex");
 
-    expect(MIGRATIONS).toHaveLength(6);
+    expect(MIGRATIONS).toHaveLength(7);
     expect(MIGRATIONS[0]?.id).toBe("0001_initial_schema");
     expect(MIGRATIONS[0]?.checksum).toBe(diskChecksum);
 
@@ -114,6 +114,16 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     expect(MIGRATIONS[5]?.id).toBe("0006_settlement_proof_and_fx");
     expect(MIGRATIONS[5]?.checksum).toBe(diskChecksum6);
 
+    const diskSql7 = fs
+      .readFileSync(
+        path.resolve(__dirname, "../../../packages/db/migrations/0007_category_budgets_and_fx_settle.sql"),
+        "utf8",
+      )
+      .replace(/\r\n/g, "\n");
+    const diskChecksum7 = crypto.createHash("sha256").update(diskSql7, "utf8").digest("hex");
+    expect(MIGRATIONS[6]?.id).toBe("0007_category_budgets_and_fx_settle");
+    expect(MIGRATIONS[6]?.checksum).toBe(diskChecksum7);
+
     const migRows = await pgClient.query("SELECT id, checksum FROM _hisab_migrations ORDER BY id");
     expect(migRows.rows).toHaveLength(MIGRATIONS.length);
     expect(migRows.rows[0]?.id).toBe("0001_initial_schema");
@@ -128,6 +138,8 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     expect(migRows.rows[4]?.checksum).toBe(diskChecksum5);
     expect(migRows.rows[5]?.id).toBe("0006_settlement_proof_and_fx");
     expect(migRows.rows[5]?.checksum).toBe(diskChecksum6);
+    expect(migRows.rows[6]?.id).toBe("0007_category_budgets_and_fx_settle");
+    expect(migRows.rows[6]?.checksum).toBe(diskChecksum7);
 
     // Re-running migration runner is strictly idempotent
     const secondRun = await runMigrationsPglite(pgClient as any);
@@ -1222,5 +1234,123 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     expect(loanAfter.body.repayments[0]?.reference).toBe("UTR998811");
     expect((await u1Client("GET", `/ledger/receipts/url?k=${encodeURIComponent(repProofKey)}`)).status).toBe(200);
     expect((await u3Client("GET", `/ledger/receipts/url?k=${encodeURIComponent(repProofKey)}`)).status).toBe(404);
+  });
+
+  it("supports FX settlement editing, group invite rotation, paginated activity, category budgets, and batch SMS import", async () => {
+    const tag = Date.now();
+    const u1Client = makeClient();
+    const u2Client = makeClient();
+
+    await u1Client("POST", "/auth/register", { name: "Arjun", email: `arjun-${tag}@hisab.test`, password: "Password123!" });
+    const u2Reg = await u2Client("POST", "/auth/register", { name: "Neha", email: `neha-${tag}@hisab.test`, password: "Password123!" });
+    const u2Id = u2Reg.body.id as string;
+
+    // 1. Group invite rotation invalidates old link
+    const tripRes = await u1Client("POST", "/trips", { name: `Spiti-${tag}`, type: "trip", currency: "USD" });
+    expect(tripRes.status).toBe(201);
+    const tripId = tripRes.body.id as string;
+    const beforeTrip = await u1Client("GET", `/trips/${tripId}`);
+    const oldToken = beforeTrip.body.inviteToken as string;
+
+    const rotRes = await u1Client("POST", `/trips/${tripId}/invite/rotate`, {});
+    expect(rotRes.status).toBe(200);
+    const newToken = rotRes.body.inviteToken as string;
+    expect(newToken).not.toBe(oldToken);
+    expect((await u2Client("GET", `/invites/${oldToken}`)).status).toBe(404);
+    expect((await u2Client("POST", `/invites/${newToken}/join`, {})).status).toBe(200);
+
+    // 2. FX Settlement + PUT edit
+    const tripJoined = await u1Client("GET", `/trips/${tripId}`);
+    const m1 = (tripJoined.body.members as any[]).find((m) => m.name === "Arjun").id as string;
+    const m2 = (tripJoined.body.members as any[]).find((m) => m.name === "Neha").id as string;
+    const settleCreate = await u1Client("POST", `/trips/${tripId}/settlements`, {
+      currency: "USD",
+      from: m2,
+      to: m1,
+      amount: 1000,
+      date: "2026-12-01",
+      method: "upi",
+      paidCurrency: "INR",
+      paidAmount: 85000,
+      fxRate: 85,
+      note: "Paid ₹850.00 via INR",
+    });
+    expect(settleCreate.status).toBe(201);
+    const settleId = settleCreate.body.id as string;
+
+    const settleEdit = await u1Client("PUT", `/settlements/${settleId}`, {
+      currency: "USD",
+      from: m2,
+      to: m1,
+      amount: 1200,
+      date: "2026-12-02",
+      method: "upi",
+      reference: "UTR445566",
+      paidCurrency: "INR",
+      paidAmount: 103200,
+      fxRate: 86,
+      note: "Updated FX settle",
+    });
+    expect(settleEdit.status).toBe(200);
+
+    const tripAfterSettle = await u1Client("GET", `/trips/${tripId}`);
+    const savedSettle = (tripAfterSettle.body.settlements as any[]).find((s) => s.id === settleId);
+    expect(savedSettle?.amount).toBe(1200);
+    expect(savedSettle?.date).toBe("2026-12-02");
+    expect(savedSettle?.paidCurrency).toBe("INR");
+    expect(savedSettle?.paidAmount).toBe(103200);
+    expect(savedSettle?.fxRate).toBe(86);
+
+    // 3. Batch SMS import into Direct Split + Group + Current month Category Budget caps
+    const todayDate = new Date().toISOString().slice(0, 10);
+    const batchRes = await u1Client("POST", "/ledger/sms-batch-import", {
+      items: [
+        {
+          description: "Blue Tokai Coffee",
+          amountMinor: 60000,
+          currency: "INR",
+          category: "food",
+          date: todayDate,
+          reference: "44556677",
+          targetType: "direct",
+          friendKey: `u:${u2Id}`,
+          friendName: "Neha",
+          splitEqually: true,
+        },
+        {
+          description: "Airport Cab",
+          amountMinor: 90000,
+          currency: "INR",
+          category: "travel",
+          date: todayDate,
+          targetType: "group",
+          tripId,
+          splitEqually: true,
+        },
+      ],
+    });
+    expect(batchRes.status).toBe(201);
+    expect(batchRes.body.importedCount).toBe(2);
+
+    // 4. Category monthly budgets + MySpend calculation
+    const patchBudgets = await u1Client("PATCH", "/me", {
+      categoryBudgets: { food: 25000, travel: 100000 },
+    });
+    expect(patchBudgets.status).toBe(200);
+    expect(patchBudgets.body.categoryBudgets).toEqual({ food: 25000, travel: 100000 });
+
+    const spendRes = await u1Client("GET", "/ledger/my-spend?currency=INR");
+    expect(spendRes.status).toBe(200);
+    expect(spendRes.body.categoryBudgets).toEqual({ food: 25000, travel: 100000 });
+    const foodCat = (spendRes.body.byCategoryThisMonth as any[]).find((c) => c.category === "food");
+    expect(foodCat?.amountMinor).toBe(30000);
+    expect(foodCat?.budgetMinor).toBe(25000);
+    expect(foodCat?.overBudget).toBe(true);
+
+    // 5. Paginated Activity
+    const actPage1 = await u1Client("GET", "/activity?paginated=1&limit=10");
+    expect(actPage1.status).toBe(200);
+    expect(Array.isArray(actPage1.body.items)).toBe(true);
+    expect(actPage1.body.items.length).toBeGreaterThan(0);
   });
 });

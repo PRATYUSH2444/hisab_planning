@@ -51,6 +51,7 @@ import { AvatarPicker } from "../components/AvatarPicker";
 import { Button, Field, IconButton, MetaChip, Segmented, SegmentedControl, Switch, inputClass } from "../components/controls";
 import { CurrencyPicker } from "../components/CurrencyPicker";
 import { ConfirmSheet, ErrorNote, Sheet, showSnackbar } from "../components/feedback";
+import { BatchSmsImportSheet } from "../components/FinalSpecModals";
 import { Card, PrimaryButton, Screen, SectionTitle } from "../components/Screen";
 import { RAIL_LABEL, cn, defaultRailForCurrency, railPlaceholder } from "../lib/format";
 import { useTheme } from "../lib/theme";
@@ -60,6 +61,8 @@ const NOTIFICATIONS = [
   { key: "expense", field: "notifyExpense" },
   { key: "payment", field: "notifyPayment" },
 ] as const;
+
+const BUDGET_CATEGORIES = ["food", "groceries", "travel", "utilities", "shopping", "entertainment", "chai"] as const;
 
 export function Account() {
   const { t, i18n } = useTranslation();
@@ -90,6 +93,16 @@ export function Account() {
   const [allowanceDraft, setAllowanceDraft] = useState(
     me.monthlyAllowanceMinor ? amountToText(me.monthlyAllowanceMinor, me.currency) : "",
   );
+  const [catBudgetDrafts, setCatBudgetDrafts] = useState<Record<string, string>>(() =>
+    Object.fromEntries(
+      BUDGET_CATEGORIES.map((c) => [
+        c,
+        me.categoryBudgets?.[c] ? amountToText(me.categoryBudgets[c]!, me.currency) : "",
+      ]),
+    ),
+  );
+  const [showCatCaps, setShowCatCaps] = useState(false);
+  const [smsBatchOpen, setSmsBatchOpen] = useState(false);
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [linksOpen, setLinksOpen] = useState(false);
@@ -115,7 +128,15 @@ export function Account() {
     setUpiId(me.upiId ?? "");
     setPaymentRail(me.paymentRail ?? defaultRailForCurrency(me.currency));
     setAllowanceDraft(me.monthlyAllowanceMinor ? amountToText(me.monthlyAllowanceMinor, me.currency) : "");
-  }, [me.name, me.upiId, me.paymentRail, me.monthlyAllowanceMinor, me.currency]);
+    setCatBudgetDrafts(
+      Object.fromEntries(
+        BUDGET_CATEGORIES.map((c) => [
+          c,
+          me.categoryBudgets?.[c] ? amountToText(me.categoryBudgets[c]!, me.currency) : "",
+        ]),
+      ),
+    );
+  }, [me.name, me.upiId, me.paymentRail, me.monthlyAllowanceMinor, me.categoryBudgets, me.currency]);
 
   useEffect(() => {
     if (typeof window === "undefined" || !("serviceWorker" in navigator) || !("PushManager" in window)) return;
@@ -490,7 +511,7 @@ export function Account() {
               {t("finalSpec.accountExtra.categoriesTitle")}
             </p>
             <div className="space-y-2">
-              {mySpend.data!.byCategoryThisMonth.slice(0, 4).map((c) => {
+              {mySpend.data!.byCategoryThisMonth.slice(0, 6).map((c) => {
                 const isQt = c.category === "chai" || c.category === "auto" || c.category === "snacks" || c.category === "other";
                 const label = isQt
                   ? t(`quickTab.categories.${c.category}`)
@@ -503,20 +524,41 @@ export function Account() {
                     : (CATEGORIES as readonly string[]).includes(c.category)
                       ? CATEGORY_ICONS[c.category as Category]
                       : ReceiptIcon;
+                const capMinor = c.budgetMinor ?? null;
+                const capPct = c.budgetPct ?? null;
+                const isOver = Boolean(c.overBudget);
+                const barWidth = capPct !== null ? Math.min(100, Math.max(4, capPct)) : Math.max(4, c.pct);
                 return (
                   <div key={c.category} className="space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
-                        <IconComp size={14} weight="duotone" className="text-saffron-700" />
-                        <span>{label}</span>
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="inline-flex min-w-0 items-center gap-1.5 font-semibold text-ink">
+                        <IconComp size={14} weight="duotone" className="shrink-0 text-saffron-700" />
+                        <span className="truncate">{label}</span>
                         <span className="text-[11px] text-muted">({c.pct}%)</span>
+                        {isOver && (
+                          <span className="rounded bg-owe-50 px-1.5 py-0.5 text-[10px] font-extrabold text-owe-600">
+                            {t("finalSpec.accountExtra.overBudgetBadge")}
+                          </span>
+                        )}
                       </span>
-                      <span className="num font-bold text-ink">
-                        {formatMoney(c.amountMinor, me.currency, i18n.language)}
+                      <span className="num shrink-0 font-bold text-ink">
+                        {capMinor
+                          ? t("finalSpec.accountExtra.budgetUsedOf", {
+                              spent: formatMoney(c.amountMinor, me.currency, i18n.language),
+                              cap: formatMoney(capMinor, me.currency, i18n.language),
+                              pct: capPct ?? 0,
+                            })
+                          : formatMoney(c.amountMinor, me.currency, i18n.language)}
                       </span>
                     </div>
                     <div className="h-1.5 w-full overflow-hidden rounded-full bg-canvas">
-                      <div className="h-full rounded-full bg-saffron-400" style={{ width: `${Math.max(4, c.pct)}%` }} />
+                      <div
+                        className={cn(
+                          "h-full rounded-full",
+                          isOver ? "bg-owe-600" : capPct !== null && capPct >= 75 ? "bg-amber-500" : "bg-saffron-400",
+                        )}
+                        style={{ width: `${barWidth}%` }}
+                      />
                     </div>
                   </div>
                 );
@@ -606,6 +648,66 @@ export function Account() {
           <p className="mt-1 text-[11px] text-muted">{t("finalSpec.accountExtra.allowanceHint")}</p>
         </Field>
 
+        <div className="border-t border-line pt-3">
+          <button
+            type="button"
+            onClick={() => setShowCatCaps((v) => !v)}
+            className="flex w-full items-center justify-between text-left text-xs font-bold text-ink"
+          >
+            <span>{t("finalSpec.accountExtra.categoryBudgetsTitle")}</span>
+            <CaretRightIcon size={14} className={cn("text-muted transition-transform", showCatCaps && "rotate-90")} />
+          </button>
+          <p className="mt-0.5 text-[11px] text-muted">{t("finalSpec.accountExtra.categoryBudgetsHint")}</p>
+          {showCatCaps && (
+            <div className="mt-3 space-y-2">
+              <div className="grid grid-cols-2 gap-2">
+                {BUDGET_CATEGORIES.map((cat) => {
+                  const catLabel = cat === "chai" ? t("quickTab.categories.chai") : t(`categories.${cat}`);
+                  return (
+                    <label key={cat} className="space-y-1">
+                      <span className="block text-[11px] font-semibold text-muted">{catLabel}</span>
+                      <input
+                        inputMode={minorDigits(me.currency) > 0 ? "decimal" : "numeric"}
+                        value={catBudgetDrafts[cat] ?? ""}
+                        onChange={(e) =>
+                          setCatBudgetDrafts((prev) => ({
+                            ...prev,
+                            [cat]: e.target.value.replace(/[^\d.,]/g, ""),
+                          }))
+                        }
+                        placeholder={`${me.currency} ${t("finalSpec.accountExtra.categoryBudgetPlaceholder")}`}
+                        className={cn(inputClass, "py-1.5 text-xs")}
+                      />
+                    </label>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                disabled={update.isPending}
+                onClick={() => {
+                  const next: Record<string, number> = {};
+                  for (const cat of BUDGET_CATEGORIES) {
+                    const raw = catBudgetDrafts[cat]?.trim();
+                    if (!raw) continue;
+                    const minor = parseAmount(raw, me.currency);
+                    if (minor && minor > 0) next[cat] = minor;
+                  }
+                  update.mutate(
+                    { categoryBudgets: next },
+                    {
+                      onSuccess: () => showSnackbar({ message: t("finalSpec.accountExtra.savedCategoryBudgets") }),
+                    },
+                  );
+                }}
+                className="w-full rounded-md bg-ink py-2 text-xs font-bold text-canvas hover:opacity-90"
+              >
+                {t("finalSpec.accountExtra.saveAllowance")}
+              </button>
+            </div>
+          )}
+        </div>
+
         <button
           type="button"
           onClick={async () => {
@@ -687,6 +789,23 @@ export function Account() {
 
       <SectionTitle>{t("finalSpec.accountExtra.dataAndHelpTitle")}</SectionTitle>
       <Card className="divide-y divide-line overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setSmsBatchOpen(true)}
+          className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-canvas/60"
+        >
+          <span className="flex min-w-0 flex-1 items-center gap-3">
+            <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-line bg-canvas text-saffron-400">
+              <ReceiptIcon size={18} weight="duotone" />
+            </span>
+            <span className="min-w-0">
+              <span className="block font-bold text-ink">{t("finalSpec.accountExtra.smsBatchActionLabel")}</span>
+              <span className="block text-xs text-muted">{t("finalSpec.accountExtra.smsBatchActionDesc")}</span>
+            </span>
+          </span>
+          <CaretRightIcon size={16} className="shrink-0 text-muted" />
+        </button>
+
         <button
           type="button"
           onClick={() => setImportOpen(true)}
@@ -1155,6 +1274,8 @@ export function Account() {
           );
         })()}
       </Sheet>
+
+      <BatchSmsImportSheet open={smsBatchOpen} onClose={() => setSmsBatchOpen(false)} />
 
       <AvatarPicker
         open={avatarPickerOpen}

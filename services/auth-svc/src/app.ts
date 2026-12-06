@@ -42,6 +42,7 @@ export function toUser(row: typeof users.$inferSelect): User {
     paymentRail: row.paymentRail ?? (row.upiId ? "upi" : null),
     paymentQrKey: row.paymentQrKey ?? null,
     monthlyAllowanceMinor: row.monthlyAllowanceMinor ?? null,
+    categoryBudgets: row.categoryBudgets ?? {},
     notifyGroup: row.notifyGroup,
     notifyExpense: row.notifyExpense,
     notifyPayment: row.notifyPayment,
@@ -627,6 +628,24 @@ export function createAuthApp() {
             ? Math.round(body.monthlyAllowanceMinor)
             : u.monthlyAllowanceMinor;
 
+    let categoryBudgets: Record<string, number> = { ...(u.categoryBudgets ?? {}) };
+    if (body.categoryBudgets !== undefined) {
+      if (body.categoryBudgets === null) {
+        categoryBudgets = {};
+      } else if (typeof body.categoryBudgets === "object" && !Array.isArray(body.categoryBudgets)) {
+        const cleaned: Record<string, number> = {};
+        for (const [k, v] of Object.entries(body.categoryBudgets as Record<string, unknown>)) {
+          const cat = k.trim().toLowerCase().slice(0, 32);
+          if (!cat || typeof v !== "number" || !Number.isFinite(v) || v < 0) continue;
+          const minor = Math.round(v);
+          if (minor > 0) cleaned[cat] = Math.min(minor, 100_000_000_00);
+        }
+        categoryBudgets = cleaned;
+      } else {
+        throw new ApiError(400, "invalid_input");
+      }
+    }
+
     const patch = {
       name,
       lang,
@@ -637,6 +656,7 @@ export function createAuthApp() {
       paymentQrKey,
       pushToken,
       monthlyAllowanceMinor,
+      categoryBudgets,
       notifyGroup: typeof body.notifyGroup === "boolean" ? body.notifyGroup : u.notifyGroup,
       notifyExpense: typeof body.notifyExpense === "boolean" ? body.notifyExpense : u.notifyExpense,
       notifyPayment: typeof body.notifyPayment === "boolean" ? body.notifyPayment : u.notifyPayment,

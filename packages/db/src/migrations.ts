@@ -35,5 +35,10 @@ export const MIGRATIONS: readonly MigrationEntry[] = [
     "id": "0006_settlement_proof_and_fx",
     "checksum": "480bc0e630c9ebbe727c6c5389ce319714a286fcd9d03562e53a55c81b421716",
     "sql": "-- Settlement & Repayment Screenshot Proofs + UTR References (Migration 0006)\nALTER TABLE settlements\n  ADD COLUMN IF NOT EXISTS reference TEXT,\n  ADD COLUMN IF NOT EXISTS proof_key TEXT REFERENCES receipt_blobs(key) ON DELETE SET NULL;\n\nCREATE INDEX IF NOT EXISTS settlements_proof_idx\n  ON settlements(proof_key)\n  WHERE proof_key IS NOT NULL;\n\nALTER TABLE loan_repayments\n  ADD COLUMN IF NOT EXISTS reference TEXT,\n  ADD COLUMN IF NOT EXISTS proof_key TEXT REFERENCES receipt_blobs(key) ON DELETE SET NULL;\n\nCREATE INDEX IF NOT EXISTS loan_repayments_proof_idx\n  ON loan_repayments(proof_key)\n  WHERE proof_key IS NOT NULL;\n"
+  },
+  {
+    "id": "0007_category_budgets_and_fx_settle",
+    "checksum": "06a7a5bbb0f66d2c7b753460a9ca708da30feeb4142599172102d4dcd964ac13",
+    "sql": "-- Category Monthly Budgets & Structured FX Settlement / Repayment Metadata (Migration 0007)\nALTER TABLE users\n  ADD COLUMN IF NOT EXISTS category_budgets JSONB NOT NULL DEFAULT '{}'::jsonb;\n\nALTER TABLE settlements\n  ADD COLUMN IF NOT EXISTS paid_currency TEXT,\n  ADD COLUMN IF NOT EXISTS paid_amount BIGINT,\n  ADD COLUMN IF NOT EXISTS fx_rate DOUBLE PRECISION;\n\nALTER TABLE loan_repayments\n  ADD COLUMN IF NOT EXISTS paid_currency TEXT,\n  ADD COLUMN IF NOT EXISTS paid_amount BIGINT,\n  ADD COLUMN IF NOT EXISTS fx_rate DOUBLE PRECISION;\n"
   }
 ];

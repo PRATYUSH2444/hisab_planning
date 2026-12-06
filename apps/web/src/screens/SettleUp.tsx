@@ -1,4 +1,4 @@
-import { useAddSettlement, useFxRates, useUserQrUrl } from "@hisab/api-client";
+import { useAddSettlement, useFxRates, useUpdateSettlement, useUserQrUrl } from "@hisab/api-client";
 import type { PaymentMethod, TripDetail } from "@hisab/contracts";
 import { amountToText, convertMinorAmount, formatMoney, getFxRate, isCurrency, parseAmount } from "@hisab/core";
 import {
@@ -55,23 +55,37 @@ function SettleForm({ trip }: { trip: TripDetail }) {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const add = useAddSettlement(trip.id);
+  const update = useUpdateSettlement(trip.id);
   const fxRates = useFxRates();
   const backTo = `/trips/${trip.id}`;
 
-  const memberParam = (key: string) => trip.members.find((m) => m.id === params.get(key))?.id;
-  const paramCur = params.get("currency") ?? "";
-  const suggested = Number(params.get("amount"));
+  const editId = params.get("edit");
+  const editing = editId ? trip.settlements.find((s) => s.id === editId) : undefined;
 
-  const [from, setFrom] = useState(memberParam("from") ?? trip.myMemberId);
-  const [to, setTo] = useState(() => memberParam("to") ?? trip.members.find((m) => m.id !== trip.myMemberId)?.id ?? trip.myMemberId);
-  const [currency, setCurrency] = useState(isCurrency(paramCur) ? paramCur : trip.currency);
-  const [amountText, setAmountText] = useState(() => (Number.isSafeInteger(suggested) && suggested > 0 ? amountToText(suggested, currency) : ""));
-  const [method, setMethod] = useState<PaymentMethod>(() => methodsForCurrency(isCurrency(paramCur) ? paramCur : trip.currency)[0]!);
-  const [note, setNote] = useState("");
-  const [reference, setReference] = useState("");
-  const [proofKey, setProofKey] = useState<string | null>(null);
-  const [convertToInr, setConvertToInr] = useState(false);
-  const [customFxText, setCustomFxText] = useState("");
+  const memberParam = (key: string) => trip.members.find((m) => m.id === params.get(key))?.id;
+  const paramCur = editing?.currency ?? params.get("currency") ?? "";
+  const suggested = Number(params.get("amount"));
+  const initialCurrency = isCurrency(paramCur) ? paramCur : trip.currency;
+
+  const [from, setFrom] = useState(editing?.from ?? memberParam("from") ?? trip.myMemberId);
+  const [to, setTo] = useState(
+    () => editing?.to ?? memberParam("to") ?? trip.members.find((m) => m.id !== trip.myMemberId)?.id ?? trip.myMemberId,
+  );
+  const [currency, setCurrency] = useState(initialCurrency);
+  const [amountText, setAmountText] = useState(() =>
+    editing
+      ? amountToText(editing.amount, editing.currency)
+      : Number.isSafeInteger(suggested) && suggested > 0
+        ? amountToText(suggested, initialCurrency)
+        : "",
+  );
+  const [date, setDate] = useState(() => editing?.date ?? todayIso());
+  const [method, setMethod] = useState<PaymentMethod>(() => editing?.method ?? methodsForCurrency(initialCurrency)[0]!);
+  const [note, setNote] = useState(() => editing?.note ?? "");
+  const [reference, setReference] = useState(() => editing?.reference ?? "");
+  const [proofKey, setProofKey] = useState<string | null>(() => editing?.proofKey ?? null);
+  const [convertToInr, setConvertToInr] = useState(() => Boolean(editing?.paidCurrency === "INR" && editing.currency !== "INR"));
+  const [customFxText, setCustomFxText] = useState(() => (editing?.fxRate ? String(editing.fxRate) : ""));
   const [copiedId, setCopiedId] = useState(false);
 
   const amount = parseAmount(amountText, currency);
@@ -86,7 +100,8 @@ function SettleForm({ trip }: { trip: TripDetail }) {
       ? convertMinorAmount(amount, currency, "INR", effectiveFxRate)
       : null;
 
-  const valid = amount !== null && from !== to && !add.isPending;
+  const busy = add.isPending || update.isPending;
+  const valid = amount !== null && from !== to && !busy;
   const receiver = trip.members.find((m) => m.id === to);
   const receiverQr = useUserQrUrl(receiver?.userId, Boolean(receiver?.paymentQrKey));
   const methodList = convertToInr ? methodsForCurrency("INR") : methodsForCurrency(currency);
@@ -97,32 +112,41 @@ function SettleForm({ trip }: { trip: TripDetail }) {
       : null;
 
   const submit = () => {
-    const fxTag =
-      convertToInr && currency !== "INR" && effectiveFxRate
-        ? `Paid ${formatMoney(inrEquivalentMinor ?? 0, "INR", i18n.language)} via INR (@ 1 ${currency} = ₹${effectiveFxRate})`
+    const fxNote =
+      convertToInr && currency !== "INR" && effectiveFxRate && inrEquivalentMinor
+        ? t("settle.fxPaidNote", {
+            inrAmount: formatMoney(inrEquivalentMinor, "INR", i18n.language),
+            from: currency,
+            rate: effectiveFxRate,
+          })
         : "";
-    const finalNote = [note.trim(), fxTag].filter(Boolean).join(" · ") || null;
-    add.mutate(
-      {
-        currency,
-        from,
-        to,
-        amount: amount!,
-        date: todayIso(),
-        method,
-        reference: reference.trim() || null,
-        proofKey,
-        note: finalNote,
-      },
-      {
-        onSuccess: (res) => {
-          if (res?.offlineQueued) {
-            showSnackbar({ message: t("offline.savedToast") });
-          }
-          navigate(backTo, { replace: true });
-        },
-      },
-    );
+    const trimmedNote = note.trim();
+    const finalNote = (fxNote && !trimmedNote.includes("INR") ? [trimmedNote, fxNote].filter(Boolean).join(" · ") : trimmedNote) || null;
+    const payload = {
+      currency,
+      from,
+      to,
+      amount: amount!,
+      date,
+      method,
+      reference: reference.trim() || null,
+      proofKey,
+      paidCurrency: convertToInr && currency !== "INR" && inrEquivalentMinor ? "INR" : null,
+      paidAmount: convertToInr && currency !== "INR" && inrEquivalentMinor ? inrEquivalentMinor : null,
+      fxRate: convertToInr && currency !== "INR" && effectiveFxRate ? effectiveFxRate : null,
+      note: finalNote,
+    };
+    const onDone = (res?: { offlineQueued?: boolean }) => {
+      if (res?.offlineQueued) {
+        showSnackbar({ message: t("offline.savedToast") });
+      }
+      navigate(backTo, { replace: true });
+    };
+    if (editing) {
+      update.mutate({ settlementId: editing.id, input: payload }, { onSuccess: onDone });
+    } else {
+      add.mutate(payload, { onSuccess: onDone });
+    }
   };
 
   return (
@@ -130,16 +154,16 @@ function SettleForm({ trip }: { trip: TripDetail }) {
       back={backTo}
       action={
         <div className="space-y-2">
-          <ErrorNote error={add.error} />
+          <ErrorNote error={add.error ?? update.error} />
           <PrimaryButton disabled={!valid} onClick={submit}>
             <CheckIcon size={20} weight="bold" />
-            {t("settle.record")}
+            {editing ? t("settle.saveChanges") : t("settle.record")}
             {amount !== null && <span className="num">· {formatMoney(amount, currency, i18n.language)}</span>}
           </PrimaryButton>
         </div>
       }
     >
-      <h1 className="mb-1 px-1 text-2xl font-extrabold tracking-tight">{t("settle.title")}</h1>
+      <h1 className="mb-1 px-1 text-2xl font-extrabold tracking-tight">{editing ? t("settle.editTitle") : t("settle.title")}</h1>
       <p className="mb-4 px-1 text-sm text-muted">{trip.name}</p>
 
       <Card className="p-4">
@@ -294,10 +318,13 @@ function SettleForm({ trip }: { trip: TripDetail }) {
       )}
 
       <div className="mt-6 space-y-4">
+        <Field label={t("settle.date")} htmlFor="settle-date">
+          <input id="settle-date" type="date" value={date} onChange={(e) => setDate(e.target.value)} className={inputClass} />
+        </Field>
         <Field label={t("settle.referenceLabel")} htmlFor="settle-ref">
           <input id="settle-ref" maxLength={80} value={reference} onChange={(e) => setReference(e.target.value)} className={inputClass} />
         </Field>
-        <PaymentProofPicker proofKey={proofKey} onChange={setProofKey} disabled={add.isPending} />
+        <PaymentProofPicker proofKey={proofKey} onChange={setProofKey} disabled={busy} />
         <Field label={t("settle.note")} htmlFor="note">
           <input id="note" maxLength={200} value={note} onChange={(e) => setNote(e.target.value)} className={inputClass} />
         </Field>

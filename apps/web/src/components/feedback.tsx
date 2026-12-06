@@ -1,4 +1,4 @@
-import { ApiError, fetchSignedReceiptUrl, uploadReceipt } from "@hisab/api-client";
+import { ApiError, fetchSignedReceiptUrl, isOfflineBlobKey, uploadReceiptOfflineAware } from "@hisab/api-client";
 import { ArrowClockwiseIcon, CheckIcon, ReceiptIcon, XIcon } from "@phosphor-icons/react";
 import { Component, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -519,7 +519,7 @@ export function PaymentProofPicker({
     setError(null);
     try {
       const compressed = await compressReceiptForUpload(file);
-      const res = await uploadReceipt(compressed);
+      const res = await uploadReceiptOfflineAware(compressed);
       onChange(res.r2Key);
     } catch {
       setError(t("errors.generic"));
@@ -543,7 +543,7 @@ export function PaymentProofPicker({
         <div className="flex items-center justify-between gap-2 rounded-card border border-owed-300/40 bg-owed-50/70 px-3 py-2 text-xs font-bold text-owed-700">
           <span className="flex items-center gap-1.5 truncate">
             <CheckIcon size={14} weight="bold" className="shrink-0" />
-            <span className="truncate">{t("settle.proofAttached")}</span>
+            <span className="truncate">{isOfflineBlobKey(proofKey) ? t("offline.photoSavedLocal") : t("settle.proofAttached")}</span>
           </span>
           <button
             type="button"
@@ -584,8 +584,9 @@ export function ProofPreviewSheet({
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    if (!proofKey) {
+    if (!proofKey || isOfflineBlobKey(proofKey)) {
       setUrl(null);
+      setLoading(false);
       return;
     }
     let alive = true;

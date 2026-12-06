@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+Allow: /welcome
+Allow: /login
+Disallow: /api/
+
+Sitemap: https://hisab-planning.vercel.app/sitemap.xml

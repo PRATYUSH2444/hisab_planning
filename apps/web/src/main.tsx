@@ -37,6 +37,7 @@ const PublicPay = lazy(() => import("./screens/PublicPay"));
 const PublicLoan = lazy(() => import("./screens/PublicLoan"));
 const PublicCollection = lazy(() => import("./screens/PublicCollection"));
 const PublicClaim = lazy(() => import("./screens/PublicClaim"));
+const Landing = lazy(() => import("./screens/Landing"));
 
 initI18n();
 
@@ -44,12 +45,9 @@ if (import.meta.env.VITE_API_URL) {
   configureApi({ baseUrl: import.meta.env.VITE_API_URL });
 }
 
-function RequireAuth() {
-  const me = useMe();
+/** Runs language-sync, SSE real-time sync, and offline queue replay whenever a user session is active. */
+function useAuthenticatedSessionEffects(lang: "en" | "hi" | undefined, uid: string | undefined) {
   const { t } = useTranslation();
-  const location = useLocation();
-  const lang = me.data?.lang;
-  const uid = me.data?.id;
 
   useEffect(() => {
     if (lang && !hasSavedLanguage()) setLanguage(lang);
@@ -74,6 +72,12 @@ function RequireAuth() {
       window.removeEventListener("online", runFlush);
     };
   }, [uid, t]);
+}
+
+function RequireAuth() {
+  const me = useMe();
+  const location = useLocation();
+  useAuthenticatedSessionEffects(me.data?.lang, me.data?.id);
 
   if (me.isPending && me.data === undefined) return <Loading className="min-h-dvh items-center" />;
   if (me.isError && me.data === undefined) return <LoadError error={me.error} onRetry={() => void me.refetch()} />;
@@ -90,12 +94,47 @@ function RequireAuth() {
   );
 }
 
+/** Serves the public SEO one-page showcase at `/` for visitors, and routes signed-in members straight to `<Home />`. */
+function RootGate() {
+  const me = useMe();
+  useAuthenticatedSessionEffects(me.data?.lang, me.data?.id);
+
+  const hasSavedToken = typeof window !== "undefined" && Boolean(localStorage.getItem("hisab_auth_token"));
+
+  if (me.data) {
+    return (
+      <>
+        <Home />
+        <FirstRunOnboarding />
+      </>
+    );
+  }
+  if (me.isPending && hasSavedToken) return <Loading className="min-h-dvh items-center" />;
+  return (
+    <Suspense fallback={<Loading className="min-h-dvh items-center" />}>
+      <Landing />
+    </Suspense>
+  );
+}
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>
         <BrowserRouter>
           <Routes>
+            <Route
+              path="/"
+              element={<RootGate />}
+            />
+            <Route
+              path="/welcome"
+              element={
+                <Suspense fallback={<Loading className="min-h-dvh items-center" />}>
+                  <Landing />
+                </Suspense>
+              }
+            />
             <Route path="/login" element={<Login />} />
             <Route
               path="/pay/:token"
@@ -130,7 +169,6 @@ createRoot(document.getElementById("root")!).render(
               }
             />
             <Route element={<RequireAuth />}>
-              <Route path="/" element={<Home />} />
               <Route path="/friends" element={<Friends />} />
               <Route path="/friends/:key" element={<FriendDetail />} />
               <Route path="/people/:id" element={<FriendDetail />} />

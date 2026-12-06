@@ -21,7 +21,7 @@ export function LanguageToggle({ size = "sm" }: { size?: "sm" | "lg" }) {
             type="button"
             lang={l.code}
             aria-pressed={active}
-            aria-label={l.label}
+            aria-label={size === "sm" ? `${l.short} (${l.label})` : l.label}
             onClick={() => {
               setLanguage(l.code);
               if (me && me.lang !== l.code) updateMe.mutate({ lang: l.code });

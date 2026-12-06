@@ -1,5 +1,6 @@
 import type {
   ActivityItem,
+  ActivityPagedResponse,
   AiChatResponse,
   AppConfig,
   Collection,
@@ -66,6 +67,8 @@ import type {
   ReminderTone,
   RepaymentInput,
   SettlementInput,
+  SmsBatchImportInput,
+  SmsBatchImportResult,
   SplitPreset,
   SyncEventPayload,
   TodayItem,
@@ -243,17 +246,134 @@ export async function api<T>(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
 }
 
 export async function uploadReceipt(blob: Blob): Promise<{ r2Key: string }> {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    throw new ApiError(0, "offline");
+  }
   const headers: Record<string, string> = { "Content-Type": blob.type || "image/jpeg" };
   if (authToken) headers.Authorization = `Bearer ${authToken}`;
-  const res = await fetch(`${apiBase}/ledger/receipts/upload`, {
-    method: "POST",
-    credentials: "include",
-    headers,
-    body: blob,
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${apiBase}/ledger/receipts/upload`, {
+      method: "POST",
+      credentials: "include",
+      headers,
+      body: blob,
+    });
+  } catch {
+    throw new ApiError(0, typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : "server_waking");
+  }
   const data = (await res.json().catch(() => null)) as { r2Key?: string; error?: string } | null;
   if (!res.ok || !data?.r2Key) throw new ApiError(res.status, data?.error ?? "server_error");
   return { r2Key: data.r2Key };
+}
+
+export const OFFLINE_BLOB_PREFIX = "offline_blob:";
+export const isOfflineBlobKey = (key: string | null | undefined): key is string =>
+  typeof key === "string" && key.startsWith(OFFLINE_BLOB_PREFIX);
+
+const OFFLINE_BLOB_DB = "hisab_offline_blobs_v1";
+const OFFLINE_BLOB_STORE = "blobs";
+
+function openOfflineBlobDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === "undefined") return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(OFFLINE_BLOB_DB, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(OFFLINE_BLOB_STORE)) {
+          db.createObjectStore(OFFLINE_BLOB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function stageOfflineBlob(blob: Blob): Promise<string | null> {
+  const db = await openOfflineBlobDb();
+  if (!db) return null;
+  const id = makeIdemKey();
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(OFFLINE_BLOB_STORE, "readwrite");
+      tx.objectStore(OFFLINE_BLOB_STORE).put(blob, id);
+      tx.oncomplete = () => {
+        db.close();
+        resolve(`${OFFLINE_BLOB_PREFIX}${id}`);
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve(null);
+      };
+    } catch {
+      db.close();
+      resolve(null);
+    }
+  });
+}
+
+async function getOfflineBlob(virtualKey: string): Promise<Blob | null> {
+  if (!isOfflineBlobKey(virtualKey)) return null;
+  const db = await openOfflineBlobDb();
+  if (!db) return null;
+  const id = virtualKey.slice(OFFLINE_BLOB_PREFIX.length);
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(OFFLINE_BLOB_STORE, "readonly");
+      const req = tx.objectStore(OFFLINE_BLOB_STORE).get(id);
+      req.onsuccess = () => {
+        db.close();
+        resolve(req.result instanceof Blob ? req.result : null);
+      };
+      req.onerror = () => {
+        db.close();
+        resolve(null);
+      };
+    } catch {
+      db.close();
+      resolve(null);
+    }
+  });
+}
+
+async function deleteOfflineBlob(virtualKey: string): Promise<void> {
+  if (!isOfflineBlobKey(virtualKey)) return;
+  const db = await openOfflineBlobDb();
+  if (!db) return;
+  const id = virtualKey.slice(OFFLINE_BLOB_PREFIX.length);
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(OFFLINE_BLOB_STORE, "readwrite");
+      tx.objectStore(OFFLINE_BLOB_STORE).delete(id);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    } catch {
+      db.close();
+      resolve();
+    }
+  });
+}
+
+export async function uploadReceiptOfflineAware(blob: Blob): Promise<{ r2Key: string; offlineQueued?: boolean }> {
+  try {
+    return await uploadReceipt(blob);
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "offline") {
+      const key = await stageOfflineBlob(blob);
+      if (key) return { r2Key: key, offlineQueued: true };
+    }
+    throw err;
+  }
 }
 
 export function useConfig() {
@@ -364,6 +484,19 @@ export function useActivity() {
   return useQuery({ queryKey: ["activity"], queryFn: () => api<ActivityItem[]>("GET", "/activity") });
 }
 
+export function fetchActivityPage(before?: number, limit = 40): Promise<ActivityPagedResponse> {
+  const qs = new URLSearchParams({ paginated: "1", limit: String(limit) });
+  if (before && before > 0) qs.set("before", String(before));
+  return api<ActivityPagedResponse>("GET", `/activity?${qs.toString()}`);
+}
+
+export function useActivityPaged(limit = 40) {
+  return useQuery({
+    queryKey: ["activity", "paged", limit],
+    queryFn: () => fetchActivityPage(undefined, limit),
+  });
+}
+
 export function useInvite(token: string) {
   return useQuery({ queryKey: ["invite", token], queryFn: () => api<InviteInfo>("GET", `/invites/${token}`) });
 }
@@ -455,6 +588,13 @@ export function useDeleteTrip(tripId: string) {
   });
 }
 
+export function useRotateInvite(tripId: string) {
+  return useMutation({
+    mutationFn: () => api<{ inviteToken: string }>("POST", `/trips/${tripId}/invite/rotate`, {}),
+    onSuccess: () => refresh(tripId),
+  });
+}
+
 export function useLeaveTrip(tripId: string) {
   return useMutation({
     mutationFn: () => api<{ ok: boolean; tripId: string }>("POST", `/trips/${tripId}/leave`),
@@ -513,12 +653,20 @@ export function useJoinTrip(token: string) {
 export function useSaveExpense(tripId: string, expenseId?: string) {
   return useMutation({
     mutationFn: (e: ExpenseInput) => {
-      if (expenseId) {
-        return api<{ id?: string; offlineQueued?: boolean }>("PUT", `/expenses/${expenseId}`, e);
-      }
       const idempotencyKey = e.idempotencyKey ?? makeIdemKey();
       const body = { ...e, idempotencyKey };
-      return postWithOfflineQueue({
+      if (expenseId) {
+        return mutateWithOfflineQueue<{ id?: string }>({
+          method: "PUT",
+          kind: "expense",
+          path: `/expenses/${expenseId}`,
+          body,
+          label: e.description,
+          fallback: { id: expenseId },
+        });
+      }
+      return mutateWithOfflineQueue<{ id?: string }>({
+        method: "POST",
         kind: "expense",
         path: `/trips/${tripId}/expenses`,
         body,
@@ -532,8 +680,16 @@ export function useSaveExpense(tripId: string, expenseId?: string) {
 
 export function useDeleteExpense(tripId: string) {
   return useMutation({
-    mutationFn: (expenseId: string) => api("DELETE", `/expenses/${expenseId}`),
-    onSuccess: () => refresh(tripId),
+    mutationFn: (expenseId: string) =>
+      mutateWithOfflineQueue<{ ok?: boolean }>({
+        method: "DELETE",
+        kind: "expense",
+        path: `/expenses/${expenseId}`,
+        body: { idempotencyKey: makeIdemKey() },
+        label: "Delete expense",
+        fallback: { ok: true },
+      }),
+    onSuccess: (res) => (res?.offlineQueued ? undefined : refresh(tripId)),
   });
 }
 
@@ -542,10 +698,12 @@ export function useAddSettlement(tripId: string) {
     mutationFn: (s: SettlementInput) => {
       const idempotencyKey = s.idempotencyKey ?? makeIdemKey();
       const body = { ...s, idempotencyKey };
-      return postWithOfflineQueue({
+      return mutateWithOfflineQueue<{ id?: string }>({
+        method: "POST",
         kind: "settlement",
         path: `/trips/${tripId}/settlements`,
         body,
+        label: `${s.currency} settlement`,
         fallback: { id: `offline_${idempotencyKey}` },
       });
     },
@@ -555,16 +713,33 @@ export function useAddSettlement(tripId: string) {
 
 export function useDeleteSettlement(tripId: string) {
   return useMutation({
-    mutationFn: (settlementId: string) => api("DELETE", `/settlements/${settlementId}`),
-    onSuccess: () => refresh(tripId),
+    mutationFn: (settlementId: string) =>
+      mutateWithOfflineQueue<{ ok?: boolean }>({
+        method: "DELETE",
+        kind: "settlement",
+        path: `/settlements/${settlementId}`,
+        body: { idempotencyKey: makeIdemKey() },
+        label: "Delete payment",
+        fallback: { ok: true },
+      }),
+    onSuccess: (res) => (res?.offlineQueued ? undefined : refresh(tripId)),
   });
 }
 
 export function useUpdateSettlement(tripId: string) {
   return useMutation({
-    mutationFn: ({ settlementId, input }: { settlementId: string; input: SettlementInput }) =>
-      api("PUT", `/settlements/${settlementId}`, input),
-    onSuccess: () => refresh(tripId),
+    mutationFn: ({ settlementId, input }: { settlementId: string; input: SettlementInput }) => {
+      const idempotencyKey = input.idempotencyKey ?? makeIdemKey();
+      return mutateWithOfflineQueue<{ ok?: boolean }>({
+        method: "PUT",
+        kind: "settlement",
+        path: `/settlements/${settlementId}`,
+        body: { ...input, idempotencyKey },
+        label: `${input.currency} settlement edit`,
+        fallback: { ok: true },
+      });
+    },
+    onSuccess: (res) => (res?.offlineQueued ? undefined : refresh(tripId)),
   });
 }
 
@@ -1699,6 +1874,17 @@ export function useImportSplitwise() {
   });
 }
 
+export function useBatchImportSms() {
+  return useMutation({
+    mutationFn: (input: SmsBatchImportInput) =>
+      api<SmsBatchImportResult>("POST", "/ledger/sms-batch-import", {
+        ...input,
+        idempotencyKey: input.idempotencyKey ?? makeIdemKey(),
+      }),
+    onSuccess: () => refresh(),
+  });
+}
+
 export function useMySpend(currency?: string) {
   const qs = currency ? `?currency=${encodeURIComponent(currency)}` : "";
   return useQuery({
@@ -2103,14 +2289,18 @@ export function useDisputeQuickTabEntry() {
 const OFFLINE_MUTATION_QUEUE_KEY = "hisab_offline_mutations_v1";
 
 export type QueuedMutationKind = "expense" | "settlement" | "loan";
+export type QueuedMutationMethod = "POST" | "PUT" | "PATCH" | "DELETE";
 
 export interface QueuedMutation {
   localId: string;
   idempotencyKey: string;
   kind: QueuedMutationKind;
+  method?: QueuedMutationMethod;
   path: string;
   payload: Record<string, unknown>;
   label?: string;
+  status?: "pending" | "failed";
+  lastError?: string | null;
   createdAt: number;
 }
 
@@ -2147,6 +2337,7 @@ export function subscribeOfflineMutations(listener: OfflineMutationListener): ()
 
 export function enqueueOfflineMutation(input: {
   kind: QueuedMutationKind;
+  method?: QueuedMutationMethod;
   path: string;
   payload: Record<string, unknown>;
   idempotencyKey?: string;
@@ -2157,9 +2348,12 @@ export function enqueueOfflineMutation(input: {
     localId: makeIdemKey(),
     idempotencyKey,
     kind: input.kind,
+    method: input.method ?? "POST",
     path: input.path,
     payload: { ...input.payload, idempotencyKey },
     label: input.label,
+    status: "pending",
+    lastError: null,
     createdAt: Date.now(),
   };
   const next = [...getQueuedMutations(), item];
@@ -2167,19 +2361,22 @@ export function enqueueOfflineMutation(input: {
   return item;
 }
 
-async function postWithOfflineQueue<T>(opts: {
+async function mutateWithOfflineQueue<T>(opts: {
+  method?: QueuedMutationMethod;
   kind: QueuedMutationKind;
   path: string;
   body: Record<string, unknown> & { idempotencyKey: string };
   label?: string;
   fallback: T;
 }): Promise<T & { offlineQueued?: boolean }> {
+  const method = opts.method ?? "POST";
   try {
-    return await api<T & { offlineQueued?: boolean }>("POST", opts.path, opts.body);
+    return await api<T & { offlineQueued?: boolean }>(method, opts.path, method === "DELETE" ? undefined : opts.body);
   } catch (err) {
     if (err instanceof ApiError && err.code === "offline") {
       enqueueOfflineMutation({
         kind: opts.kind,
+        method,
         path: opts.path,
         payload: opts.body,
         idempotencyKey: opts.body.idempotencyKey,
@@ -2191,9 +2388,55 @@ async function postWithOfflineQueue<T>(opts: {
   }
 }
 
+const postWithOfflineQueue = <T>(opts: {
+  kind: QueuedMutationKind;
+  path: string;
+  body: Record<string, unknown> & { idempotencyKey: string };
+  label?: string;
+  fallback: T;
+}) => mutateWithOfflineQueue({ ...opts, method: "POST" });
+
+async function resolvePendingOfflineBlobs(item: QueuedMutation): Promise<Record<string, unknown>> {
+  let payload = { ...item.payload };
+  for (const field of ["receiptKey", "proofKey"] as const) {
+    const val = payload[field];
+    if (typeof val === "string" && isOfflineBlobKey(val)) {
+      const blob = await getOfflineBlob(val);
+      if (blob) {
+        const { r2Key } = await uploadReceipt(blob);
+        payload = { ...payload, [field]: r2Key };
+        await deleteOfflineBlob(val);
+      } else {
+        payload = { ...payload, [field]: null };
+      }
+    }
+  }
+  return payload;
+}
+
+export async function discardOfflineMutation(localId: string): Promise<void> {
+  const list = getQueuedMutations();
+  const target = list.find((it) => it.localId === localId);
+  if (target) {
+    for (const field of ["receiptKey", "proofKey"] as const) {
+      const val = target.payload[field];
+      if (typeof val === "string" && isOfflineBlobKey(val)) {
+        await deleteOfflineBlob(val);
+      }
+    }
+  }
+  saveQueuedMutations(list.filter((it) => it.localId !== localId));
+}
+
+export function markMutationForRetry(localId: string): void {
+  saveQueuedMutations(
+    getQueuedMutations().map((it) => (it.localId === localId ? { ...it, status: "pending", lastError: null } : it)),
+  );
+}
+
 let mutationFlushInFlight: Promise<{ synced: number; failed: number }> | null = null;
 
-export async function flushOfflineMutations(): Promise<{ synced: number; failed: number }> {
+export async function flushOfflineMutations(opts?: { includeFailed?: boolean }): Promise<{ synced: number; failed: number }> {
   if (mutationFlushInFlight) return mutationFlushInFlight;
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
     return { synced: 0, failed: getQueuedMutations().length };
@@ -2204,25 +2447,42 @@ export async function flushOfflineMutations(): Promise<{ synced: number; failed:
   mutationFlushInFlight = (async () => {
     let synced = 0;
     let failed = 0;
-    let remaining = [...getQueuedMutations()];
+    let queue = getQueuedMutations().map((it) =>
+      opts?.includeFailed && it.status === "failed" ? { ...it, status: "pending" as const, lastError: null } : it,
+    );
+    if (opts?.includeFailed) saveQueuedMutations(queue);
 
-    while (remaining.length > 0) {
-      const next = remaining[0]!;
+    const processedIds = new Set<string>();
+    while (true) {
+      const next = queue.find((it) => !processedIds.has(it.localId) && it.status !== "failed");
+      if (!next) break;
+      processedIds.add(next.localId);
+      const method = next.method ?? "POST";
       try {
-        await api("POST", next.path, {
-          ...next.payload,
-          idempotencyKey: next.idempotencyKey,
-        });
-        remaining = remaining.slice(1);
-        saveQueuedMutations(remaining);
+        const resolvedPayload = method === "DELETE" ? undefined : await resolvePendingOfflineBlobs(next);
+        if (resolvedPayload && resolvedPayload !== next.payload) {
+          queue = queue.map((it) => (it.localId === next.localId ? { ...it, payload: resolvedPayload } : it));
+          saveQueuedMutations(queue);
+        }
+        await api(
+          method,
+          next.path,
+          method === "DELETE" ? undefined : { ...resolvedPayload, idempotencyKey: next.idempotencyKey },
+        );
+        queue = queue.filter((it) => it.localId !== next.localId);
+        saveQueuedMutations(queue);
         synced += 1;
       } catch (err) {
         if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
-          remaining = remaining.slice(1);
-          saveQueuedMutations(remaining);
+          queue = queue.map((it) =>
+            it.localId === next.localId
+              ? { ...it, status: "failed" as const, lastError: err.code || `http_${err.status}` }
+              : it,
+          );
+          saveQueuedMutations(queue);
           failed += 1;
         } else {
-          failed += remaining.length;
+          failed += queue.filter((it) => it.status !== "failed").length;
           break;
         }
       }
@@ -2237,6 +2497,11 @@ export async function flushOfflineMutations(): Promise<{ synced: number; failed:
   });
 
   return mutationFlushInFlight;
+}
+
+export async function retryOfflineMutation(localId: string): Promise<{ synced: number; failed: number }> {
+  markMutationForRetry(localId);
+  return flushOfflineMutations();
 }
 
 

@@ -3,12 +3,122 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#F6F5F1" />
-    <meta name="description" content="Track it. Split it. Settle it. Hisab makes managing shared and personal expenses effortless, from a ₹10 chai to a group vacation." />
+    <meta name="theme-color" content="#F4F4F5" />
+    <meta
+      name="description"
+      content="Split group expenses, track chai Quick Tabs, manage Udhaar loans, scan receipts with Dish Claim OCR, paste bank/UPI SMS alerts, and settle across 160 currencies—even offline."
+    />
+    <meta
+      name="keywords"
+      content="expense splitter India, group bill tracker, UPI settlement tracker, Splitwise alternative India, udhaar book app, flatmate rent splitter, trip expense planner, offline receipt OCR, multi-currency FX settle, SMS expense tracker"
+    />
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
+    <meta name="application-name" content="Hisab" />
+    <link rel="canonical" href="https://hisab-planning.vercel.app/" />
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Hisab" />
+    <meta property="og:title" content="Hisab — Shared Expense, Udhaar, Receipt OCR & UPI Settlement OS" />
+    <meta
+      property="og:description"
+      content="One architectural ledger for group trips, flatmate baari, 2-tap Quick Tabs, Udhaar repayments, AI receipt splitting, batch UPI SMS import, and offline-first sync across 160 currencies."
+    />
+    <meta property="og:url" content="https://hisab-planning.vercel.app/" />
+    <meta property="og:image" content="https://hisab-planning.vercel.app/icon-512.png" />
+    <meta property="og:locale" content="en_IN" />
+    <meta property="og:locale:alternate" content="hi_IN" />
+
+    <!-- Twitter / X -->
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="Hisab — Shared Expense, Udhaar, Receipt OCR & UPI Settlement OS" />
+    <meta
+      name="twitter:description"
+      content="Track every ₹10 chai to international group trips across 160 currencies with n-1 debt simplification, UPI QR settles, batch SMS import, and offline-first launch."
+    />
+    <meta name="twitter:image" content="https://hisab-planning.vercel.app/icon-512.png" />
+
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/icon-192.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <title>hisab. — Every expense has a story. Every rupee has a place.</title>
+    <title>Hisab — Every expense has a story. Every rupee has a place.</title>
+
+    <!-- Structured Data (SoftwareApplication, WebSite, FAQPage) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "name": "Hisab",
+            "url": "https://hisab-planning.vercel.app/",
+            "inLanguage": ["en-IN", "hi-IN"],
+            "description": "AI-ready expense splitting, Udhaar, receipt OCR, multi-currency FX settlement, and personal budget OS."
+          },
+          {
+            "@type": "SoftwareApplication",
+            "name": "Hisab",
+            "applicationCategory": "FinanceApplication",
+            "operatingSystem": "Web, Android, iOS, PWA",
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "INR"
+            },
+            "featureList": [
+              "Group trips, flatmate prorating, recurring bills, shared kitty & baari turn trackers",
+              "No-group Direct Splits and 2-tap Quick Tabs for daily chai, snacks & autos",
+              "Mutual Udhaar book with partial repayments, waivers, and auto-reminders",
+              "Collections money pots with pledges, surprise mode, and carryover/refunds",
+              "Itemized receipt OCR & Dish Claim with tax, tip, and discount proration",
+              "160 ISO 4217 currencies with integer minor-unit precision and custom FX rate settlement",
+              "Direct UPI deep-links, uploaded QR images, UTR references & encrypted proof vault",
+              "Offline-first launch cache, IndexedDB receipt blob staging, and retryable sync queue",
+              "Batch bank & UPI SMS parser and per-category monthly spend budgets",
+              "7 isolated TypeScript Hono microservices backed by Neon PostgreSQL"
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Does Hisab process money through a payment gateway or hold funds?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "No. Settling uses your own UPI ID, QR code picture, cash, or bank transfer directly between friends—then logs UTR references and optional payment proof screenshots with zero gateway fees."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Does Hisab work without mobile internet or signal?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. Cold launches load from cached identity and query snapshots offline. Expenses, edits, settlement logs, Quick Tabs, and receipt images stage locally in IndexedDB and replay automatically in order when online."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How are balances settled across USD, EUR, JPY, and INR?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "You can track expenses in 160 ISO currencies, inspect an approximate base-currency total with cached daily FX rates, or settle foreign-currency balances in INR via UPI with an editable FX rate recorded cleanly on the settlement."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Can I import bank or UPI debit alerts without sharing bank logins?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. Paste one or multiple SMS/alert lines directly into the Batch SMS Importer. Alerts are parsed into merchant, amount, currency, and category locally and split 50/50 or logged 100% personal in one transaction."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+
     <script>
       (function () {
         try {
@@ -17,7 +127,7 @@
           document.documentElement.classList.toggle("dark", isDark);
           document.documentElement.classList.toggle("light", !isDark);
           var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) meta.setAttribute("content", isDark ? "#09090B" : "#F6F5F1");
+          if (meta) meta.setAttribute("content", isDark ? "#070709" : "#F4F4F5");
         } catch (e) {}
       })();
     </script>

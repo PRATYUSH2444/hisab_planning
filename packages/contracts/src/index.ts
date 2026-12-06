@@ -79,6 +79,7 @@ export interface User {
   paymentRail?: PaymentRail | null;
   paymentQrKey?: string | null;
   monthlyAllowanceMinor?: number | null;
+  categoryBudgets?: Record<string, number>;
   notifyGroup: boolean;
   notifyExpense: boolean;
   notifyPayment: boolean;
@@ -177,6 +178,9 @@ export interface Settlement {
   method: PaymentMethod;
   reference?: string | null;
   proofKey?: string | null;
+  paidCurrency?: string | null;
+  paidAmount?: number | null;
+  fxRate?: number | null;
   note: string | null;
 }
 
@@ -192,6 +196,9 @@ export const settlementInputSchema = z
     method: z.enum(PAYMENT_METHODS),
     reference: z.string().trim().max(80).nullable().optional(),
     proofKey: z.string().max(255).nullable().optional(),
+    paidCurrency: currencySchema.nullable().optional(),
+    paidAmount: minorAmountSchema.nullable().optional(),
+    fxRate: z.number().positive().max(100_000).nullable().optional(),
     note: z.string().trim().max(200).nullable().optional(),
     idempotencyKey: z.string().min(6).max(120).optional(),
   })
@@ -1194,6 +1201,9 @@ export interface MySpendCategoryItem {
   amountMinor: number;
   count: number;
   pct: number;
+  budgetMinor?: number | null;
+  budgetPct?: number | null;
+  overBudget?: boolean;
 }
 
 export interface MySpendMonthPoint {
@@ -1212,6 +1222,7 @@ export interface MySpendSummary {
   month: string;
   previousMonth: string;
   monthlyAllowanceMinor: number | null;
+  categoryBudgets?: Record<string, number>;
   currency: string;
   spentThisMonthByCurrency: Record<string, number>;
   spentPreviousMonthByCurrency: Record<string, number>;
@@ -1616,6 +1627,41 @@ export interface QuickTabSuggestions {
     coCount30d: number;
   } | null;
 }
+
+export const ALL_SPEND_CATEGORIES = [...CATEGORIES, "chai", "snacks", "other"] as const;
+
+export const smsBatchImportItemSchema = z.object({
+  description: z.string().trim().min(1).max(120),
+  amountMinor: minorAmountSchema,
+  currency: currencySchema,
+  category: z.enum(CATEGORIES),
+  date: isoDateSchema,
+  reference: z.string().trim().max(80).nullable().optional(),
+  targetType: z.enum(["group", "direct"]),
+  tripId: z.string().min(1).max(80).optional(),
+  friendKey: z.string().min(1).max(180).optional(),
+  friendName: z.string().trim().min(1).max(80).optional(),
+  splitEqually: z.boolean().default(true),
+});
+export type SmsBatchImportItem = z.infer<typeof smsBatchImportItemSchema>;
+
+export const smsBatchImportInputSchema = z.object({
+  items: z.array(smsBatchImportItemSchema).min(1).max(30),
+  idempotencyKey: z.string().min(6).max(120).optional(),
+});
+export type SmsBatchImportInput = z.infer<typeof smsBatchImportInputSchema>;
+
+export interface SmsBatchImportResult {
+  importedCount: number;
+  createdTripIds: string[];
+  expenseIds: string[];
+}
+
+export interface ActivityPagedResponse {
+  items: ActivityItem[];
+  nextCursor: number | null;
+}
+
 
 
 

@@ -533,6 +533,9 @@ export function createTripApp() {
           method: s.method,
           reference: s.reference ?? null,
           proofKey: s.proofKey ?? null,
+          paidCurrency: s.paidCurrency ?? null,
+          paidAmount: s.paidAmount ?? null,
+          fxRate: s.fxRate ?? null,
           note: s.note,
         }),
       ),
@@ -648,6 +651,11 @@ export function createTripApp() {
     const db = await getDb();
     const inviteToken = newId();
     await db.update(trips).set({ inviteToken }).where(eq(trips.id, g.id));
+    const members = await loadTripMembers(g.id);
+    publishSyncEvent(
+      members.map((m) => m.userId).filter((u): u is string => Boolean(u)),
+      { kind: "trip", resourceId: g.id, action: "invite_rotated" },
+    );
     return c.json({ inviteToken });
   });
 

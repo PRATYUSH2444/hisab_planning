@@ -1,7 +1,7 @@
-import { useActivity, useRevertActivity, useUser } from "@hisab/api-client";
+import { fetchActivityPage, useActivityPaged, useRevertActivity, useUser } from "@hisab/api-client";
 import type { ActivityItem } from "@hisab/contracts";
 import { ArrowUUpLeftIcon, ArrowsLeftRightIcon, CoffeeIcon, HandCoinsIcon, ReceiptIcon, TrashIcon, UsersThreeIcon, type Icon } from "@phosphor-icons/react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { ErrorNote, LoadError, Loading } from "../components/feedback";
@@ -92,13 +92,28 @@ function iconFor(type: ActivityItem["type"]): { Glyph: Icon; tone: string } {
 
 export function Activity() {
   const { t, i18n } = useTranslation();
-  const activity = useActivity();
+  const activity = useActivityPaged(40);
   const describe = useDescribe();
   const revert = useRevertActivity();
   const [filter, setFilter] = useState<"all" | "everyday" | "expense" | "payment" | "group">("all");
+  const [extraRows, setExtraRows] = useState<ActivityItem[]>([]);
+  const [nextCursor, setNextCursor] = useState<number | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+
+  useEffect(() => {
+    setExtraRows([]);
+    setNextCursor(activity.data?.nextCursor ?? null);
+  }, [activity.data]);
+
+  const allRows = useMemo(() => {
+    const base = activity.data?.items ?? [];
+    if (extraRows.length === 0) return base;
+    const seen = new Set(base.map((it) => it.id));
+    return [...base, ...extraRows.filter((it) => !seen.has(it.id))];
+  }, [activity.data?.items, extraRows]);
 
   const filtered = useMemo(() => {
-    const rows = activity.data ?? [];
+    const rows = allRows;
     if (filter === "all") return rows;
     return rows.filter((item) => {
       if (filter === "everyday") {
@@ -114,7 +129,22 @@ export function Activity() {
       if (filter === "payment") return item.type.startsWith("payment") || item.type === "loan_repaid" || item.type === "friend_settled";
       return !item.isDirect && (item.type.startsWith("group") || item.type.startsWith("member") || item.type === "itinerary_added");
     });
-  }, [activity.data, filter]);
+  }, [allRows, filter]);
+
+  const handleLoadOlder = async () => {
+    if (!nextCursor || loadingOlder) return;
+    setLoadingOlder(true);
+    try {
+      const page = await fetchActivityPage(nextCursor, 40);
+      setExtraRows((prev) => {
+        const seen = new Set(prev.map((x) => x.id));
+        return [...prev, ...page.items.filter((x) => !seen.has(x.id))];
+      });
+      setNextCursor(page.nextCursor);
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
 
   return (
     <Screen back="/account">
@@ -150,72 +180,84 @@ export function Activity() {
       ) : filtered.length === 0 ? (
         <p className="px-6 py-16 text-center text-muted">{t("activity.empty")}</p>
       ) : (
-        <Card className="overflow-hidden">
-          <ul className="divide-y divide-line">
-            {filtered.map((item) => {
-              const { text, detail } = describe(item);
-              const { Glyph, tone } = iconFor(item.type);
-              const isDeleted = item.type === "group_deleted" || item.tripDeleted;
-              const isDeletedType = item.type === "group_deleted" || item.type === "expense_deleted" || item.type === "payment_deleted";
+        <>
+          <Card className="overflow-hidden">
+            <ul className="divide-y divide-line">
+              {filtered.map((item) => {
+                const { text, detail } = describe(item);
+                const { Glyph, tone } = iconFor(item.type);
+                const isDeleted = item.type === "group_deleted" || item.tripDeleted;
+                const isDeletedType = item.type === "group_deleted" || item.type === "expense_deleted" || item.type === "payment_deleted";
 
-              const content = (
-                <>
-                  <span aria-hidden="true" className={cn("inline-flex size-10 shrink-0 items-center justify-center rounded-md", tone)}>
-                    <Glyph size={20} weight={item.type.startsWith("payment") ? "bold" : "duotone"} />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[15px] leading-snug">{text}</span>
-                    {detail && (
-                      <span className={cn("num mt-0.5 block text-sm font-semibold", detail.good ? "text-owed-700" : "text-owe-600")}>
-                        {detail.text}
-                      </span>
+                const content = (
+                  <>
+                    <span aria-hidden="true" className={cn("inline-flex size-10 shrink-0 items-center justify-center rounded-md", tone)}>
+                      <Glyph size={20} weight={item.type.startsWith("payment") ? "bold" : "duotone"} />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[15px] leading-snug">{text}</span>
+                      {detail && (
+                        <span className={cn("num mt-0.5 block text-sm font-semibold", detail.good ? "text-owed-700" : "text-owe-600")}>
+                          {detail.text}
+                        </span>
+                      )}
+                    </span>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <span className="num text-xs text-muted">{formatTimestamp(item.createdAt, i18n.language)}</span>
+                      {item.canRevert && (
+                        <button
+                          type="button"
+                          disabled={revert.isPending}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            revert.mutate(item.id);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2.5 py-1 text-xs font-bold text-ink hover:border-ink/40"
+                        >
+                          <ArrowUUpLeftIcon size={14} weight="bold" />
+                          {revert.isPending && revert.variables === item.id ? t("activity.reverting") : t("activity.revert")}
+                        </button>
+                      )}
+                      {isDeletedType && !item.canRevert && <span className="text-xs font-semibold text-muted">✓ {t("activity.reverted")}</span>}
+                    </div>
+                  </>
+                );
+
+                const rowTarget =
+                  item.data.loanId
+                    ? `/loans/${item.data.loanId}`
+                    : item.data.friendKey
+                      ? `/friends/${encodeURIComponent(item.data.friendKey)}`
+                      : item.tripId
+                        ? `/trips/${item.tripId}`
+                        : "/friends";
+
+                return (
+                  <li key={item.id}>
+                    {isDeleted ? (
+                      <div className="flex items-start gap-3 bg-canvas/40 px-4 py-3.5">{content}</div>
+                    ) : (
+                      <Link to={rowTarget} className="flex items-start gap-3 px-4 py-3.5 hover:bg-canvas/60">
+                        {content}
+                      </Link>
                     )}
-                  </span>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <span className="num text-xs text-muted">{formatTimestamp(item.createdAt, i18n.language)}</span>
-                    {item.canRevert && (
-                      <button
-                        type="button"
-                        disabled={revert.isPending}
-                        onClick={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          revert.mutate(item.id);
-                        }}
-                        className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2.5 py-1 text-xs font-bold text-ink hover:border-ink/40"
-                      >
-                        <ArrowUUpLeftIcon size={14} weight="bold" />
-                        {revert.isPending && revert.variables === item.id ? t("activity.reverting") : t("activity.revert")}
-                      </button>
-                    )}
-                    {isDeletedType && !item.canRevert && <span className="text-xs font-semibold text-muted">✓ {t("activity.reverted")}</span>}
-                  </div>
-                </>
-              );
-
-              const rowTarget =
-                item.data.loanId
-                  ? `/loans/${item.data.loanId}`
-                  : item.data.friendKey
-                    ? `/friends/${encodeURIComponent(item.data.friendKey)}`
-                    : item.tripId
-                      ? `/trips/${item.tripId}`
-                      : "/friends";
-
-              return (
-                <li key={item.id}>
-                  {isDeleted ? (
-                    <div className="flex items-start gap-3 bg-canvas/40 px-4 py-3.5">{content}</div>
-                  ) : (
-                    <Link to={rowTarget} className="flex items-start gap-3 px-4 py-3.5 hover:bg-canvas/60">
-                      {content}
-                    </Link>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        </Card>
+                  </li>
+                );
+              })}
+            </ul>
+          </Card>
+          {nextCursor !== null && (
+            <button
+              type="button"
+              disabled={loadingOlder}
+              onClick={() => void handleLoadOlder()}
+              className="mt-4 flex w-full items-center justify-center rounded-md border border-line bg-surface py-2.5 text-xs font-bold text-ink hover:border-ink/40 disabled:opacity-50"
+            >
+              {loadingOlder ? t("activity.loadingOlder") : t("activity.loadOlder")}
+            </button>
+          )}
+        </>
       )}
     </Screen>
   );

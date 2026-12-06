@@ -309,3 +309,44 @@ export function parsePaymentAlertText(raw: string, defaultCurrency = "INR"): Par
     ...(date ? { date } : {}),
   };
 }
+
+export interface ParsedBatchPaymentAlert extends ParsedPaymentAlert {
+  id: string;
+  rawLine: string;
+  date: string;
+}
+
+/**
+ * Splits multi-line pasted SMS alerts, WhatsApp forward logs, or GPay/PhonePe statement lines
+ * into deduplicated debit items ready for batch import.
+ */
+export function parseBatchPaymentAlerts(raw: string, defaultCurrency = "INR"): ParsedBatchPaymentAlert[] {
+  const blocks = raw
+    .split(/\r?\n(?:\s*\r?\n)?|(?=\b(?:INR|Rs\.?|₹)\s*\d[\d,]*(?:\.\d{1,2})?\s+(?:debited|paid|sent)\b)/gi)
+    .map((b) => b.replace(/\s+/g, " ").trim())
+    .filter((b) => b.length >= 6);
+
+  const fallbackDate = new Date().toISOString().slice(0, 10);
+  const seen = new Set<string>();
+  const results: ParsedBatchPaymentAlert[] = [];
+
+  for (const line of blocks) {
+    const parsed = parsePaymentAlertText(line, defaultCurrency);
+    if (!parsed) continue;
+    const date = parsed.date ?? fallbackDate;
+    const dedupKey = parsed.reference
+      ? `ref:${parsed.reference.toLowerCase()}`
+      : `sig:${date}:${parsed.currency}:${parsed.amountMinor}:${parsed.merchant.toLowerCase()}`;
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    results.push({
+      ...parsed,
+      id: `sms_${results.length + 1}_${Math.abs(dedupKey.split("").reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 0)).toString(36)}`,
+      date,
+      rawLine: line.slice(0, 180),
+    });
+  }
+
+  return results;
+}
+
