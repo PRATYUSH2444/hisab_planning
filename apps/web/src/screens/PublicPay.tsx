@@ -1,4 +1,4 @@
-import { ApiError, resolveApiUrl, usePublicLink, useSubmitPublicPayClaim } from "@hisab/api-client";
+import { ApiError, resolveApiUrl, uploadPayClaimProof, usePublicLink, useSubmitPublicPayClaim } from "@hisab/api-client";
 import type { PaymentMethod } from "@hisab/contracts";
 import { amountToText, formatMoney, minorDigits, parseAmount } from "@hisab/core";
 import {
@@ -9,6 +9,7 @@ import {
   CopyIcon,
   DeviceMobileIcon,
   WarningCircleIcon,
+  XIcon,
 } from "@phosphor-icons/react";
 import { QRCodeSVG } from "qrcode.react";
 import { useEffect, useRef, useState } from "react";
@@ -38,6 +39,15 @@ export default function PublicPay() {
   const [claimSent, setClaimSent] = useState(false);
   const [copiedUpi, setCopiedUpi] = useState(false);
   const [ocrBusy, setOcrBusy] = useState(false);
+  const [proofKey, setProofKey] = useState<string | null>(null);
+  const [proofPreviewUrl, setProofPreviewUrl] = useState<string | null>(null);
+  const [proofErr, setProofErr] = useState<Error | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (proofPreviewUrl) URL.revokeObjectURL(proofPreviewUrl);
+    };
+  }, [proofPreviewUrl]);
 
   // Prevent search engine indexing
   useEffect(() => {
@@ -71,11 +81,29 @@ export default function PublicPay() {
   }, [payData?.amountDueMinor, payData?.currency]);
 
   const handleScreenshot = async (file: File) => {
+    if (!token) return;
     setOcrBusy(true);
+    setProofErr(null);
+    const localUrl = URL.createObjectURL(file);
+    setProofPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return localUrl;
+    });
     try {
-      const hint = await extractPaymentScreenshotHint(file);
+      const [hint, uploaded] = await Promise.all([
+        extractPaymentScreenshotHint(file).catch(() => ({ amountText: null, reference: null })),
+        uploadPayClaimProof(token, file),
+      ]);
       if (hint.amountText) setAmountText(hint.amountText);
       if (hint.reference) setReference(hint.reference);
+      setProofKey(uploaded.key);
+    } catch (err) {
+      setProofKey(null);
+      setProofPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
+      setProofErr(err instanceof Error ? err : new Error(t("errors.generic")));
     } finally {
       setOcrBusy(false);
     }
@@ -255,6 +283,34 @@ export default function PublicPay() {
                 </div>
                 <p className="text-[11px] text-muted">{t("publicPay.scanHint")}</p>
 
+                {proofPreviewUrl && proofKey && (
+                  <div className="flex items-center gap-3 rounded-md border border-owed-300/50 bg-owed-50/70 p-2.5">
+                    <img src={proofPreviewUrl} alt="Payment proof" className="size-12 shrink-0 rounded border border-line object-cover" />
+                    <div className="min-w-0 flex-1">
+                      <p className="flex items-center gap-1 text-xs font-bold text-owed-700">
+                        <CheckCircleIcon size={14} weight="fill" />
+                        {t("publicPay.proofAttached")}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProofKey(null);
+                          setProofPreviewUrl((prev) => {
+                            if (prev) URL.revokeObjectURL(prev);
+                            return null;
+                          });
+                        }}
+                        className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-semibold text-muted hover:text-owe-600"
+                      >
+                        <XIcon size={11} weight="bold" />
+                        {t("publicPay.proofRemove")}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <ErrorNote error={proofErr} />
+
                 <input
                   inputMode={minorDigits(currency) > 0 ? "decimal" : "numeric"}
                   value={amountText}
@@ -297,7 +353,7 @@ export default function PublicPay() {
 
                 <ErrorNote error={submitClaim.error} />
                 <PrimaryButton
-                  disabled={!parsedAmount || submitClaim.isPending}
+                  disabled={!parsedAmount || submitClaim.isPending || ocrBusy}
                   onClick={() =>
                     submitClaim.mutate(
                       {
@@ -306,6 +362,7 @@ export default function PublicPay() {
                         reference: reference.trim() || null,
                         note: note.trim() || null,
                         payerName: payData.payerName,
+                        proofKey,
                       },
                       { onSuccess: () => setClaimSent(true) },
                     )

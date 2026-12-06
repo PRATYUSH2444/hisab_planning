@@ -15,7 +15,7 @@ import {
   sha256,
   type ServiceEnv,
 } from "@hisab/service-kit";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, ne, sql } from "drizzle-orm";
 import { Hono, type Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { createRemoteJWKSet, jwtVerify } from "jose";
@@ -46,6 +46,7 @@ export function toUser(row: typeof users.$inferSelect): User {
     notifyExpense: row.notifyExpense,
     notifyPayment: row.notifyPayment,
     hasSeenTour: Boolean(row.hasSeenTour),
+    hasPassword: Boolean(row.passwordHash),
   };
 }
 
@@ -442,6 +443,106 @@ export function createAuthApp() {
     const user = await findOrCreateUser({ email: address, name: nameFromEmail(address), lang: langOf(body.lang) });
     const token = await startSession(c, user.id);
     return c.json({ ...toUser(user), token });
+  });
+
+  app.post("/auth/password/reset", async (c) => {
+    await checkAuthRateLimit(c, "pw_reset", 10);
+    const body = await readRawJson(c);
+    if (typeof body.email !== "string" || typeof body.code !== "string" || typeof body.newPassword !== "string") {
+      throw new ApiError(400, "invalid_input");
+    }
+    const address = body.email.trim().toLowerCase();
+    const code = body.code.trim();
+    const newPassword = body.newPassword;
+    if (!address || !code) throw new ApiError(400, "invalid_input");
+    if (newPassword.length < 8 || newPassword.length > 128) throw new ApiError(400, "password_too_short");
+
+    const db = await getDb();
+    const otpRow = (await db.select().from(emailOtps).where(eq(emailOtps.email, address)))[0];
+    if (!otpRow || otpRow.expiresAt < Date.now()) throw new ApiError(400, "code_expired");
+    if (otpRow.attempts >= CODE_MAX_ATTEMPTS) throw new ApiError(400, "code_too_many_attempts");
+    if (otpRow.codeHash !== (await sha256(`${address}:${code}`))) {
+      await db.update(emailOtps).set({ attempts: otpRow.attempts + 1 }).where(eq(emailOtps.email, address));
+      throw new ApiError(400, "code_wrong");
+    }
+
+    const user = (await db.select().from(users).where(eq(users.email, address)))[0];
+    if (!user || user.email.startsWith("deleted.")) throw new ApiError(404, "not_found");
+
+    const nextHash = hashPassword(newPassword);
+    await db.transaction(async (tx) => {
+      await tx.delete(emailOtps).where(eq(emailOtps.email, address));
+      await tx.update(users).set({ passwordHash: nextHash }).where(eq(users.id, user.id));
+      await tx.delete(sessions).where(eq(sessions.userId, user.id));
+    });
+
+    await claimOpenSeats(db, user);
+    const token = await startSession(c, user.id);
+    return c.json({ ...toUser({ ...user, passwordHash: nextHash }), token });
+  });
+
+  app.post("/auth/password/change", async (c) => {
+    const userId = requireUserId(c);
+    await checkAuthRateLimit(c, "pw_change", 12);
+    const body = await readRawJson(c);
+    if (typeof body.newPassword !== "string") throw new ApiError(400, "invalid_input");
+    const newPassword = body.newPassword;
+    if (newPassword.length < 8 || newPassword.length > 128) throw new ApiError(400, "password_too_short");
+
+    const db = await getDb();
+    const user = (await db.select().from(users).where(eq(users.id, userId)))[0];
+    if (!user) throw new ApiError(401, "not_signed_in");
+
+    if (user.passwordHash) {
+      if (typeof body.currentPassword !== "string" || !verifyPassword(body.currentPassword, user.passwordHash)) {
+        throw new ApiError(401, "invalid_credentials");
+      }
+    }
+
+    const rawTok = c.req.header("authorization")?.replace(/^Bearer\s+/i, "").trim() || getCookie(c, COOKIE);
+    const curHash = rawTok ? await sha256(rawTok) : null;
+    const nextHash = hashPassword(newPassword);
+    await db.transaction(async (tx) => {
+      await tx.update(users).set({ passwordHash: nextHash }).where(eq(users.id, userId));
+      if (body.signOutOthers === true && curHash) {
+        await tx.delete(sessions).where(and(eq(sessions.userId, userId), ne(sessions.id, curHash)));
+      }
+    });
+    return c.json({ ok: true, hasPassword: true });
+  });
+
+  app.get("/auth/sessions", async (c) => {
+    const userId = requireUserId(c);
+    const rawTok = c.req.header("authorization")?.replace(/^Bearer\s+/i, "").trim() || getCookie(c, COOKIE);
+    const curHash = rawTok ? await sha256(rawTok) : null;
+    const db = await getDb();
+    const now = Date.now();
+    const rows = await db
+      .select({ id: sessions.id, createdAt: sessions.createdAt, expiresAt: sessions.expiresAt })
+      .from(sessions)
+      .where(and(eq(sessions.userId, userId), gt(sessions.expiresAt, now)))
+      .orderBy(desc(sessions.createdAt));
+    return c.json({
+      count: rows.length,
+      sessions: rows.map((r) => ({
+        createdAt: r.createdAt,
+        expiresAt: r.expiresAt,
+        isCurrent: Boolean(curHash && r.id === curHash),
+      })),
+    });
+  });
+
+  app.post("/auth/sessions/revoke-others", async (c) => {
+    const userId = requireUserId(c);
+    const rawTok = c.req.header("authorization")?.replace(/^Bearer\s+/i, "").trim() || getCookie(c, COOKIE);
+    if (!rawTok) throw new ApiError(400, "invalid_session");
+    const curHash = await sha256(rawTok);
+    const db = await getDb();
+    const deleted = await db
+      .delete(sessions)
+      .where(and(eq(sessions.userId, userId), ne(sessions.id, curHash)))
+      .returning();
+    return c.json({ ok: true, revokedCount: deleted.length });
   });
 
   app.post("/auth/logout", async (c) => {

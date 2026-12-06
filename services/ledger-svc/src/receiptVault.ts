@@ -6,12 +6,13 @@ import {
   dishClaimSessions,
   expenses,
   getDb,
+  payClaims,
   receiptBlobs,
   tripMembers,
   users,
 } from "@hisab/db";
 import { ApiError } from "@hisab/service-kit";
-import { and, eq, inArray, isNotNull, isNull, lt } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, lt, or } from "drizzle-orm";
 
 const ALLOWED_RECEIPT_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const MAX_RECEIPT_BYTES = 10 * 1024 * 1024;
@@ -137,6 +138,7 @@ export async function putReceiptBlob(params: {
   contentType: string;
   bytes: Uint8Array;
   uploadedBy: string;
+  skipDedup?: boolean;
 }): Promise<{ r2Key: string }> {
   const mime = params.contentType.split(";")[0]?.trim().toLowerCase() ?? "image/jpeg";
   if (!ALLOWED_RECEIPT_TYPES.has(mime)) {
@@ -149,22 +151,24 @@ export async function putReceiptBlob(params: {
   const contentHash = sha256Hex(params.bytes);
   const db = await getDb();
 
-  // Content-hash deduplication per uploader
-  const existing = (
-    await db
-      .select({ key: receiptBlobs.key })
-      .from(receiptBlobs)
-      .where(
-        and(
-          eq(receiptBlobs.uploadedBy, params.uploadedBy),
-          eq(receiptBlobs.sha256, contentHash),
-          isNull(receiptBlobs.deletedAt),
-        ),
-      )
-      .limit(1)
-  )[0];
-  if (existing) {
-    return { r2Key: existing.key };
+  // Content-hash deduplication per uploader (disabled for public pay-claim proof isolation)
+  if (!params.skipDedup) {
+    const existing = (
+      await db
+        .select({ key: receiptBlobs.key })
+        .from(receiptBlobs)
+        .where(
+          and(
+            eq(receiptBlobs.uploadedBy, params.uploadedBy),
+            eq(receiptBlobs.sha256, contentHash),
+            isNull(receiptBlobs.deletedAt),
+          ),
+        )
+        .limit(1)
+    )[0];
+    if (existing) {
+      return { r2Key: existing.key };
+    }
   }
 
   let storageProvider: "postgres" | "vercel_blob" | "r2" = "postgres";
@@ -285,17 +289,22 @@ export async function userCanAccessReceipt(key: string, userId: string): Promise
   if (!blob) return false;
   if (blob.uploadedBy === userId) return true;
 
-  const [linkedExp, linkedDish, linkedCol, qrUsers] = await Promise.all([
+  const [linkedExp, linkedDish, linkedCol, linkedClaim, qrUsers] = await Promise.all([
     db.select({ tripId: expenses.tripId }).from(expenses).where(and(eq(expenses.receiptKey, key), isNull(expenses.deletedAt))),
     db.select({ tripId: dishClaimSessions.tripId }).from(dishClaimSessions).where(eq(dishClaimSessions.receiptKey, key)),
     db
       .select({ collectionId: collectionContributions.collectionId })
       .from(collectionContributions)
       .where(and(eq(collectionContributions.receiptKey, key), isNull(collectionContributions.deletedAt))),
+    db
+      .select({ id: payClaims.id })
+      .from(payClaims)
+      .where(and(eq(payClaims.proofKey, key), or(eq(payClaims.toUserId, userId), eq(payClaims.fromUserId, userId))))
+      .limit(1),
     db.select({ id: users.id }).from(users).where(eq(users.paymentQrKey, key)).limit(1),
   ]);
 
-  if (qrUsers.length > 0) return true;
+  if (qrUsers.length > 0 || linkedClaim.length > 0) return true;
 
   const tripIdsNeeded = [...new Set([...linkedExp.map((e) => e.tripId), ...linkedDish.map((d) => d.tripId)])];
   if (tripIdsNeeded.length > 0) {
@@ -430,18 +439,19 @@ export async function purgeOrphanedReceipts(maxAgeMs = ORPHAN_SWEEP_MS): Promise
   if (candidates.length === 0) return 0;
 
   const keys = candidates.map((c) => c.key);
-  const [expRefs, colRefs, dishRefs, qrRefs] = await Promise.all([
+  const [expRefs, colRefs, dishRefs, claimRefs, qrRefs] = await Promise.all([
     db.select({ key: expenses.receiptKey }).from(expenses).where(inArray(expenses.receiptKey, keys)),
     db
       .select({ key: collectionContributions.receiptKey })
       .from(collectionContributions)
       .where(inArray(collectionContributions.receiptKey, keys)),
     db.select({ key: dishClaimSessions.receiptKey }).from(dishClaimSessions).where(inArray(dishClaimSessions.receiptKey, keys)),
+    db.select({ key: payClaims.proofKey }).from(payClaims).where(inArray(payClaims.proofKey, keys)),
     db.select({ key: users.paymentQrKey }).from(users).where(inArray(users.paymentQrKey, keys)),
   ]);
 
   const activeSet = new Set(
-    [...expRefs, ...colRefs, ...dishRefs, ...qrRefs].map((r) => r.key).filter((k): k is string => Boolean(k)),
+    [...expRefs, ...colRefs, ...dishRefs, ...claimRefs, ...qrRefs].map((r) => r.key).filter((k): k is string => Boolean(k)),
   );
   let swept = 0;
   for (const c of candidates) {

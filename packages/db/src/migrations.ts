@@ -25,5 +25,10 @@ export const MIGRATIONS: readonly MigrationEntry[] = [
     "id": "0004_direct_splits",
     "checksum": "07e10cac6d619e46c7c0fee1ab4d7fdef8bcd2b719cb473b603e038eb064cffe",
     "sql": "-- Direct Splits (\"No Group Required\") Flag on Trips Ledger Containers (Migration 0004)\nALTER TABLE trips\n  ADD COLUMN IF NOT EXISTS is_direct BOOLEAN NOT NULL DEFAULT false;\n\nCREATE INDEX IF NOT EXISTS trips_is_direct_idx ON trips(is_direct) WHERE deleted_at IS NULL;\n"
+  },
+  {
+    "id": "0005_pay_claim_proof",
+    "checksum": "1e192478c5dcd9feb48a03d6f29dc2476888c6f9db25708feb982fc5d6882875",
+    "sql": "-- Payment Proof Receipt Key on Pay Claims (Migration 0005)\nALTER TABLE pay_claims\n  ADD COLUMN IF NOT EXISTS proof_key TEXT REFERENCES receipt_blobs(key) ON DELETE SET NULL;\n\nCREATE INDEX IF NOT EXISTS pay_claims_proof_idx\n  ON pay_claims(proof_key)\n  WHERE proof_key IS NOT NULL;\n"
   }
 ];

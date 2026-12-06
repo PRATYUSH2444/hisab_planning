@@ -431,6 +431,7 @@ export const payClaims = pgTable(
     claimType: text("claim_type").$type<"pay" | "chillar_maaf">().notNull().default("pay"),
     reference: text("reference"),
     status: text("status").notNull().default("pending"),
+    proofKey: text("proof_key").references(() => receiptBlobs.key, { onDelete: "set null" }),
     settlementIds: jsonb("settlement_ids").$type<string[]>(),
     note: text("note"),
     createdAt: bigint("created_at", { mode: "number" }).notNull(),
@@ -448,6 +449,9 @@ export const payClaims = pgTable(
     index("pay_claims_resolved_by_idx")
       .on(t.resolvedBy)
       .where(sql`${t.resolvedBy} IS NOT NULL`),
+    index("pay_claims_proof_idx")
+      .on(t.proofKey)
+      .where(sql`${t.proofKey} IS NOT NULL`),
   ],
 );
 

@@ -2,6 +2,7 @@ import {
   ApiError,
   api,
   downloadPeopleStatement,
+  fetchSignedReceiptUrl,
   getQueuedQuickTabs,
   subscribeOfflineQuickTabs,
   useAcceptFriendRequest,
@@ -46,6 +47,7 @@ import {
   PushPinIcon,
   PushPinSlashIcon,
   QrCodeIcon,
+  ReceiptIcon,
   ShareNetworkIcon,
   SparkleIcon,
   TrashIcon,
@@ -75,6 +77,7 @@ import {
   LoadError,
   MilestoneConfetti,
   OverflowMenu,
+  Sheet,
   showSnackbar,
   type OverflowAction,
 } from "../components/feedback";
@@ -134,6 +137,9 @@ export function FriendDetail() {
   const [actionItem, setActionItem] = useState<PeopleActivityItem | null>(null);
   const [removeConfirmOpen, setRemoveConfirmOpen] = useState(false);
   const [settledMilestone, setSettledMilestone] = useState(false);
+  const [proofOpen, setProofOpen] = useState(false);
+  const [proofUrl, setProofUrl] = useState<string | null>(null);
+  const [proofLoading, setProofLoading] = useState(false);
 
   const payLongPressRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const payLongPressedRef = useRef(false);
@@ -840,6 +846,28 @@ export function FriendDetail() {
                     {t(`settle.methods.${claim.method}`)}
                     {claim.reference ? ` · ${claim.reference}` : ""}
                   </p>
+                  {claim.proofKey && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setProofOpen(true);
+                        setProofLoading(true);
+                        setProofUrl(null);
+                        try {
+                          const signed = await fetchSignedReceiptUrl(claim.proofKey!);
+                          setProofUrl(signed.url);
+                        } catch {
+                          setProofUrl(null);
+                        } finally {
+                          setProofLoading(false);
+                        }
+                      }}
+                      className="mt-2 inline-flex items-center gap-1.5 rounded-md border border-line bg-canvas px-2.5 py-1 text-xs font-bold text-ink hover:border-ink/40"
+                    >
+                      <ReceiptIcon size={14} weight="duotone" className="text-saffron-700" />
+                      {t("publicPay.viewProof")}
+                    </button>
+                  )}
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <Button
@@ -1330,6 +1358,24 @@ export function FriendDetail() {
         onLogNew={() => setChaiOpen(true)}
         onEditTab={(qt) => setEditQuickTab(qt)}
       />
+
+      <Sheet open={proofOpen} onClose={() => setProofOpen(false)} label={t("publicPay.viewProof")}>
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-lg font-extrabold text-ink">{t("publicPay.viewProof")}</h2>
+            <IconButton ariaLabel={t("common.close")} variant="ghost" onClick={() => setProofOpen(false)}>
+              <XIcon size={18} weight="bold" />
+            </IconButton>
+          </div>
+          {proofLoading ? (
+            <div className="py-12 text-center text-xs font-medium text-muted">{t("common.loading")}</div>
+          ) : proofUrl ? (
+            <img src={proofUrl} alt="Payment proof" className="max-h-[65dvh] w-full rounded-md border border-line object-contain bg-canvas" />
+          ) : (
+            <p className="py-8 text-center text-xs text-muted">{t("errors.load")}</p>
+          )}
+        </div>
+      </Sheet>
     </Screen>
   );
 }

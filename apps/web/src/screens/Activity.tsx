@@ -1,6 +1,6 @@
 import { useActivity, useRevertActivity, useUser } from "@hisab/api-client";
 import type { ActivityItem } from "@hisab/contracts";
-import { ArrowUUpLeftIcon, ArrowsLeftRightIcon, ReceiptIcon, TrashIcon, UsersThreeIcon, type Icon } from "@phosphor-icons/react";
+import { ArrowUUpLeftIcon, ArrowsLeftRightIcon, CoffeeIcon, HandCoinsIcon, ReceiptIcon, TrashIcon, UsersThreeIcon, type Icon } from "@phosphor-icons/react";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
@@ -48,6 +48,26 @@ function useDescribe() {
       case "payment_deleted":
         text = t("activity.payment_deleted", { who, amount, group });
         break;
+      case "quick_tab_added":
+        text = t("activity.quick_tab_added", { who, what });
+        break;
+      case "loan_added":
+        text = t("activity.loan_added", {
+          from: firstName(d.fromName ?? ""),
+          to: firstName(d.toName ?? ""),
+          what: amount,
+        });
+        break;
+      case "loan_repaid":
+        text = t("activity.loan_repaid", {
+          from: firstName(d.fromName ?? ""),
+          to: firstName(d.toName ?? ""),
+          amount,
+        });
+        break;
+      case "friend_settled":
+        text = t("activity.friend_settled", { what: d.description ?? "" });
+        break;
       default:
         text = t(`activity.${item.type}`, { who, what, group });
     }
@@ -62,7 +82,9 @@ function useDescribe() {
 }
 
 function iconFor(type: ActivityItem["type"]): { Glyph: Icon; tone: string } {
-  if (type.startsWith("payment")) return { Glyph: ArrowsLeftRightIcon, tone: "border border-owed-300/30 bg-owed-50 text-owed-700" };
+  if (type === "quick_tab_added") return { Glyph: CoffeeIcon, tone: "border border-saffron-400/40 bg-saffron-100/60 text-saffron-700" };
+  if (type === "loan_added" || type === "loan_repaid") return { Glyph: HandCoinsIcon, tone: "border border-line bg-canvas text-ink" };
+  if (type === "friend_settled" || type.startsWith("payment")) return { Glyph: ArrowsLeftRightIcon, tone: "border border-owed-300/30 bg-owed-50 text-owed-700" };
   if (type.startsWith("expense")) return { Glyph: ReceiptIcon, tone: "border border-line bg-canvas text-ink" };
   if (type === "group_deleted") return { Glyph: TrashIcon, tone: "border border-owe-300/30 bg-owe-50 text-owe-600" };
   return { Glyph: UsersThreeIcon, tone: "border border-line bg-canvas text-ink" };
@@ -73,15 +95,24 @@ export function Activity() {
   const activity = useActivity();
   const describe = useDescribe();
   const revert = useRevertActivity();
-  const [filter, setFilter] = useState<"all" | "expense" | "payment" | "group">("all");
+  const [filter, setFilter] = useState<"all" | "everyday" | "expense" | "payment" | "group">("all");
 
   const filtered = useMemo(() => {
     const rows = activity.data ?? [];
     if (filter === "all") return rows;
     return rows.filter((item) => {
-      if (filter === "expense") return item.type.startsWith("expense");
-      if (filter === "payment") return item.type.startsWith("payment");
-      return item.type.startsWith("group") || item.type.startsWith("member") || item.type === "itinerary_added";
+      if (filter === "everyday") {
+        return (
+          Boolean(item.isDirect) ||
+          item.type === "quick_tab_added" ||
+          item.type === "loan_added" ||
+          item.type === "loan_repaid" ||
+          item.type === "friend_settled"
+        );
+      }
+      if (filter === "expense") return item.type.startsWith("expense") || item.type === "quick_tab_added";
+      if (filter === "payment") return item.type.startsWith("payment") || item.type === "loan_repaid" || item.type === "friend_settled";
+      return !item.isDirect && (item.type.startsWith("group") || item.type.startsWith("member") || item.type === "itinerary_added");
     });
   }, [activity.data, filter]);
 
@@ -92,6 +123,7 @@ export function Activity() {
         {(
           [
             ["all", t("activity.filterAll")],
+            ["everyday", t("activity.filterEveryday")],
             ["expense", t("activity.filterExpenses")],
             ["payment", t("activity.filterPayments")],
             ["group", t("activity.filterGroups")],
@@ -161,12 +193,21 @@ export function Activity() {
                 </>
               );
 
+              const rowTarget =
+                item.data.loanId
+                  ? `/loans/${item.data.loanId}`
+                  : item.data.friendKey
+                    ? `/friends/${encodeURIComponent(item.data.friendKey)}`
+                    : item.tripId
+                      ? `/trips/${item.tripId}`
+                      : "/friends";
+
               return (
                 <li key={item.id}>
                   {isDeleted ? (
                     <div className="flex items-start gap-3 bg-canvas/40 px-4 py-3.5">{content}</div>
                   ) : (
-                    <Link to={`/trips/${item.tripId}`} className="flex items-start gap-3 px-4 py-3.5 hover:bg-canvas/60">
+                    <Link to={rowTarget} className="flex items-start gap-3 px-4 py-3.5 hover:bg-canvas/60">
                       {content}
                     </Link>
                   )}

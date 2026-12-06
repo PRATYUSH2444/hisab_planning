@@ -36,9 +36,9 @@ export function QuickAddSheet({
     navigate(to);
   };
 
-  const expenseTarget = tripId ? `/trips/${tripId}/expenses/new` : "/expense/new";
-  const scanTarget = tripId ? `/trips/${tripId}/expenses/new?scan=1` : "/expense/new?scan=1";
-  const pasteTarget = tripId ? `/trips/${tripId}/expenses/new?paste=1` : "/expense/new?paste=1";
+  const expenseTarget = tripId ? `/trips/${tripId}/expenses/new` : "/expense/new?tab=friend";
+  const scanTarget = tripId ? `/trips/${tripId}/expenses/new?scan=1` : "/expense/new?tab=friend&scan=1";
+  const pasteTarget = tripId ? `/trips/${tripId}/expenses/new?paste=1` : "/expense/new?tab=friend&paste=1";
 
   const primaryActions = [
     {

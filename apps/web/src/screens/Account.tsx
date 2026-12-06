@@ -2,12 +2,15 @@ import {
   downloadAccountExport,
   downloadMySpendCsv,
   uploadReceipt,
+  useAuthSessions,
+  useChangePassword,
   useCleanupPublicLinks,
   useConfig,
   useDeleteMe,
   useImportSplitwise,
   useMySpend,
   usePublicLinks,
+  useRevokeOtherSessions,
   useRevokePublicLink,
   useSignOut,
   useUpdateMe,
@@ -23,11 +26,15 @@ import {
   CoffeeIcon,
   CopyIcon,
   DownloadSimpleIcon,
+  EyeIcon,
+  EyeSlashIcon,
   LinkSimpleIcon,
+  LockKeyIcon,
   PencilSimpleIcon,
   PulseIcon,
   QrCodeIcon,
   ReceiptIcon,
+  ShieldCheckIcon,
   SignOutIcon,
   SparkleIcon,
   TrashIcon,
@@ -68,6 +75,9 @@ export function Account() {
   const cleanupLinks = useCleanupPublicLinks();
   const mySpend = useMySpend(me.currency);
   const importSplitwise = useImportSplitwise();
+  const authSessions = useAuthSessions();
+  const changePassword = useChangePassword();
+  const revokeOtherSessions = useRevokeOtherSessions();
   const qrFileRef = useRef<HTMLInputElement>(null);
   const qrUrlQuery = useUserQrUrl(me.id, Boolean(me.paymentQrKey));
   const [isEditingName, setIsEditingName] = useState(false);
@@ -91,6 +101,11 @@ export function Account() {
   const [exportOpen, setExportOpen] = useState(false);
   const [exportBusy, setExportBusy] = useState<"csv" | "json" | null>(null);
   const [exportErr, setExportErr] = useState<Error | null>(null);
+  const [pwOpen, setPwOpen] = useState(false);
+  const [curPw, setCurPw] = useState("");
+  const [newPw, setNewPw] = useState("");
+  const [showPw, setShowPw] = useState(false);
+  const [signOutOthers, setSignOutOthers] = useState(true);
   const [pushBusy, setPushBusy] = useState(false);
   const [pushActive, setPushActive] = useState(false);
   const [pushNote, setPushNote] = useState<string | null>(null);
@@ -613,6 +628,63 @@ export function Account() {
         </button>
       </Card>
 
+      <SectionTitle>{t("finalSpec.accountExtra.securityTitle")}</SectionTitle>
+      <Card className="divide-y divide-line overflow-hidden">
+        <button
+          type="button"
+          onClick={() => {
+            setCurPw("");
+            setNewPw("");
+            setShowPw(false);
+            changePassword.reset();
+            setPwOpen(true);
+          }}
+          className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left transition hover:bg-canvas/60"
+        >
+          <span className="flex min-w-0 flex-1 items-center gap-3">
+            <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-line bg-canvas text-ink">
+              <LockKeyIcon size={18} weight="duotone" />
+            </span>
+            <span className="min-w-0">
+              <span className="block font-bold text-ink">
+                {me.hasPassword ? t("finalSpec.accountExtra.changePasswordTitle") : t("finalSpec.accountExtra.setPasswordTitle")}
+              </span>
+              <span className="block text-xs text-muted">{t("finalSpec.accountExtra.changePasswordDesc")}</span>
+            </span>
+          </span>
+          <CaretRightIcon size={16} className="shrink-0 text-muted" />
+        </button>
+        <div className="flex items-center justify-between gap-3 px-4 py-3.5">
+          <div className="flex min-w-0 flex-1 items-center gap-3">
+            <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-line bg-canvas text-owed-700">
+              <ShieldCheckIcon size={18} weight="duotone" />
+            </span>
+            <div className="min-w-0">
+              <p className="font-bold text-ink">{t("finalSpec.accountExtra.sessionsTitle")}</p>
+              <p className="text-xs text-muted">
+                {(authSessions.data?.count ?? 1) <= 1
+                  ? t("finalSpec.accountExtra.sessionsOne")
+                  : t("finalSpec.accountExtra.sessionsMulti", { count: authSessions.data?.count ?? 1 })}
+              </p>
+            </div>
+          </div>
+          {(authSessions.data?.count ?? 1) > 1 && (
+            <button
+              type="button"
+              disabled={revokeOtherSessions.isPending}
+              onClick={() =>
+                revokeOtherSessions.mutate(undefined, {
+                  onSuccess: (res) => showSnackbar({ message: t("finalSpec.accountExtra.revokedDone", { count: res.revokedCount }) }),
+                })
+              }
+              className="shrink-0 rounded-md border border-line bg-canvas px-3 py-1.5 text-xs font-bold text-ink transition hover:border-ink/40"
+            >
+              {t("finalSpec.accountExtra.revokeOthersBtn")}
+            </button>
+          )}
+        </div>
+      </Card>
+
       <SectionTitle>{t("finalSpec.accountExtra.dataAndHelpTitle")}</SectionTitle>
       <Card className="divide-y divide-line overflow-hidden">
         <button
@@ -698,6 +770,89 @@ export function Account() {
         title={t("finalSpec.accountExtra.deleteAccountConfirm")}
         onConfirm={() => deleteMe.mutate()}
       />
+
+      <Sheet open={pwOpen} onClose={() => setPwOpen(false)} label={t("finalSpec.accountExtra.changePasswordTitle")}>
+        <form
+          onSubmit={(e: FormEvent) => {
+            e.preventDefault();
+            if (newPw.length < 8) return;
+            changePassword.mutate(
+              {
+                ...(me.hasPassword ? { currentPassword: curPw } : {}),
+                newPassword: newPw,
+                signOutOthers,
+              },
+              {
+                onSuccess: () => {
+                  setPwOpen(false);
+                  showSnackbar({ message: t("finalSpec.accountExtra.passwordUpdated") });
+                },
+              },
+            );
+          }}
+          className="space-y-4"
+        >
+          <div className="flex items-center justify-between">
+            <h2 className="text-lg font-extrabold text-ink">
+              {me.hasPassword ? t("finalSpec.accountExtra.changePasswordTitle") : t("finalSpec.accountExtra.setPasswordTitle")}
+            </h2>
+            <IconButton ariaLabel={t("common.close")} variant="ghost" onClick={() => setPwOpen(false)}>
+              <XIcon size={18} weight="bold" />
+            </IconButton>
+          </div>
+          {me.hasPassword && (
+            <Field label={t("finalSpec.accountExtra.currentPasswordLabel")} htmlFor="cur-pw">
+              <input
+                id="cur-pw"
+                type={showPw ? "text" : "password"}
+                required
+                autoComplete="current-password"
+                value={curPw}
+                onChange={(e) => setCurPw(e.target.value)}
+                className={inputClass}
+              />
+            </Field>
+          )}
+          <Field label={t("finalSpec.accountExtra.newPasswordLabel")} htmlFor="new-pw">
+            <div className="relative">
+              <input
+                id="new-pw"
+                type={showPw ? "text" : "password"}
+                required
+                minLength={8}
+                maxLength={128}
+                autoComplete="new-password"
+                value={newPw}
+                onChange={(e) => setNewPw(e.target.value)}
+                placeholder={t("login.passwordPlaceholder")}
+                className={cn(inputClass, "pr-11")}
+              />
+              <button
+                type="button"
+                onClick={() => setShowPw((v) => !v)}
+                aria-label={showPw ? t("login.hidePassword") : t("login.showPassword")}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-muted hover:text-ink"
+              >
+                {showPw ? <EyeSlashIcon size={18} weight="bold" /> : <EyeIcon size={18} weight="bold" />}
+              </button>
+            </div>
+          </Field>
+          <label className="flex items-center gap-2.5 text-xs font-medium text-muted">
+            <input
+              type="checkbox"
+              checked={signOutOthers}
+              onChange={(e) => setSignOutOthers(e.target.checked)}
+              className="size-4 rounded border-line"
+            />
+            {t("finalSpec.accountExtra.signOutOthersCheckbox")}
+          </label>
+          <ErrorNote error={changePassword.error} />
+          <PrimaryButton type="submit" disabled={changePassword.isPending || newPw.length < 8 || (me.hasPassword && !curPw)}>
+            <CheckIcon size={16} weight="bold" />
+            {t("common.save")}
+          </PrimaryButton>
+        </form>
+      </Sheet>
 
       <Sheet open={exportOpen} onClose={() => setExportOpen(false)} label={t("finalSpec.accountExtra.exportDataTitle")}>
         <div className="space-y-4">

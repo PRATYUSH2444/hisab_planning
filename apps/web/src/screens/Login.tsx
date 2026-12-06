@@ -171,7 +171,7 @@ function CodeInput({ value, onChange }: { value: string; onChange: (v: string) =
   );
 }
 
-type AuthFlow = "login" | "register" | "otp";
+type AuthFlow = "login" | "register" | "otp" | "reset";
 
 export function Login() {
   const { t, i18n } = useTranslation();
@@ -240,6 +240,12 @@ export function Login() {
     onSuccess: signedIn,
   });
 
+  const resetPassword = useMutation({
+    mutationFn: () =>
+      api<User & { token?: string }>("POST", "/auth/password/reset", { email, code, newPassword: password, lang }),
+    onSuccess: signedIn,
+  });
+
   const demoLogin = useMutation({
     mutationFn: () => api<User & { token?: string }>("POST", "/auth/demo", { lang }),
     onSuccess: signedIn,
@@ -258,6 +264,7 @@ export function Login() {
     passwordRegister.reset();
     startOtp.reset();
     verifyOtp.reset();
+    resetPassword.reset();
     demoLogin.reset();
   };
 
@@ -353,7 +360,7 @@ export function Login() {
             </div>
           )}
 
-          {flow !== "otp" ? (
+          {flow !== "otp" && flow !== "reset" ? (
             <div className="space-y-4">
               {config.data?.googleClientId && (
                 <>
@@ -403,10 +410,21 @@ export function Login() {
                   </div>
 
                   <div>
-                    <label htmlFor="login-password" className="mb-1.5 flex items-center gap-1.5 px-0.5 text-[11px] font-bold uppercase tracking-wider text-muted">
-                      <LockKeyIcon size={13} weight="bold" />
-                      {t("login.passwordLabel")}
-                    </label>
+                    <div className="mb-1.5 flex items-center justify-between px-0.5">
+                      <label htmlFor="login-password" className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-muted">
+                        <LockKeyIcon size={13} weight="bold" />
+                        {t("login.passwordLabel")}
+                      </label>
+                      {emailOtpEnabled && (
+                        <button
+                          type="button"
+                          onClick={() => switchFlow("reset")}
+                          className="text-[11px] font-bold text-saffron-700 hover:underline"
+                        >
+                          {t("login.forgotPassword")}
+                        </button>
+                      )}
+                    </div>
                     <div className="relative">
                       <input
                         id="login-password"
@@ -530,8 +548,14 @@ export function Login() {
                 className="-ml-1 inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-xs font-bold text-ink hover:bg-canvas"
               >
                 <ArrowLeftIcon size={15} weight="bold" />
-                {t("login.usePassword")}
+                {t("login.backToSignIn")}
               </button>
+
+              {flow === "reset" && (
+                <div>
+                  <h2 className="text-lg font-extrabold tracking-tight text-ink">{t("login.resetTitle")}</h2>
+                </div>
+              )}
 
               <div>
                 <label htmlFor="otp-email" className="mb-1.5 flex items-center gap-1.5 px-0.5 text-[11px] font-bold uppercase tracking-wider text-muted">
@@ -554,8 +578,77 @@ export function Login() {
 
               <PrimaryButton type="submit" disabled={startOtp.isPending || !email.trim()}>
                 <EnvelopeSimpleIcon size={17} weight="bold" />
-                {t("login.sendCode")}
+                {flow === "reset" ? t("login.resetSendCode") : t("login.sendCode")}
               </PrimaryButton>
+            </form>
+          ) : flow === "reset" ? (
+            <form onSubmit={submit(() => resetPassword.mutate())} className="space-y-4">
+              <button
+                type="button"
+                onClick={() => {
+                  setOtpStep("email");
+                  resetPassword.reset();
+                }}
+                className="-ml-1 inline-flex items-center gap-1 rounded-md px-1 py-1 text-sm font-semibold text-ink hover:bg-canvas"
+              >
+                <ArrowLeftIcon size={16} weight="bold" />
+                {t("login.changeEmail")}
+              </button>
+              <div>
+                <h2 className="text-xl font-bold">{t("login.resetTitle")}</h2>
+                <p className="mt-1 text-sm text-muted">{devCode ? t("login.devCode") : t("login.codeSent", { email })}</p>
+              </div>
+              <CodeInput value={code} onChange={setCode} />
+              <div>
+                <label htmlFor="reset-password" className="mb-1.5 flex items-center gap-1.5 px-0.5 text-[11px] font-bold uppercase tracking-wider text-muted">
+                  <LockKeyIcon size={13} weight="bold" />
+                  {t("login.newPasswordLabel")}
+                </label>
+                <div className="relative">
+                  <input
+                    id="reset-password"
+                    type={showPassword ? "text" : "password"}
+                    required
+                    minLength={8}
+                    maxLength={128}
+                    autoComplete="new-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder={t("login.passwordPlaceholder")}
+                    className={cn(inputClass, "pr-11")}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? t("login.hidePassword") : t("login.showPassword")}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1.5 text-muted transition hover:text-ink"
+                  >
+                    {showPassword ? <EyeSlashIcon size={18} weight="bold" /> : <EyeIcon size={18} weight="bold" />}
+                  </button>
+                </div>
+              </div>
+              <ErrorNote error={resetPassword.error ?? startOtp.error} />
+              <PrimaryButton type="submit" disabled={code.length !== CODE_LENGTH || password.length < 8 || resetPassword.isPending}>
+                <LockKeyIcon size={17} weight="bold" />
+                {t("login.resetConfirmBtn")}
+              </PrimaryButton>
+              <p className="text-center text-sm">
+                {wait > 0 ? (
+                  <span className="num text-muted">{t("login.resendIn", { seconds: wait })}</span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={startOtp.isPending}
+                    onClick={() => {
+                      resetPassword.reset();
+                      startOtp.mutate();
+                    }}
+                    className="font-semibold text-ink hover:underline"
+                  >
+                    {t("login.resend")}
+                  </button>
+                )}
+              </p>
             </form>
           ) : (
             <form onSubmit={submit(() => verifyOtp.mutate())}>

@@ -6,11 +6,26 @@ import {
   type ExpenseInput,
   type Member,
 } from "@hisab/contracts";
-import { activity, expenses, expenseShares, getDb, receiptBlobs, settlements, tripMembers, trips, users } from "@hisab/db";
+import {
+  activity,
+  expenses,
+  expenseShares,
+  friendActivity,
+  getDb,
+  loanRepayments,
+  loans,
+  quickTabEntries,
+  quickTabs,
+  receiptBlobs,
+  settlements,
+  tripMembers,
+  trips,
+  users,
+} from "@hisab/db";
 import { processNotificationEvent } from "@hisab/notify-svc";
 import { ApiError, attachErrorHandler, newId, publishSyncEvent, readBody, requireUserId, type ServiceEnv } from "@hisab/service-kit";
 import { loadTripForUser, loadTripMembers } from "@hisab/trip-svc";
-import { and, desc, eq, inArray, isNotNull, isNull, lt } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, or } from "drizzle-orm";
 import { Hono } from "hono";
 import { mountFinalFeaturesRoutes } from "./finalFeatures";
 import { mountFriendInviteRoutes } from "./friendInvites";
@@ -496,60 +511,63 @@ export function createLedgerApp() {
     const before = Number(c.req.query("before") ?? 0);
     const mySeats = await db.select({ tripId: tripMembers.tripId }).from(tripMembers).where(eq(tripMembers.userId, userId));
     const tripIds = mySeats.map((s) => s.tripId);
-    if (tripIds.length === 0) return c.json<ActivityItem[]>([]);
 
-    const rows = await db
-      .select({
-        id: activity.id,
-        tripId: activity.tripId,
-        tripName: trips.name,
-        tripDeletedAt: trips.deletedAt,
-        actorId: activity.actorId,
-        actorName: users.name,
-        type: activity.type,
-        data: activity.data,
-        createdAt: activity.createdAt,
-      })
-      .from(activity)
-      .innerJoin(trips, eq(trips.id, activity.tripId))
-      .innerJoin(users, eq(users.id, activity.actorId))
-      .where(
-        and(
-          inArray(activity.tripId, tripIds),
-          before > 0 ? lt(activity.createdAt, before) : undefined,
-        ),
-      )
-      .orderBy(desc(activity.createdAt))
-      .limit(100);
+    const merged: ActivityItem[] = [];
 
-    const visible = rows.filter(
-      (r) => (r.tripDeletedAt === null || r.type === "group_deleted") && r.data.hiddenFromUserId !== userId,
-    );
-    const expIds = visible.map((r) => r.data.expenseId).filter((x): x is string => Boolean(x));
-    const payIds = visible.map((r) => r.data.paymentId).filter((x): x is string => Boolean(x));
+    if (tripIds.length > 0) {
+      const rows = await db
+        .select({
+          id: activity.id,
+          tripId: activity.tripId,
+          tripName: trips.name,
+          isDirect: trips.isDirect,
+          tripDeletedAt: trips.deletedAt,
+          actorId: activity.actorId,
+          actorName: users.name,
+          type: activity.type,
+          data: activity.data,
+          createdAt: activity.createdAt,
+        })
+        .from(activity)
+        .innerJoin(trips, eq(trips.id, activity.tripId))
+        .innerJoin(users, eq(users.id, activity.actorId))
+        .where(
+          and(
+            inArray(activity.tripId, tripIds),
+            before > 0 ? lt(activity.createdAt, before) : undefined,
+          ),
+        )
+        .orderBy(desc(activity.createdAt))
+        .limit(80);
 
-    const deletedExpSet = new Set(
-      expIds.length > 0
-        ? (await db.select({ id: expenses.id }).from(expenses).where(and(inArray(expenses.id, expIds), isNotNull(expenses.deletedAt)))).map((r) => r.id)
-        : [],
-    );
-    const deletedPaySet = new Set(
-      payIds.length > 0
-        ? (await db.select({ id: settlements.id }).from(settlements).where(and(inArray(settlements.id, payIds), isNotNull(settlements.deletedAt)))).map((r) => r.id)
-        : [],
-    );
+      const visible = rows.filter(
+        (r) => (r.tripDeletedAt === null || r.type === "group_deleted") && r.data.hiddenFromUserId !== userId,
+      );
+      const expIds = visible.map((r) => r.data.expenseId).filter((x): x is string => Boolean(x));
+      const payIds = visible.map((r) => r.data.paymentId).filter((x): x is string => Boolean(x));
 
-    return c.json<ActivityItem[]>(
-      visible.map((r) => {
+      const deletedExpSet = new Set(
+        expIds.length > 0
+          ? (await db.select({ id: expenses.id }).from(expenses).where(and(inArray(expenses.id, expIds), isNotNull(expenses.deletedAt)))).map((r) => r.id)
+          : [],
+      );
+      const deletedPaySet = new Set(
+        payIds.length > 0
+          ? (await db.select({ id: settlements.id }).from(settlements).where(and(inArray(settlements.id, payIds), isNotNull(settlements.deletedAt)))).map((r) => r.id)
+          : [],
+      );
+
+      for (const r of visible) {
         let canRevert = false;
         if (r.type === "group_deleted") canRevert = r.tripDeletedAt !== null;
         else if (r.type === "expense_deleted") canRevert = r.data.expenseId ? deletedExpSet.has(r.data.expenseId) : false;
         else if (r.type === "payment_deleted") canRevert = r.data.paymentId ? deletedPaySet.has(r.data.paymentId) : false;
 
-        return {
+        merged.push({
           id: r.id,
           tripId: r.tripId,
-          tripName: r.tripName,
+          tripName: r.isDirect ? "Direct split" : r.tripName,
+          isDirect: Boolean(r.isDirect),
           tripDeleted: r.tripDeletedAt !== null,
           canRevert,
           actorId: r.actorId,
@@ -557,9 +575,201 @@ export function createLedgerApp() {
           type: r.type,
           data: r.data,
           createdAt: r.createdAt,
-        };
-      }),
-    );
+        });
+      }
+    }
+
+    // Also include Everyday ledger items (Quick Tabs, Udhaar & non-trip settlements)
+    const viewer = (await db.select({ name: users.name }).from(users).where(eq(users.id, userId)))[0];
+    const [qtRows, loanRows, settleRows] = await Promise.all([
+      db
+        .select({
+          entryId: quickTabEntries.id,
+          tabId: quickTabs.id,
+          ownerId: quickTabs.ownerId,
+          direction: quickTabs.direction,
+          category: quickTabs.category,
+          currency: quickTabs.currency,
+          note: quickTabs.note,
+          createdAt: quickTabs.createdAt,
+          friendId: quickTabEntries.friendId,
+          counterpartyUserId: quickTabEntries.counterpartyUserId,
+          friendNameSnapshot: quickTabEntries.friendNameSnapshot,
+          amountMinor: quickTabEntries.amountMinor,
+          ledgerEntryId: quickTabEntries.ledgerEntryId,
+        })
+        .from(quickTabEntries)
+        .innerJoin(quickTabs, eq(quickTabEntries.quickTabId, quickTabs.id))
+        .where(
+          and(
+            isNull(quickTabEntries.deletedAt),
+            isNull(quickTabs.deletedAt),
+            or(eq(quickTabs.ownerId, userId), eq(quickTabEntries.counterpartyUserId, userId)),
+            before > 0 ? lt(quickTabs.createdAt, before) : undefined,
+          ),
+        )
+        .orderBy(desc(quickTabs.createdAt))
+        .limit(40),
+      db
+        .select()
+        .from(loans)
+        .where(
+          and(
+            isNull(loans.deletedAt),
+            ne(loans.status, "rejected"),
+            or(eq(loans.lenderUserId, userId), eq(loans.borrowerUserId, userId)),
+            before > 0 ? lt(loans.createdAt, before) : undefined,
+          ),
+        )
+        .orderBy(desc(loans.createdAt))
+        .limit(40),
+      db
+        .select()
+        .from(friendActivity)
+        .where(
+          and(
+            eq(friendActivity.ownerId, userId),
+            eq(friendActivity.type, "settle"),
+            isNull(friendActivity.tripId),
+            isNull(friendActivity.deletedAt),
+            before > 0 ? lt(friendActivity.createdAt, before) : undefined,
+          ),
+        )
+        .orderBy(desc(friendActivity.createdAt))
+        .limit(30),
+    ]);
+
+    const qtOwnerIds = [...new Set(qtRows.filter((r) => r.ownerId !== userId).map((r) => r.ownerId))];
+    const qtOwnerNames = new Map<string, string>();
+    if (qtOwnerIds.length > 0) {
+      const owners = await db.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, qtOwnerIds));
+      for (const u of owners) qtOwnerNames.set(u.id, u.name);
+    }
+
+    const qtShadowLoanIds = new Set(qtRows.map((r) => r.ledgerEntryId));
+    for (const qt of qtRows) {
+      const isOwner = qt.ownerId === userId;
+      const otherName = isOwner ? qt.friendNameSnapshot : (qtOwnerNames.get(qt.ownerId) ?? qt.friendNameSnapshot);
+      const friendKey = isOwner ? (qt.counterpartyUserId ? `u:${qt.counterpartyUserId}` : qt.friendId) : `u:${qt.ownerId}`;
+      const viewerOwed = isOwner ? qt.direction === "i_paid" : qt.direction === "they_paid";
+      const net = viewerOwed ? qt.amountMinor : -qt.amountMinor;
+      merged.push({
+        id: `qt:${qt.entryId}`,
+        tripId: "",
+        tripName: "Quick Tab",
+        isDirect: true,
+        canRevert: false,
+        actorId: qt.ownerId,
+        actorName: isOwner ? (viewer?.name ?? "You") : otherName,
+        type: "quick_tab_added",
+        data: {
+          quickTabId: qt.tabId,
+          friendKey,
+          category: qt.category,
+          description: qt.note?.trim() || otherName,
+          fromName: otherName,
+          toName: isOwner ? viewer?.name : otherName,
+          amount: qt.amountMinor,
+          currency: qt.currency,
+          nets: { [userId]: net },
+        },
+        createdAt: qt.createdAt,
+      });
+    }
+
+    const nonQtLoans = loanRows.filter((l) => !qtShadowLoanIds.has(l.id));
+    for (const l of nonQtLoans) {
+      const iLent = l.lenderUserId === userId;
+      const otherUid = iLent ? l.borrowerUserId : l.lenderUserId;
+      const otherEmail = iLent ? l.borrowerEmail : l.lenderEmail;
+      const otherName = iLent ? l.borrowerName : l.lenderName;
+      const friendKey = otherUid ? `u:${otherUid}` : otherEmail ? `e:${otherEmail.toLowerCase()}` : undefined;
+      merged.push({
+        id: `loan:${l.id}`,
+        tripId: "",
+        tripName: "Udhaar",
+        isDirect: true,
+        canRevert: false,
+        actorId: l.createdBy,
+        actorName: l.createdBy === userId ? (viewer?.name ?? "You") : otherName,
+        type: "loan_added",
+        data: {
+          loanId: l.id,
+          friendKey,
+          description: l.note ?? undefined,
+          fromName: l.lenderName,
+          toName: l.borrowerName,
+          amount: l.principal,
+          currency: l.currency,
+          nets: { [userId]: iLent ? l.principal : -l.principal },
+        },
+        createdAt: l.createdAt,
+      });
+    }
+
+    const activeLoanIds = nonQtLoans.map((l) => l.id);
+    if (activeLoanIds.length > 0) {
+      const reps = await db
+        .select()
+        .from(loanRepayments)
+        .where(
+          and(
+            inArray(loanRepayments.loanId, activeLoanIds),
+            eq(loanRepayments.status, "confirmed"),
+            before > 0 ? lt(loanRepayments.createdAt, before) : undefined,
+          ),
+        )
+        .orderBy(desc(loanRepayments.createdAt))
+        .limit(30);
+      const loanById = new Map(nonQtLoans.map((l) => [l.id, l]));
+      for (const rp of reps) {
+        const l = loanById.get(rp.loanId);
+        if (!l) continue;
+        const iLent = l.lenderUserId === userId;
+        merged.push({
+          id: `repay:${rp.id}`,
+          tripId: "",
+          tripName: "Udhaar",
+          isDirect: true,
+          canRevert: false,
+          actorId: rp.enteredBy,
+          actorName: rp.enteredBy === userId ? (viewer?.name ?? "You") : (iLent ? l.borrowerName : l.lenderName),
+          type: "loan_repaid",
+          data: {
+            loanId: l.id,
+            description: rp.note ?? l.note ?? undefined,
+            fromName: l.borrowerName,
+            toName: l.lenderName,
+            amount: rp.amount,
+            currency: l.currency,
+          },
+          createdAt: rp.createdAt,
+        });
+      }
+    }
+
+    for (const s of settleRows) {
+      merged.push({
+        id: `fa:${s.id}`,
+        tripId: "",
+        tripName: "Friends",
+        isDirect: true,
+        canRevert: false,
+        actorId: userId,
+        actorName: viewer?.name ?? "You",
+        type: "friend_settled",
+        data: {
+          friendKey: s.friendKey,
+          description: s.summary,
+          amount: s.amountMinor ?? undefined,
+          currency: s.currency ?? undefined,
+        },
+        createdAt: s.createdAt,
+      });
+    }
+
+    merged.sort((a, b) => b.createdAt - a.createdAt);
+    return c.json<ActivityItem[]>(merged.slice(0, 100));
   });
 
   app.post("/activity/:id/revert", async (c) => {

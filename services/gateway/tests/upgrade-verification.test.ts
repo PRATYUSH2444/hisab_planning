@@ -74,7 +74,7 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     const diskSql = fs.readFileSync(sqlPath, "utf8").replace(/\r\n/g, "\n");
     const diskChecksum = crypto.createHash("sha256").update(diskSql, "utf8").digest("hex");
 
-    expect(MIGRATIONS).toHaveLength(4);
+    expect(MIGRATIONS).toHaveLength(5);
     expect(MIGRATIONS[0]?.id).toBe("0001_initial_schema");
     expect(MIGRATIONS[0]?.checksum).toBe(diskChecksum);
 
@@ -99,6 +99,13 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     expect(MIGRATIONS[3]?.id).toBe("0004_direct_splits");
     expect(MIGRATIONS[3]?.checksum).toBe(diskChecksum4);
 
+    const diskSql5 = fs
+      .readFileSync(path.resolve(__dirname, "../../../packages/db/migrations/0005_pay_claim_proof.sql"), "utf8")
+      .replace(/\r\n/g, "\n");
+    const diskChecksum5 = crypto.createHash("sha256").update(diskSql5, "utf8").digest("hex");
+    expect(MIGRATIONS[4]?.id).toBe("0005_pay_claim_proof");
+    expect(MIGRATIONS[4]?.checksum).toBe(diskChecksum5);
+
     const migRows = await pgClient.query("SELECT id, checksum FROM _hisab_migrations ORDER BY id");
     expect(migRows.rows).toHaveLength(MIGRATIONS.length);
     expect(migRows.rows[0]?.id).toBe("0001_initial_schema");
@@ -109,6 +116,8 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     expect(migRows.rows[2]?.checksum).toBe(diskChecksum3);
     expect(migRows.rows[3]?.id).toBe("0004_direct_splits");
     expect(migRows.rows[3]?.checksum).toBe(diskChecksum4);
+    expect(migRows.rows[4]?.id).toBe("0005_pay_claim_proof");
+    expect(migRows.rows[4]?.checksum).toBe(diskChecksum5);
 
     // Re-running migration runner is strictly idempotent
     const secondRun = await runMigrationsPglite(pgClient as any);
@@ -731,5 +740,125 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     expect(exportCsvRes.raw).toContain("Kiran Active");
     expect(exportCsvRes.raw).not.toContain("Ghost Deleted");
     expect(exportCsvRes.raw).not.toContain(u1.id);
+
+    // 7. Unified Activity includes Quick Tabs, Udhaar, and Direct splits cleanly without shadow duplicates
+    const actRes = await u1Client("GET", "/activity");
+    expect(actRes.status).toBe(200);
+    const actItems = actRes.body as any[];
+    expect(actItems.some((a) => a.type === "quick_tab_added" && a.data.category === "chai")).toBe(true);
+    expect(actItems.some((a) => a.type === "loan_added" && a.data.loanId === loanRes.body.id)).toBe(true);
+    expect(actItems.some((a) => a.type === "expense_added" && a.tripName === "Direct split" && a.isDirect === true)).toBe(true);
+
+    // 8. Public Pay Link screenshot proof upload + signed URL viewing + IDOR guard
+    const payLinkRes = await u1Client("POST", "/ledger/pay-links", {
+      friendKey: rohanFriend.friendKey,
+      amountMinor: 15000,
+      currency: "INR",
+    });
+    expect(payLinkRes.status).toBe(201);
+    const payToken = payLinkRes.body.token as string;
+
+    const anonPayer = makeClient();
+    const proofUpload = await anonPayer("POST", `/public/${payToken}/pay-claim-proof`, {
+      imageBase64: tinyPngBytes("PROOF").toString("base64"),
+      mimeType: "image/png",
+    });
+    expect(proofUpload.status).toBe(201);
+    const proofKey = proofUpload.body.key as string;
+    expect(proofKey).toContain("proofs/");
+
+    // Mismatched proofKey rejection
+    const badProofClaim = await anonPayer("POST", `/public/${payToken}/pay-claim`, {
+      amount: 15000,
+      method: "upi",
+      proofKey: "receipts/forged-key",
+    });
+    expect(badProofClaim.status).toBe(400);
+
+    const claimOk = await anonPayer("POST", `/public/${payToken}/pay-claim`, {
+      amount: 15000,
+      method: "upi",
+      reference: "UTR998877",
+      proofKey,
+    });
+    expect(claimOk.status).toBe(201);
+
+    const peopleSum = await u1Client("GET", `/people/${encodeURIComponent(rohanFriend.friendKey)}/summary`);
+    expect(peopleSum.status).toBe(200);
+    expect(peopleSum.body.pendingClaims[0]?.proofKey).toBe(proofKey);
+
+    const signedProofUrl = await u1Client("GET", `/ledger/receipts/url?k=${encodeURIComponent(proofKey)}`);
+    expect(signedProofUrl.status).toBe(200);
+    const fetchedProof = await app.request(signedProofUrl.body.url);
+    expect(fetchedProof.status).toBe(200);
+
+    // Stranger cannot fetch signed URL for another user's Pay Claim proof
+    expect((await u2Client("GET", `/ledger/receipts/url?k=${encodeURIComponent(proofKey)}`)).status).toBe(404);
+  });
+
+  it("supports OTP password reset, authenticated password change with wrong-password guard, and multi-device session revocation", async () => {
+    const tag = Date.now();
+    const secEmail = `sec-${tag}@hisab.test`;
+    const devA = makeClient();
+    const devB = makeClient();
+
+    const reg = await devA("POST", "/auth/register", {
+      name: "Neha",
+      email: secEmail,
+      password: "PasswordOne123",
+      lang: "en",
+    });
+    expect(reg.status).toBe(201);
+    expect(reg.body.hasPassword).toBe(true);
+
+    // Sign in on Device B
+    const loginB = await devB("POST", "/auth/login", { email: secEmail, password: "PasswordOne123" });
+    expect(loginB.status).toBe(200);
+
+    const sessRes = await devA("GET", "/auth/sessions");
+    expect(sessRes.status).toBe(200);
+    expect(sessRes.body.count).toBeGreaterThanOrEqual(2);
+    expect(sessRes.body.sessions.some((s: any) => s.isCurrent === true)).toBe(true);
+
+    // Wrong currentPassword rejected on change
+    const badChange = await devA("POST", "/auth/password/change", {
+      currentPassword: "WrongPassword999",
+      newPassword: "PasswordTwo456",
+    });
+    expect(badChange.status).toBe(401);
+
+    // Revoke other devices -> Device B immediately loses access, Device A stays signed in
+    const rev = await devA("POST", "/auth/sessions/revoke-others", {});
+    expect(rev.status).toBe(200);
+    expect(rev.body.revokedCount).toBeGreaterThanOrEqual(1);
+    expect((await devB("GET", "/me")).status).toBe(401);
+    expect((await devA("GET", "/me")).status).toBe(200);
+
+    // Valid password change works cleanly
+    const okChange = await devA("POST", "/auth/password/change", {
+      currentPassword: "PasswordOne123",
+      newPassword: "PasswordTwo456",
+    });
+    expect(okChange.status).toBe(200);
+
+    // Forgot-password OTP reset revokes existing sessions & sets new password
+    const otpStart = await devB("POST", "/auth/email/start", { email: secEmail });
+    expect(otpStart.status).toBe(200);
+    const resetRes = await devB("POST", "/auth/password/reset", {
+      email: secEmail,
+      code: otpStart.body.devCode,
+      newPassword: "PasswordThree789",
+    });
+    expect(resetRes.status).toBe(200);
+    expect(resetRes.body.hasPassword).toBe(true);
+
+    // Old device A session was invalidated by reset
+    expect((await devA("GET", "/me")).status).toBe(401);
+
+    // Old password rejected, new reset password succeeds
+    const oldLogin = await makeClient()("POST", "/auth/login", { email: secEmail, password: "PasswordTwo456" });
+    expect(oldLogin.status).toBe(401);
+    const newLogin = await makeClient()("POST", "/auth/login", { email: secEmail, password: "PasswordThree789" });
+    expect(newLogin.status).toBe(200);
   });
 });

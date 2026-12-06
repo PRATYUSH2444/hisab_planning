@@ -27,6 +27,7 @@ const PUBLIC_PATHS = new Set([
   "/api/auth/demo",
   "/api/auth/email/start",
   "/api/auth/email/verify",
+  "/api/auth/password/reset",
   "/api/auth/logout",
   "/api/auth/session",
 ]);

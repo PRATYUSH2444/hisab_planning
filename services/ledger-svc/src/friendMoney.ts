@@ -41,6 +41,7 @@ import {
   nudgeLogs,
   payClaims,
   publicLinks,
+  receiptBlobs,
   recurringBills,
   settlements,
   tripMembers,
@@ -72,7 +73,7 @@ import {
   toOpaqueTargetId,
   unsealShareToken,
 } from "./publicLinkHelpers";
-import { createSignedKeyUrl, getReceiptBytes } from "./receiptVault";
+import { createSignedKeyUrl, getReceiptBytes, putReceiptBlob } from "./receiptVault";
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 const UNDO_WINDOW_MS = 7 * DAY_MS;
@@ -542,6 +543,7 @@ export async function loadViewerFriendContext(viewerUserId: string) {
       claimType: (c.claimType as "pay" | "chillar_maaf") ?? "pay",
       reference: c.reference,
       note: c.note,
+      proofKey: c.proofKey ?? null,
       status: c.status as "pending",
       createdAt: c.createdAt,
       resolvedAt: c.resolvedAt,
@@ -2321,6 +2323,49 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
     });
   });
 
+  app.post("/public/:token/pay-claim-proof", async (c) => {
+    setNoIndexHeaders(c);
+    await checkPublicRateLimit(clientIpFromReq(c), "claim_proof", 12);
+
+    const token = c.req.param("token");
+    const tokenHash = await sha256(token);
+    const db = await getDb();
+    const link = (await db.select().from(publicLinks).where(eq(publicLinks.tokenHash, tokenHash)))[0];
+    if (!link || link.kind !== "pay") throw new ApiError(404, "not_found");
+    if (link.revokedAt || link.expiresAt < Date.now()) throw new ApiError(400, "link_inactive");
+
+    const ctHeader = c.req.header("content-type") ?? "";
+    let contentType = "image/jpeg";
+    let bytes: Uint8Array;
+
+    if (ctHeader.includes("multipart/form-data")) {
+      const form = await c.req.formData().catch(() => null);
+      const file = form?.get("file");
+      if (!(file instanceof Blob)) throw new ApiError(400, "invalid_input");
+      contentType = file.type || "image/jpeg";
+      bytes = new Uint8Array(await file.arrayBuffer());
+    } else if (ctHeader.includes("application/json")) {
+      const body = (await c.req.json().catch(() => null)) as { imageBase64?: unknown; mimeType?: unknown } | null;
+      if (!body || typeof body.imageBase64 !== "string") throw new ApiError(400, "invalid_input");
+      const rawB64 = body.imageBase64.replace(/^data:image\/\w+;base64,/, "");
+      bytes = new Uint8Array(Buffer.from(rawB64, "base64"));
+      contentType = typeof body.mimeType === "string" ? body.mimeType : "image/jpeg";
+    } else {
+      contentType = ctHeader || "image/jpeg";
+      bytes = new Uint8Array(await c.req.arrayBuffer());
+    }
+
+    const proofKey = `proofs/${tokenHash.slice(0, 12)}/${newId()}`;
+    const res = await putReceiptBlob({
+      key: proofKey,
+      contentType,
+      bytes,
+      uploadedBy: link.ownerId,
+      skipDedup: true,
+    });
+    return c.json({ key: res.r2Key }, 201);
+  });
+
   app.post("/public/:token/pay-claim", async (c) => {
     setNoIndexHeaders(c);
     await checkPublicRateLimit(clientIpFromReq(c), "claim", 15);
@@ -2333,6 +2378,21 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
     const link = (await db.select().from(publicLinks).where(eq(publicLinks.tokenHash, tokenHash)))[0];
     if (!link || link.kind !== "pay") throw new ApiError(404, "not_found");
     if (link.revokedAt || link.expiresAt < Date.now()) throw new ApiError(400, "link_inactive");
+
+    let validProofKey: string | null = null;
+    if (raw.proofKey) {
+      const prefix = `proofs/${tokenHash.slice(0, 12)}/`;
+      if (!raw.proofKey.startsWith(prefix)) throw new ApiError(400, "invalid_input");
+      const blobRow = (
+        await db
+          .select({ key: receiptBlobs.key })
+          .from(receiptBlobs)
+          .where(and(eq(receiptBlobs.key, raw.proofKey), eq(receiptBlobs.uploadedBy, link.ownerId), isNull(receiptBlobs.deletedAt)))
+          .limit(1)
+      )[0];
+      if (!blobRow) throw new ApiError(400, "invalid_input");
+      validProofKey = blobRow.key;
+    }
 
     const result = await runWithIdempotency(raw.idempotencyKey, `pub:${tokenHash}`, "public_pay_claim", async () => {
       const currency = typeof link.meta?.currency === "string" ? link.meta.currency : "INR";
@@ -2353,6 +2413,7 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
         method: raw.method ?? "upi",
         reference: raw.reference ?? null,
         note: raw.note ?? null,
+        proofKey: validProofKey,
         status: "pending",
         settlementIds: null,
         createdAt: now,

@@ -83,6 +83,7 @@ export interface User {
   notifyExpense: boolean;
   notifyPayment: boolean;
   hasSeenTour?: boolean;
+  hasPassword?: boolean;
 }
 
 export interface AppConfig {
@@ -287,13 +288,22 @@ export type ActivityType =
   | "expense_deleted"
   | "payment_added"
   | "payment_deleted"
-  | "itinerary_added";
+  | "itinerary_added"
+  | "quick_tab_added"
+  | "loan_added"
+  | "loan_repaid"
+  | "friend_settled";
 
 export interface ActivityData {
   name?: string;
   tripId?: string;
   expenseId?: string;
   paymentId?: string;
+  loanId?: string;
+  quickTabId?: string;
+  friendKey?: string;
+  category?: string;
+  note?: string | null;
   userId?: string | null;
   hiddenFromUserId?: string | null;
   description?: string;
@@ -310,6 +320,7 @@ export interface ActivityItem {
   id: string;
   tripId: string;
   tripName: string;
+  isDirect?: boolean;
   tripDeleted?: boolean;
   canRevert?: boolean;
   actorId: string;
@@ -417,6 +428,7 @@ export const payClaimInputSchema = z.object({
   reference: z.string().trim().max(80).nullable().optional(),
   note: z.string().trim().max(200).nullable().optional(),
   payerName: z.string().trim().min(1).max(80).optional(),
+  proofKey: z.string().min(1).max(200).nullable().optional(),
   idempotencyKey: z.string().min(6).max(120).optional(),
 });
 export type PayClaimInput = z.infer<typeof payClaimInputSchema>;
@@ -436,6 +448,7 @@ export interface PayClaim {
   claimType?: "pay" | "chillar_maaf";
   reference: string | null;
   note: string | null;
+  proofKey?: string | null;
   status: PayClaimStatus;
   createdAt: number;
   resolvedAt: number | null;

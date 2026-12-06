@@ -230,6 +230,36 @@ export function useUpdateMe() {
   });
 }
 
+export function useAuthSessions() {
+  return useQuery({
+    queryKey: ["authSessions"],
+    queryFn: () =>
+      api<{ count: number; sessions: Array<{ createdAt: number; expiresAt: number; isCurrent: boolean }> }>(
+        "GET",
+        "/auth/sessions",
+      ),
+  });
+}
+
+export function useChangePassword() {
+  return useMutation({
+    mutationFn: (input: { currentPassword?: string; newPassword: string; signOutOthers?: boolean }) =>
+      api<{ ok: boolean; hasPassword: boolean }>("POST", "/auth/password/change", input),
+    onSuccess: () =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["me"] }),
+        queryClient.invalidateQueries({ queryKey: ["authSessions"] }),
+      ]),
+  });
+}
+
+export function useRevokeOtherSessions() {
+  return useMutation({
+    mutationFn: () => api<{ ok: boolean; revokedCount: number }>("POST", "/auth/sessions/revoke-others", {}),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["authSessions"] }),
+  });
+}
+
 export function useTrips() {
   return useQuery({ queryKey: ["trips"], queryFn: () => api<TripSummary[]>("GET", "/trips") });
 }
@@ -765,6 +795,18 @@ export function usePublicLink(token: string | undefined) {
     refetchInterval: 8_000,
     retry: 2,
   });
+}
+
+export async function uploadPayClaimProof(token: string, file: Blob): Promise<{ key: string }> {
+  const form = new FormData();
+  form.append("file", file, "proof.jpg");
+  const res = await fetch(`${apiBase}/public/${encodeURIComponent(token)}/pay-claim-proof`, {
+    method: "POST",
+    body: form,
+  });
+  const data = (await res.json().catch(() => null)) as { key?: string; error?: string } | null;
+  if (!res.ok || !data?.key) throw new ApiError(res.status, data?.error ?? "server_error");
+  return { key: data.key };
 }
 
 export function useSubmitPublicPayClaim(token: string) {
