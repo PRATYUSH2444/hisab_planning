@@ -53,29 +53,27 @@
             "name": "Hisab",
             "url": "https://hisab-planning.vercel.app/",
             "inLanguage": ["en-IN", "hi-IN"],
-            "description": "AI-ready expense splitting, Udhaar, receipt OCR, multi-currency FX settlement, and personal budget OS."
+            "description": "Calm expense splitting, daily tabs, Udhaar tracking, receipt scanning, and direct UPI settlement across 160 currencies."
           },
           {
             "@type": "SoftwareApplication",
             "name": "Hisab",
             "applicationCategory": "FinanceApplication",
-            "operatingSystem": "Web, Android, iOS, PWA",
+            "operatingSystem": "Web, Android, iOS",
             "offers": {
               "@type": "Offer",
               "price": "0",
               "priceCurrency": "INR"
             },
             "featureList": [
-              "Group trips, flatmate prorating, recurring bills, shared kitty & baari turn trackers",
-              "No-group Direct Splits and 2-tap Quick Tabs for daily chai, snacks & autos",
-              "Mutual Udhaar book with partial repayments, waivers, and auto-reminders",
-              "Collections money pots with pledges, surprise mode, and carryover/refunds",
-              "Itemized receipt OCR & Dish Claim with tax, tip, and discount proration",
-              "160 ISO 4217 currencies with integer minor-unit precision and custom FX rate settlement",
-              "Direct UPI deep-links, uploaded QR images, UTR references & encrypted proof vault",
-              "Offline-first launch cache, IndexedDB receipt blob staging, and retryable sync queue",
-              "Batch bank & UPI SMS parser and per-category monthly spend budgets",
-              "7 isolated TypeScript Hono microservices backed by Neon PostgreSQL"
+              "Group trips, flatmate rent proration, recurring bills & chore turn trackers",
+              "No-group Direct Splits and 2-tap Quick Tabs for daily chai, snacks & cabs",
+              "Friendly Udhaar book with partial repayments, waivers, and reminders",
+              "Shared event pots & gift Collections with transparent tracking",
+              "Restaurant bill scanning with dish-by-dish selection & tax splitting",
+              "160 currencies with easy INR UPI settlement at agreed rates",
+              "Direct UPI links, uploaded QR pictures, and private payment proof storage",
+              "Offline-ready logging, multi-SMS spend import, and monthly category caps"
             ]
           },
           {
@@ -83,34 +81,34 @@
             "mainEntity": [
               {
                 "@type": "Question",
-                "name": "Does Hisab process money through a payment gateway or hold funds?",
+                "name": "Do payments go through a middleman or extra fee?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "No. Settling uses your own UPI ID, QR code picture, cash, or bank transfer directly between friends—then logs UTR references and optional payment proof screenshots with zero gateway fees."
+                  "text": "Never. Friends pay straight to your saved UPI ID, QR code picture, cash, or bank—and optionally save the screenshot or transaction reference with zero extra fees."
                 }
               },
               {
                 "@type": "Question",
-                "name": "Does Hisab work without mobile internet or signal?",
+                "name": "Does it still work when my phone has no signal?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Yes. Cold launches load from cached identity and query snapshots offline. Expenses, edits, settlement logs, Quick Tabs, and receipt images stage locally in IndexedDB and replay automatically in order when online."
+                  "text": "Yes. You can open saved balances offline, log new bills, and attach receipt photos—everything syncs automatically as soon as your network returns."
                 }
               },
               {
                 "@type": "Question",
-                "name": "How are balances settled across USD, EUR, JPY, and INR?",
+                "name": "Can we split foreign travel bills and settle in INR?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "You can track expenses in 160 ISO currencies, inspect an approximate base-currency total with cached daily FX rates, or settle foreign-currency balances in INR via UPI with an editable FX rate recorded cleanly on the settlement."
+                  "text": "Yes. Track expenses across 160 currencies and settle foreign amounts straight in INR via UPI using daily rates or any rate you both agree on."
                 }
               },
               {
                 "@type": "Question",
-                "name": "Can I import bank or UPI debit alerts without sharing bank logins?",
+                "name": "Can I log expenses from bank or UPI SMS alerts?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Yes. Paste one or multiple SMS/alert lines directly into the Batch SMS Importer. Alerts are parsed into merchant, amount, currency, and category locally and split 50/50 or logged 100% personal in one transaction."
+                  "text": "Yes. Paste one or several payment alert messages to extract amounts and merchants automatically without ever sharing bank passwords."
                 }
               }
             ]

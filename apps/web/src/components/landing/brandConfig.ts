@@ -1,6 +1,6 @@
 /**
- * Centralized brand identity & SEO configuration for the landing showcase.
- * Changing the name/domain here propagates across titles, headers, marquees, structured data, and footer.
+ * Centralized brand identity configuration for the landing showcase.
+ * Changing the brand name or domain here updates titles, headers, and footer links in one place.
  */
 export const LANDING_BRAND = {
   id: "hisab",
@@ -10,80 +10,6 @@ export const LANDING_BRAND = {
   tagline: "Every expense has a story. Every rupee has a place.",
   taglineHi: "हर खर्च की एक कहानी है। हर रुपये की एक सही जगह।",
   canonicalUrl: "https://hisab-planning.vercel.app/",
-  apiBaseUrl: "https://hisab-planning.onrender.com/api",
-  nameNotice: "Working brand: Hisab (architecture prepared for one-config brand rename before custom domain lock).",
-  nameNoticeHi: "वर्तमान नाम: हिसाब (कस्टम डोमेन तय होने पर एक-फ़ाइल ब्रांड नाम बदलाव के लिए तैयार)।",
+  brandNoteEn: "Everyday shared money ledger.",
+  brandNoteHi: "हर दिन के साझा खर्च और हिसाब का आसान साथी।",
 } as const;
-
-export const MICROSERVICES_SPEC = [
-  {
-    id: "gateway",
-    name: "services/gateway",
-    port: ":3000",
-    role: "Edge Guard, CORS, Rate Limit & SSE Stream",
-    roleHi: "एज सुरक्षा, CORS, रेट लिमिट और लाइव सिंक",
-    detail: "Verifies Origin headers, enforces sliding-window limits, resolves SHA-256 session cookies & Bearer tokens, and proxies traffic across all 6 domain services.",
-    detailHi: "ओरिजिन जाँच, रेट-लिमिट, SHA-256 सेशन टोकन सत्यापन और 6 सेवाओं तक सुरक्षित प्रॉक्सी।",
-    metric: "100% Edge Verified",
-  },
-  {
-    id: "auth-svc",
-    name: "services/auth-svc",
-    port: ":3001",
-    role: "Identity, OTP, Google/Apple & Sessions",
-    roleHi: "पहचान, ईमेल OTP, पासवर्ड रीसेट और सेशन",
-    detail: "Google & Apple JWT login, 6-digit OTP email flow, scrypt password auth, session revocation across devices, monthly category budgets, and auto-claiming seats.",
-    detailHi: "Google/Apple साइन-इन, 6-अंक OTP, मल्टी-डिवाइस सेशन लॉगआउट और श्रेणी-वार बजट सेटिंग्स।",
-    metric: "Zero Plaintext Tokens",
-  },
-  {
-    id: "trip-svc",
-    name: "services/trip-svc",
-    port: ":3002",
-    role: "Groups, Direct Splits, Seats & Invites",
-    roleHi: "ग्रुप्स, डायरेक्ट स्प्लिट, सीट और इनवाइट",
-    detail: "Manages Trips, Flats, Couples & Direct Splits, placeholder seats up to 50 people, day-by-day itinerary stops, invite link rotation, and presets.",
-    detailHi: "ट्रिप/फ्लैट/कपल ग्रुप्स, 50 प्लेसहोल्डर सीट्स, डे-प्लान, और लीक-प्रूफ इनवाइट रोटेशन।",
-    metric: "Live Room Events",
-  },
-  {
-    id: "ledger-svc",
-    name: "services/ledger-svc",
-    port: ":3003",
-    role: "Integer Financial Engine, Udhaar & FX",
-    roleHi: "पूर्णांक हिसाब इंजन, उधार, कलेक्शन और FX",
-    detail: "All amounts stored as 64-bit integer minor units across 160 currencies. Powers splits, n-1 debt simplification, Udhaar, Collections, Quick Tabs, Chillar Maaf & batch SMS import.",
-    detailHi: "160 मुद्राओं में बिना राउंडिंग त्रुटि वाला हिसाब, n-1 सरलीकरण, उधार, कलेक्शन और बैच SMS।",
-    metric: "0 Rounding Drift",
-  },
-  {
-    id: "discovery-svc",
-    name: "services/discovery-svc",
-    port: ":3004",
-    role: "Stays, Food & Local Discovery",
-    roleHi: "ठहरने, खाने और एक्सप्लोर स्थान खोज",
-    detail: "Caches structured venue pricing, ratings, maps links, veg filters, and pros/cons review summaries—ready to pin straight onto your group day plan.",
-    detailHi: "सत्यापित रेटिंग, कीमत स्तर, कॉल/मैप लिंक और ट्रिप प्लान में 1-टैप जोड़ने की सुविधा।",
-    metric: "Zero Checkout Markup",
-  },
-  {
-    id: "ai-svc",
-    name: "services/ai-svc",
-    port: ":3005",
-    role: "Streaming Concierge & Vision OCR",
-    roleHi: "AI सहायक और रसीद आइटम स्कैन (OCR)",
-    detail: "Extracts line items, taxes, tips & discounts from restaurant bills for itemized Dish Claim sessions—plus conversational quick-actions backed by real tool calls.",
-    detailHi: "रेस्तरां बिल से हर डिश, टैक्स और टिप अलग कर 1-टैप क्लेम सेशन तैयार करता है।",
-    metric: "Zod-Validated Output",
-  },
-  {
-    id: "notify-svc",
-    name: "services/notify-svc",
-    port: ":3006",
-    role: "Async Outbox, Digests & Scheduled Tick",
-    roleHi: "ईमेल आउटबॉक्स, पुश और ऑटो रिमाइंडर",
-    detail: "Dispatches Resend digests, enforces Udhaar/Nudge cooldowns (3/7d cap), auto-posts due recurring bills, and purges expired tokens & orphan blobs.",
-    detailHi: "आवर्ती बिल पोस्ट करना, नड्ज लिमिट सुरक्षा और निष्क्रिय रसीद सफाई।",
-    metric: "Idempotent Cron",
-  },
-] as const;

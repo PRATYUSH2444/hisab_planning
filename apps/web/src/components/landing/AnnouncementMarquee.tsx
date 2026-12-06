@@ -2,7 +2,7 @@ import { ArrowRightIcon, BroadcastIcon, SparkleIcon } from "@phosphor-icons/reac
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 
-/** Continuous top announcement bar with pause-on-hover infinite marquee. */
+/** Moving consumer-friendly announcement bar at the very top of the page. */
 export function AnnouncementMarquee() {
   const { t, i18n } = useTranslation();
   const isHi = i18n.language === "hi";
@@ -14,10 +14,10 @@ export function AnnouncementMarquee() {
   return (
     <div
       role="region"
-      aria-label={isHi ? "नवीनतम अपडेट सूचना पट्टी" : "Product release announcement bar"}
+      aria-label={isHi ? "मुख्य अपडेट पट्टी" : "Product highlights"}
       className="marquee-track relative overflow-hidden border-b border-line bg-ink text-canvas"
     >
-      <div className="mx-auto flex max-w-6xl items-center gap-2 px-3 py-2 sm:px-6">
+      <div className="mx-auto flex max-w-6xl items-center gap-2.5 px-3 py-2 sm:px-6">
         <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-saffron-400 px-2.5 py-0.5 text-[10px] font-extrabold tracking-wider text-zinc-950 uppercase">
           <BroadcastIcon size={12} weight="bold" className="animate-pulse" />
           {t("landing.announcement.badge")}
@@ -46,78 +46,46 @@ export function AnnouncementMarquee() {
   );
 }
 
-const RIBBON_TOP_EN = [
-  "₹10 Chai Quick Tab (2-tap)",
-  "Group Trips & Day Itinerary",
-  "Flatmate Baari & Rent Proration",
-  "160 ISO 4217 Currencies",
-  "Zero Gateway Commissions",
-  "1-Tap Mutual Udhaar Book",
-  "Collections & Farewell Pots",
-  "Dish Claim OCR Split",
+const MOMENTS_EN = [
+  "₹20 Chai Tabs",
+  "Goa Trips",
+  "Flatmate Rent",
+  "1-Tap UPI Pay",
+  "Dinner Bill Scan",
+  "Udhaar Book",
+  "Farewell Pots",
+  "Works Offline",
+  "160+ Currencies",
+  "Zero Extra Fees",
 ];
 
-const RIBBON_TOP_HI = [
-  "₹10 चाय क्विक टैब (2-टैप)",
-  "ग्रुप ट्रिप और डे प्लान",
-  "फ्लैटमेट बारी और किराया विभाजन",
-  "160 अंतरराष्ट्रीय मुद्राएं",
-  "शून्य गेटवे कमीशन",
-  "1-टैप उधार लेजर",
-  "कलेक्शन और फेयरवेल फंड",
-  "रसीद आइटम क्लेम OCR",
+const MOMENTS_HI = [
+  "₹20 चाय टैब",
+  "गोवा ट्रिप",
+  "रूममेट किराया",
+  "1-टैप UPI",
+  "बिल स्कैन",
+  "उधार किताब",
+  "ग्रुप फंड",
+  "बिना इंटरनेट भी",
+  "160+ मुद्राएं",
+  "शून्य शुल्क",
 ];
 
-const RIBBON_BOTTOM_EN = [
-  "Cold Launch Offline 2.0",
-  "IndexedDB Receipt Staging",
-  "Batch Bank & UPI SMS Parser",
-  "Monthly Category Budgets",
-  "Custom FX Rate Settle via INR UPI",
-  "Chillar Maaf Balance Waiver",
-  "HMAC-Signed Private Receipt Vault",
-  "7-Day Instant Activity Undo",
-];
-
-const RIBBON_BOTTOM_HI = [
-  "बिना नेटवर्क ऑफलाइन 2.0",
-  "IndexedDB रसीद स्टेजिंग",
-  "बैच बैंक और UPI SMS पार्सर",
-  "मासिक श्रेणी बजट सीमा",
-  "कस्टम FX रेट से INR UPI सेटल",
-  "चिल्लर माफ सुविधा",
-  "निजी साइन की गई रसीद वॉल्ट",
-  "7-दिन तुरंत Undo सुरक्षा",
-];
-
-/** Dual counter-moving capability marquee ribbons creating tactile kinetic motion. */
-export function DualCapabilityRibbons() {
+/** Single clean moving ribbon highlighting everyday moments without mobile clutter. */
+export function CapabilityRibbon() {
   const { i18n } = useTranslation();
-  const isHi = i18n.language === "hi";
-  const top = isHi ? RIBBON_TOP_HI : RIBBON_TOP_EN;
-  const bottom = isHi ? RIBBON_BOTTOM_HI : RIBBON_BOTTOM_EN;
+  const labels = i18n.language === "hi" ? MOMENTS_HI : MOMENTS_EN;
 
   return (
-    <div aria-hidden="true" className="marquee-track space-y-2.5 overflow-hidden border-y border-line bg-surface/65 py-4 backdrop-blur-xs">
-      <div className="animate-marquee-slow flex w-max items-center gap-3 whitespace-nowrap">
-        {[...top, ...top, ...top].map((label, i) => (
+    <div aria-hidden="true" className="marquee-track overflow-hidden border-y border-line bg-surface/70 py-3.5">
+      <div className="animate-marquee-slow flex w-max items-center gap-2.5 whitespace-nowrap">
+        {[...labels, ...labels, ...labels].map((label, i) => (
           <span
-            key={`t-${i}`}
-            className="inline-flex items-center gap-2 rounded-full border border-line bg-surface px-4 py-1.5 text-xs font-bold text-ink shadow-card"
+            key={`${label}-${i}`}
+            className="inline-flex items-center gap-2 rounded-full border border-line bg-canvas px-3.5 py-1.5 text-xs font-bold text-ink"
           >
             <span className="size-1.5 rounded-full bg-saffron-400" />
-            {label}
-          </span>
-        ))}
-      </div>
-
-      <div className="animate-marquee-reverse flex w-max items-center gap-3 whitespace-nowrap">
-        {[...bottom, ...bottom, ...bottom].map((label, i) => (
-          <span
-            key={`b-${i}`}
-            className="inline-flex items-center gap-2 rounded-full border border-line bg-canvas px-4 py-1.5 text-xs font-semibold text-muted"
-          >
-            <span className="size-1.5 rounded-full bg-owed-300" />
             {label}
           </span>
         ))}
