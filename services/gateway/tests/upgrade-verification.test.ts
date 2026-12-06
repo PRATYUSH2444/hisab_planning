@@ -787,6 +787,14 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     expect(peopleSum.status).toBe(200);
     expect(peopleSum.body.pendingClaims[0]?.proofKey).toBe(proofKey);
 
+    const todayRes = await u1Client("GET", "/ledger/today");
+    expect(todayRes.status).toBe(200);
+    const todayClaim = (todayRes.body as any[]).find(
+      (item) => item.kind === "pay_claim_confirm" && item.claimId === claimOk.body.id,
+    );
+    expect(todayClaim).toBeDefined();
+    expect(todayClaim?.proofKey).toBe(proofKey);
+
     const signedProofUrl = await u1Client("GET", `/ledger/receipts/url?k=${encodeURIComponent(proofKey)}`);
     expect(signedProofUrl.status).toBe(200);
     const fetchedProof = await app.request(signedProofUrl.body.url);
@@ -860,5 +868,137 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     expect(oldLogin.status).toBe(401);
     const newLogin = await makeClient()("POST", "/auth/login", { email: secEmail, password: "PasswordThree789" });
     expect(newLogin.status).toBe(200);
+  });
+
+  it("supports group exit with settled-balance, recurring-payer, and solo-member guards plus idempotent offline replay", async () => {
+    const tag = Date.now();
+    const aliceClient = makeClient();
+    const bobClient = makeClient();
+    const alice = await loginAs(aliceClient, `leave-alice-${tag}@hisab.test`, "Alice Leave");
+    const bob = await loginAs(bobClient, `leave-bob-${tag}@hisab.test`, "Bob Leave");
+
+    const tripCreate = await aliceClient("POST", "/trips", {
+      name: "Weekend Flat",
+      type: "trip",
+      currency: "INR",
+    });
+    expect(tripCreate.status).toBe(201);
+    const tripId = tripCreate.body.id as string;
+
+    // Solo member cannot leave — must delete instead
+    const soloLeave = await aliceClient("POST", `/trips/${tripId}/leave`, {});
+    expect(soloLeave.status).toBe(409);
+    expect(soloLeave.body.error).toBe("last_member_must_delete");
+
+    const aliceTripBefore = await aliceClient("GET", `/trips/${tripId}`);
+    expect(aliceTripBefore.status).toBe(200);
+    const inviteToken = aliceTripBefore.body.inviteToken as string;
+    const aliceMemberId = aliceTripBefore.body.myMemberId as string;
+
+    const bobJoin = await bobClient("POST", `/invites/${inviteToken}/join`, {});
+    expect(bobJoin.status).toBe(200);
+
+    const bobTripBefore = await bobClient("GET", `/trips/${tripId}`);
+    expect(bobTripBefore.status).toBe(200);
+    const bobMemberId = bobTripBefore.body.myMemberId as string;
+
+    // Idempotent expense creation (simulating offline queue flush replay)
+    const expPayload = {
+      description: "Electricity bill",
+      amount: 20000,
+      currency: "INR",
+      category: "utilities",
+      date: "2026-12-06",
+      splitMode: "equal",
+      idempotencyKey: `offline-exp-${tag}`,
+      shares: [
+        { memberId: aliceMemberId, paid: 20000, owed: 10000 },
+        { memberId: bobMemberId, paid: 0, owed: 10000 },
+      ],
+    };
+    const exp1 = await aliceClient("POST", `/trips/${tripId}/expenses`, expPayload);
+    const exp2 = await aliceClient("POST", `/trips/${tripId}/expenses`, expPayload);
+    expect(exp1.status).toBe(201);
+    expect([200, 201]).toContain(exp2.status);
+    expect(exp2.body.id).toBe(exp1.body.id);
+
+    // Unsettled member cannot leave
+    const unsettledLeave = await bobClient("POST", `/trips/${tripId}/leave`, {});
+    expect(unsettledLeave.status).toBe(409);
+    expect(unsettledLeave.body.error).toBe("settle_before_leaving");
+
+    // Idempotent settlement creation replays cleanly without creating a second settlement
+    const settlePayload = {
+      from: bobMemberId,
+      to: aliceMemberId,
+      amount: 10000,
+      currency: "INR",
+      date: "2026-12-06",
+      method: "upi",
+      idempotencyKey: `offline-settle-${tag}`,
+    };
+    const set1 = await bobClient("POST", `/trips/${tripId}/settlements`, settlePayload);
+    const set2 = await bobClient("POST", `/trips/${tripId}/settlements`, settlePayload);
+    expect(set1.status).toBe(201);
+    expect([200, 201]).toContain(set2.status);
+    expect(set2.body.id).toBe(set1.body.id);
+
+    // Active recurring-bill payer guard
+    const recRes = await aliceClient("POST", `/trips/${tripId}/recurring`, {
+      title: "WiFi",
+      category: "utilities",
+      currency: "INR",
+      amount: 10000,
+      isVariable: false,
+      cadence: "monthly",
+      dayOfPeriod: 1,
+      nextDueDate: "2027-01-01",
+      paidByMember: bobMemberId,
+      memberIds: [aliceMemberId, bobMemberId],
+    });
+    expect(recRes.status).toBe(201);
+
+    const recGuardLeave = await bobClient("POST", `/trips/${tripId}/leave`, {});
+    expect(recGuardLeave.status).toBe(409);
+    expect(recGuardLeave.body.error).toBe("recurring_payer_in_use");
+
+    // Pause recurring bill so Bob can exit cleanly
+    const pauseRec = await aliceClient("PATCH", `/recurring/${recRes.body.id}`, { paused: true });
+    expect(pauseRec.status).toBe(200);
+
+    // Settled Bob can now leave cleanly
+    const bobLeave = await bobClient("POST", `/trips/${tripId}/leave`, {});
+    expect(bobLeave.status).toBe(200);
+    expect(bobLeave.body.ok).toBe(true);
+
+    // Group disappears from Bob's list, while Alice keeps the expense & historical math
+    const bobTrips = await bobClient("GET", "/trips");
+    expect((bobTrips.body as any[]).some((t) => t.id === tripId)).toBe(false);
+
+    const aliceTripAfter = await aliceClient("GET", `/trips/${tripId}`);
+    expect(aliceTripAfter.status).toBe(200);
+    expect(aliceTripAfter.body.expenses).toHaveLength(1);
+    expect(aliceTripAfter.body.settlements).toHaveLength(1);
+    const leftSeat = (aliceTripAfter.body.members as any[]).find((m) => m.id === bobMemberId);
+    expect(leftSeat?.userId).toBeNull();
+    expect(leftSeat?.name).toContain("(Left)");
+
+    // Idempotent loan creation replay
+    const loanPayload = {
+      direction: "lent",
+      counterpartyName: bob.name,
+      counterpartyEmail: bob.email,
+      counterpartyUserId: bob.id,
+      currency: "INR",
+      principal: 5000,
+      date: "2026-12-06",
+      idempotencyKey: `offline-loan-${tag}`,
+    };
+    const l1 = await aliceClient("POST", "/ledger/loans", loanPayload);
+    const l2 = await aliceClient("POST", "/ledger/loans", loanPayload);
+    expect(l1.status).toBe(201);
+    expect([200, 201]).toContain(l2.status);
+    expect(l2.body.id).toBe(l1.body.id);
+    expect(alice.id).toBeTruthy();
   });
 });

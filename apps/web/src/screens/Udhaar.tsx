@@ -40,7 +40,7 @@ import { useTranslation } from "react-i18next";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import { CurrencyPicker } from "../components/CurrencyPicker";
 import { Field, Segmented, inputClass } from "../components/controls";
-import { ConfirmSheet, ErrorNote, LoadError, Loading, Sheet } from "../components/feedback";
+import { ConfirmSheet, ErrorNote, LoadError, Loading, Sheet, showSnackbar } from "../components/feedback";
 import { Card, PrimaryButton, Screen, SectionTitle } from "../components/Screen";
 import { cn, todayIso } from "../lib/format";
 
@@ -82,6 +82,11 @@ export function NewLoan() {
       },
       {
         onSuccess: (res) => {
+          if (res?.offlineQueued) {
+            showSnackbar({ message: t("offline.savedToast") });
+            navigate("/friends", { replace: true });
+            return;
+          }
           navigate(
             `/loans/${res.id}?token=${encodeURIComponent(res.confirmToken)}${res.emailSent ? "&emailSent=1" : ""}`,
             { replace: true },

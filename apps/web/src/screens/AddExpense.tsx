@@ -64,7 +64,7 @@ import { Navigate, useNavigate, useParams, useSearchParams } from "react-router"
 import { Avatar } from "../components/Avatar";
 import { Chip, Field, Segmented, inputBase, inputClass } from "../components/controls";
 import { CurrencyPicker } from "../components/CurrencyPicker";
-import { ConfirmSheet, ErrorNote, LoadError, Loading, Sheet } from "../components/feedback";
+import { ConfirmSheet, ErrorNote, LoadError, Loading, Sheet, showSnackbar } from "../components/feedback";
 import { CATEGORY_ICONS, GroupIcon } from "../components/icons";
 import { Money } from "../components/Money";
 import { ReceiptCropModal } from "../components/ReceiptCropModal";
@@ -416,7 +416,14 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
           owed: m === hiddenFromMember ? 0 : (split.amounts[m] ?? 0),
         })),
       },
-      { onSuccess: () => navigate(backTo, { replace: true }) },
+      {
+        onSuccess: (res) => {
+          if (res?.offlineQueued) {
+            showSnackbar({ message: t("offline.savedToast") });
+          }
+          navigate(backTo, { replace: true });
+        },
+      },
     );
 
   return (

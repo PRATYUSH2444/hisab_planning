@@ -1,4 +1,11 @@
-import { configureApi, flushOfflineQuickTabs, queryClient, subscribeRealtimeSync, useMe } from "@hisab/api-client";
+import {
+  configureApi,
+  flushOfflineMutations,
+  flushOfflineQuickTabs,
+  queryClient,
+  subscribeRealtimeSync,
+  useMe,
+} from "@hisab/api-client";
 import { hasSavedLanguage, initI18n, setLanguage } from "@hisab/i18n";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode, Suspense, lazy, useEffect } from "react";
@@ -52,9 +59,11 @@ function RequireAuth() {
     if (!uid) return;
     const unsub = subscribeRealtimeSync();
     const runFlush = () => {
-      void flushOfflineQuickTabs().then(({ synced }) => {
-        if (synced > 0) {
-          showSnackbar({ message: t("quickTab.offlineSyncedToast", { count: synced }) });
+      void Promise.all([flushOfflineQuickTabs(), flushOfflineMutations()]).then(([qt, gen]) => {
+        if (gen.synced > 0) {
+          showSnackbar({ message: t("offline.syncedToast", { count: gen.synced + qt.synced }) });
+        } else if (qt.synced > 0) {
+          showSnackbar({ message: t("quickTab.offlineSyncedToast", { count: qt.synced }) });
         }
       });
     };

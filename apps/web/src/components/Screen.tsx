@@ -1,6 +1,15 @@
-import { useTodayFeed } from "@hisab/api-client";
+import {
+  flushOfflineMutations,
+  flushOfflineQuickTabs,
+  getQueuedMutations,
+  getQueuedQuickTabs,
+  subscribeOfflineMutations,
+  subscribeOfflineQuickTabs,
+  useTodayFeed,
+} from "@hisab/api-client";
 import {
   ArrowLeftIcon,
+  ArrowsClockwiseIcon,
   BellIcon,
   HouseIcon,
   MagnifyingGlassIcon,
@@ -8,12 +17,14 @@ import {
   UserCircleIcon,
   UsersIcon,
   UsersThreeIcon,
+  WarningCircleIcon,
   type Icon,
 } from "@phosphor-icons/react";
-import { useState, type HTMLAttributes, type ReactNode } from "react";
+import { useEffect, useState, type HTMLAttributes, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { NavLink, useNavigate } from "react-router";
 import { cn } from "../lib/format";
+import { showSnackbar } from "./feedback";
 import { GlobalSearchSheet, NotificationsSheet } from "./FinalSpecModals";
 import { LanguageToggle } from "./LanguageToggle";
 import { LogoMark } from "./Logo";
@@ -50,6 +61,39 @@ export function Screen({
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [online, setOnline] = useState(() => (typeof navigator === "undefined" ? true : navigator.onLine));
+  const [pendingQuickTabs, setPendingQuickTabs] = useState(() => getQueuedQuickTabs().length);
+  const [pendingMutations, setPendingMutations] = useState(() => getQueuedMutations().length);
+  const [syncingOffline, setSyncingOffline] = useState(false);
+
+  useEffect(() => {
+    const onOnline = () => setOnline(true);
+    const onOffline = () => setOnline(false);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    const unsubQt = subscribeOfflineQuickTabs((items) => setPendingQuickTabs(items.length));
+    const unsubMut = subscribeOfflineMutations((items) => setPendingMutations(items.length));
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+      unsubQt();
+      unsubMut();
+    };
+  }, []);
+
+  const pendingOfflineCount = pendingQuickTabs + pendingMutations;
+  const handleSyncOffline = async () => {
+    setSyncingOffline(true);
+    try {
+      const [qt, gen] = await Promise.all([flushOfflineQuickTabs(), flushOfflineMutations()]);
+      const synced = qt.synced + gen.synced;
+      if (synced > 0) {
+        showSnackbar({ message: t("offline.syncedToast", { count: synced }) });
+      }
+    } finally {
+      setSyncingOffline(false);
+    }
+  };
   const notifCount = (today.data ?? []).filter(
     (item) =>
       item.kind === "friend_request_received" ||
@@ -121,6 +165,29 @@ export function Screen({
       </header>
 
       <main className={cn("mx-auto max-w-lg px-4 pt-4", tabs && addExpenseFor ? "pb-40" : tabs ? "pb-24" : action ? "pb-28" : "pb-10")}>
+        {(!online || pendingOfflineCount > 0) && (
+          <div className="mb-3 flex items-center justify-between gap-2 rounded-card border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-900 dark:text-amber-200 print:hidden">
+            <span className="flex min-w-0 items-center gap-2">
+              <WarningCircleIcon size={15} weight="fill" className="shrink-0 text-amber-500" />
+              <span className="truncate">
+                {!online
+                  ? t("offline.bannerOffline")
+                  : t("offline.bannerPending", { count: pendingOfflineCount })}
+              </span>
+            </span>
+            {online && pendingOfflineCount > 0 && (
+              <button
+                type="button"
+                disabled={syncingOffline}
+                onClick={handleSyncOffline}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-500/40 bg-surface px-2.5 py-1 text-[11px] font-bold text-ink transition hover:border-ink/40 disabled:opacity-50"
+              >
+                <ArrowsClockwiseIcon size={12} weight="bold" className={syncingOffline ? "animate-spin" : ""} />
+                {syncingOffline ? t("offline.syncing") : t("offline.syncNow")}
+              </button>
+            )}
+          </div>
+        )}
         {children}
       </main>
 

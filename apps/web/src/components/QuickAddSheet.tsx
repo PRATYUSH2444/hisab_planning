@@ -170,7 +170,7 @@ export function QuickAddSheet({
 
       <QuickTabSheet open={chaiOpen} onClose={() => setChaiOpen(false)} source="sheet" />
       <OneLineEntrySheet open={oneLineOpen} onClose={() => setOneLineOpen(false)} tripId={tripId} />
-      <BillRouletteSheet open={rouletteOpen} onClose={() => setRouletteOpen(false)} />
+      <BillRouletteSheet open={rouletteOpen} onClose={() => setRouletteOpen(false)} tripId={tripId} />
     </>
   );
 }

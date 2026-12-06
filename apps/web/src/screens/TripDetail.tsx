@@ -10,6 +10,7 @@ import {
   useDeleteTrip,
   useFriends,
   useKitty,
+  useLeaveTrip,
   useMoveOutMember,
   useRecurringBills,
   useRemoveMember,
@@ -53,7 +54,7 @@ import { Link, useNavigate, useParams } from "react-router";
 import { Avatar, AvatarStack } from "../components/Avatar";
 import { CurrencyPicker } from "../components/CurrencyPicker";
 import { Field, Segmented, Switch, inputClass } from "../components/controls";
-import { ConfirmSheet, EmptyState, ErrorNote, LoadError, Loading, Sheet } from "../components/feedback";
+import { ConfirmSheet, EmptyState, ErrorNote, LoadError, Loading, Sheet, showSnackbar } from "../components/feedback";
 import { GroupToolsSheet, type GroupToolMode } from "../components/GroupToolsSheet";
 import { CategoryIcon, GroupIcon } from "../components/icons";
 import { Money, useMoney } from "../components/Money";
@@ -380,6 +381,7 @@ function TripView({ trip }: { trip: Trip }) {
   const name = useMemberName(trip);
   const update = useUpdateTrip(trip.id);
   const deleteTrip = useDeleteTrip(trip.id);
+  const leaveTrip = useLeaveTrip(trip.id);
   const addItinerary = useAddItinerary(trip.id);
   const delItinerary = useDeleteItinerary(trip.id);
   const aiChat = useAiChat(trip.id);
@@ -404,6 +406,7 @@ function TripView({ trip }: { trip: Trip }) {
   const [egCurrency, setEgCurrency] = useState(trip.currency);
   const [egDestination, setEgDestination] = useState(trip.destination ?? "");
   const [confirmDeleteTrip, setConfirmDeleteTrip] = useState(false);
+  const [confirmLeaveTrip, setConfirmLeaveTrip] = useState(false);
   const [copied, setCopied] = useState(false);
   const [addStopOpen, setAddStopOpen] = useState(false);
   const [stopTitle, setStopTitle] = useState("");
@@ -1187,6 +1190,24 @@ function TripView({ trip }: { trip: Trip }) {
         onConfirm={() => deleteTrip.mutate(undefined, { onSuccess: () => navigate("/trips", { replace: true }) })}
       />
 
+      <ConfirmSheet
+        open={confirmLeaveTrip}
+        onClose={() => setConfirmLeaveTrip(false)}
+        title={t("trips.leaveGroupConfirm", { group: trip.name })}
+        onConfirm={() =>
+          leaveTrip.mutate(undefined, {
+            onSuccess: () => {
+              showSnackbar({ message: t("trips.leftGroupToast", { group: trip.name }) });
+              navigate("/trips", { replace: true });
+            },
+            onError: () => {
+              setConfirmLeaveTrip(false);
+              setMoreOpen(true);
+            },
+          })
+        }
+      />
+
       <Sheet open={editGroupOpen} onClose={() => setEditGroupOpen(false)} label={t("trips.editName")}>
         <form
           onSubmit={(e) => {
@@ -1308,6 +1329,22 @@ function TripView({ trip }: { trip: Trip }) {
             <PrinterIcon size={20} weight="duotone" />
             <span className="text-sm font-bold text-ink">{t("finalSpec.flat.printRecap")}</span>
           </button>
+          {!trip.isDirect && (
+            <>
+              <ErrorNote error={leaveTrip.error} />
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  setConfirmLeaveTrip(true);
+                }}
+                className="flex w-full items-center gap-3 rounded-card border border-owe-600/30 bg-owe-50/40 p-3.5 text-left text-owe-600 hover:border-owe-600"
+              >
+                <DoorOpenIcon size={20} weight="duotone" />
+                <span className="text-sm font-bold">{t("trips.leaveGroup")}</span>
+              </button>
+            </>
+          )}
         </div>
       </Sheet>
 

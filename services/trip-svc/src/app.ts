@@ -11,7 +11,7 @@ import type {
   TripSummary,
 } from "@hisab/contracts";
 import { directSplitInputSchema, GROUP_TYPES, isoDateSchema, itineraryInputSchema } from "@hisab/contracts";
-import { canonicalFriendKey, isCurrency, MAX_AMOUNT_MINOR } from "@hisab/core";
+import { canonicalFriendKey, isCurrency, MAX_AMOUNT_MINOR, netBalances } from "@hisab/core";
 import {
   activity,
   expenses,
@@ -27,7 +27,7 @@ import {
   users,
 } from "@hisab/db";
 import { processNotificationEvent } from "@hisab/notify-svc";
-import { ApiError, attachErrorHandler, newId, readBody, readRawJson, requireUserId, type ServiceEnv } from "@hisab/service-kit";
+import { ApiError, attachErrorHandler, newId, publishSyncEvent, readBody, readRawJson, requireUserId, type ServiceEnv } from "@hisab/service-kit";
 import { and, asc, desc, eq, inArray, isNull, ne } from "drizzle-orm";
 import { Hono } from "hono";
 import { mountFlatAndImportRoutes } from "./flatAndImport";
@@ -815,6 +815,101 @@ export function createTripApp() {
       await tx.delete(tripMembers).where(eq(tripMembers.id, memberId));
     });
     return c.json({});
+  });
+
+  app.post("/trips/:id/leave", async (c) => {
+    const userId = requireUserId(c);
+    const g = await loadTripForUser(c.req.param("id"), userId);
+    const db = await getDb();
+
+    const [members, expRows, setRows, kittyRows, recRows, turnRows] = await Promise.all([
+      loadTripMembers(g.id),
+      db.select().from(expenses).where(and(eq(expenses.tripId, g.id), isNull(expenses.deletedAt))),
+      db.select().from(settlements).where(and(eq(settlements.tripId, g.id), isNull(settlements.deletedAt))),
+      db.select().from(kittyContributions).where(and(eq(kittyContributions.tripId, g.id), isNull(kittyContributions.deletedAt))),
+      db.select().from(recurringBills).where(eq(recurringBills.tripId, g.id)),
+      db.select().from(turnTrackers).where(and(eq(turnTrackers.tripId, g.id), isNull(turnTrackers.deletedAt))),
+    ]);
+
+    const otherRealUsers = members.filter((m) => m.id !== g.myMemberId && Boolean(m.userId));
+    if (otherRealUsers.length === 0) {
+      throw new ApiError(409, "last_member_must_delete");
+    }
+
+    const expIds = expRows.map((e) => e.id);
+    const shareRows = expIds.length > 0 ? await db.select().from(expenseShares).where(inArray(expenseShares.expenseId, expIds)) : [];
+    const sharesByExp = new Map<string, typeof shareRows>();
+    for (const s of shareRows) {
+      sharesByExp.set(s.expenseId, [...(sharesByExp.get(s.expenseId) ?? []), s]);
+    }
+
+    const currencies = new Set([
+      ...expRows.map((e) => e.currency),
+      ...setRows.map((s) => s.currency),
+      ...kittyRows.map((k) => k.currency),
+    ]);
+
+    for (const cur of currencies) {
+      const curExps = expRows
+        .filter((e) => e.currency === cur)
+        .map((e) => {
+          const list = sharesByExp.get(e.id) ?? [];
+          return {
+            paid: Object.fromEntries(list.map((s) => [s.memberId, s.paid])),
+            owed: Object.fromEntries(list.map((s) => [s.memberId, s.owed])),
+          };
+        });
+      const curPays = [
+        ...setRows.filter((s) => s.currency === cur).map((s) => ({ from: s.fromMember, to: s.toMember, amount: s.amount })),
+        ...kittyRows
+          .filter((k) => k.currency === cur && k.memberId !== k.holderMemberId)
+          .map((k) =>
+            k.kind === "deposit"
+              ? { from: k.memberId, to: k.holderMemberId, amount: k.amount }
+              : { from: k.holderMemberId, to: k.memberId, amount: k.amount },
+          ),
+      ];
+      const net = netBalances(curExps, curPays);
+      if ((net.get(g.myMemberId) ?? 0) !== 0) {
+        throw new ApiError(409, "settle_before_leaving");
+      }
+    }
+
+    if (recRows.some((r) => !r.paused && r.paidByMember === g.myMemberId)) {
+      throw new ApiError(409, "recurring_payer_in_use");
+    }
+
+    await db.transaction(async (tx) => {
+      for (const r of recRows) {
+        if (r.memberIds.includes(g.myMemberId)) {
+          const next = r.memberIds.filter((id) => id !== g.myMemberId);
+          await tx
+            .update(recurringBills)
+            .set({ memberIds: next, paused: next.length === 0 ? true : r.paused })
+            .where(eq(recurringBills.id, r.id));
+        }
+      }
+      for (const tr of turnRows) {
+        if (tr.memberIds.includes(g.myMemberId)) {
+          const next = tr.memberIds.filter((id) => id !== g.myMemberId);
+          await tx
+            .update(turnTrackers)
+            .set({ memberIds: next, currentIndex: next.length > 0 ? tr.currentIndex % next.length : 0 })
+            .where(eq(turnTrackers.id, tr.id));
+        }
+      }
+      const seat = members.find((m) => m.id === g.myMemberId);
+      const departedName = seat?.name ? `${seat.name} (Left)` : "Former member";
+      await tx
+        .update(tripMembers)
+        .set({ userId: null, email: null, name: departedName })
+        .where(eq(tripMembers.id, g.myMemberId));
+    });
+
+    const remainingUids = otherRealUsers.map((m) => m.userId!).filter(Boolean);
+    publishSyncEvent([userId, ...remainingUids], { kind: "trip", resourceId: g.id, action: "member_left" });
+    publishSyncEvent([userId, ...remainingUids], { kind: "friend", resourceId: g.id, action: "member_left" });
+    return c.json({ ok: true, tripId: g.id });
   });
 
   app.get("/invites/:token", async (c) => {

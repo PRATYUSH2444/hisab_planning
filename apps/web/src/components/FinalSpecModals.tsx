@@ -1,4 +1,5 @@
 import {
+  fetchSignedReceiptUrl,
   useAcceptFriendRequest,
   useActivity,
   useCollections,
@@ -9,6 +10,7 @@ import {
   useDeclineFriendRequest,
   useFriendLedgers,
   useLoans,
+  useRejectCollectionContribution,
   useRejectLoan,
   useRejectPayClaim,
   useRejectRepayment,
@@ -85,12 +87,15 @@ export function GlobalSearchSheet({ open, onClose }: { open: boolean; onClose: (
     return (activity.data ?? [])
       .filter(
         (a) =>
-          (a.type === "expense_added" || a.type === "expense_updated") &&
-          a.data.expenseId &&
           !a.tripDeleted &&
-          ((a.data.description ?? "").toLowerCase().includes(q) || a.tripName.toLowerCase().includes(q)),
+          ((a.type === "expense_added" || a.type === "expense_updated") && Boolean(a.data.expenseId) ||
+            a.type === "quick_tab_added") &&
+          ((a.data.description ?? "").toLowerCase().includes(q) ||
+            a.tripName.toLowerCase().includes(q) ||
+            (a.data.category ?? "").toLowerCase().includes(q) ||
+            (a.data.note ?? "").toLowerCase().includes(q)),
       )
-      .slice(0, 5);
+      .slice(0, 6);
   }, [activity.data, q]);
 
   const isLoading = (friends.isPending && !friends.data) || (trips.isPending && !trips.data);
@@ -203,7 +208,11 @@ export function GlobalSearchSheet({ open, onClose }: { open: boolean; onClose: (
                       type="button"
                       onClick={() => {
                         onClose();
-                        navigate(`/trips/${a.tripId}/expenses/${a.data.expenseId}`);
+                        if (a.type === "quick_tab_added") {
+                          navigate(a.data.friendKey ? `/friends/${encodeURIComponent(a.data.friendKey)}` : "/activity");
+                        } else {
+                          navigate(`/trips/${a.tripId}/expenses/${a.data.expenseId}`);
+                        }
                       }}
                       className="flex w-full items-center gap-3 px-3.5 py-2.5 text-left hover:bg-surface"
                     >
@@ -211,8 +220,12 @@ export function GlobalSearchSheet({ open, onClose }: { open: boolean; onClose: (
                         <ReceiptIcon size={16} weight="duotone" />
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-bold text-ink">{a.data.description}</span>
-                        <span className="block truncate text-[11px] text-muted">{a.tripName}</span>
+                        <span className="block truncate text-sm font-bold text-ink">
+                          {a.data.description || a.data.note || a.data.category || t("quickTab.title")}
+                        </span>
+                        <span className="block truncate text-[11px] text-muted">
+                          {a.type === "quick_tab_added" ? `${t("quickTab.title")} · ${a.actorName}` : a.tripName}
+                        </span>
                       </span>
                       {a.data.amount && a.data.currency && (
                         <span className="num text-xs font-extrabold text-ink">
@@ -301,6 +314,18 @@ export function NotificationsSheet({ open, onClose }: { open: boolean; onClose: 
   const rejectRepayment = useRejectRepayment();
   const acceptFriend = useAcceptFriendRequest();
   const declineFriend = useDeclineFriendRequest();
+  const [proofUrl, setProofUrl] = useState<string | null>(null);
+  const [loadingProofId, setLoadingProofId] = useState<string | null>(null);
+
+  const openProof = async (itemId: string, proofKey: string) => {
+    setLoadingProofId(itemId);
+    try {
+      const res = await fetchSignedReceiptUrl(proofKey);
+      setProofUrl(res.url);
+    } finally {
+      setLoadingProofId(null);
+    }
+  };
 
   const items = today.data ?? [];
   const mutError =
@@ -314,6 +339,7 @@ export function NotificationsSheet({ open, onClose }: { open: boolean; onClose: 
     rejectRepayment.error;
 
   return (
+    <>
     <Sheet open={open} onClose={onClose} label={t("finalSpec.chrome.notificationsTitle")}>
       <div className="space-y-3">
         <div className="flex items-center justify-between border-b border-line pb-3">
@@ -365,10 +391,23 @@ export function NotificationsSheet({ open, onClose }: { open: boolean; onClose: 
                   key={item.id}
                   className="flex items-center gap-3 rounded-card border border-line bg-surface p-3.5 shadow-card"
                 >
-                  <Link to={target} onClick={onClose} className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-bold text-ink">{item.title}</p>
-                    <p className="mt-0.5 truncate text-xs text-muted">{item.subtitle}</p>
-                  </Link>
+                  <div className="min-w-0 flex-1">
+                    <Link to={target} onClick={onClose} className="block min-w-0">
+                      <p className="truncate text-sm font-bold text-ink">{item.title}</p>
+                      <p className="mt-0.5 truncate text-xs text-muted">{item.subtitle}</p>
+                    </Link>
+                    {item.kind === "pay_claim_confirm" && item.proofKey && (
+                      <button
+                        type="button"
+                        disabled={loadingProofId === item.id}
+                        onClick={() => void openProof(item.id, item.proofKey!)}
+                        className="mt-1.5 inline-flex items-center gap-1 rounded-md border border-line bg-canvas px-2 py-0.5 text-[11px] font-bold text-ink hover:border-ink/40"
+                      >
+                        <ReceiptIcon size={12} weight="bold" />
+                        {loadingProofId === item.id ? t("common.loading") : t("today.viewProof")}
+                      </button>
+                    )}
+                  </div>
                   {item.kind === "friend_request_received" && item.requestId ? (
                     <div className="flex shrink-0 items-center gap-1.5">
                       <button
@@ -467,21 +506,61 @@ export function NotificationsSheet({ open, onClose }: { open: boolean; onClose: 
         )}
       </div>
     </Sheet>
+
+      <Sheet open={Boolean(proofUrl)} onClose={() => setProofUrl(null)} label={t("today.paymentProofTitle")}>
+        <div className="space-y-3">
+          <div className="flex items-center justify-between border-b border-line pb-2.5">
+            <h3 className="text-base font-extrabold text-ink">{t("today.paymentProofTitle")}</h3>
+            <button
+              type="button"
+              onClick={() => setProofUrl(null)}
+              aria-label={t("common.close")}
+              className="inline-flex size-8 items-center justify-center rounded-md border border-line bg-surface text-muted hover:text-ink"
+            >
+              <XIcon size={16} weight="bold" />
+            </button>
+          </div>
+          {proofUrl && (
+            <img
+              src={proofUrl}
+              alt={t("today.paymentProofTitle")}
+              className="max-h-[65dvh] w-full rounded-card border border-line bg-surface object-contain"
+            />
+          )}
+        </div>
+      </Sheet>
+    </>
   );
 }
 
 function CollectionConfirmMini({ collectionId, contribId }: { collectionId: string; contribId: string }) {
   const { t } = useTranslation();
   const confirm = useConfirmCollectionContribution(collectionId);
+  const reject = useRejectCollectionContribution(collectionId);
   return (
-    <button
-      type="button"
-      disabled={confirm.isPending}
-      onClick={() => confirm.mutate(contribId)}
-      className="shrink-0 rounded-md bg-ink px-3 py-1.5 text-xs font-bold text-canvas"
-    >
-      {t("today.confirm")}
-    </button>
+    <div className="flex shrink-0 flex-col items-end gap-1">
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          disabled={reject.isPending || confirm.isPending}
+          onClick={() => reject.mutate(contribId)}
+          className="rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs font-bold text-muted hover:text-owe-600"
+        >
+          {t("today.reject")}
+        </button>
+        <button
+          type="button"
+          disabled={confirm.isPending || reject.isPending}
+          onClick={() => confirm.mutate(contribId)}
+          className="rounded-md bg-ink px-3 py-1.5 text-xs font-bold text-canvas"
+        >
+          {t("today.confirm")}
+        </button>
+      </div>
+      {(confirm.error ?? reject.error) && (
+        <ErrorNote error={confirm.error ?? reject.error} />
+      )}
+    </div>
   );
 }
 
@@ -496,12 +575,10 @@ export function OneLineEntrySheet({
 }) {
   const { t, i18n } = useTranslation();
   const me = useUser();
-  const trips = useTrips();
   const navigate = useNavigate();
   const [text, setText] = useState("");
 
   const parsed = useMemo(() => parseOneLineExpense(text, me.currency), [text, me.currency]);
-  const fallbackTripId = tripId ?? (trips.data ?? [])[0]?.id;
 
   const handleGo = () => {
     if (!parsed) return;
@@ -515,9 +592,10 @@ export function OneLineEntrySheet({
     if (parsed.friendNames.length > 0) {
       params.set("with", parsed.friendNames.join(","));
     }
-    if (fallbackTripId) {
-      navigate(`/trips/${fallbackTripId}/expenses/new?${params.toString()}`);
+    if (tripId) {
+      navigate(`/trips/${tripId}/expenses/new?${params.toString()}`);
     } else {
+      params.set("tab", "friend");
       navigate(`/expense/new?${params.toString()}`);
     }
   };
@@ -570,11 +648,10 @@ export function OneLineEntrySheet({
   );
 }
 
-export function BillRouletteSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function BillRouletteSheet({ open, onClose, tripId }: { open: boolean; onClose: () => void; tripId?: string }) {
   const { t } = useTranslation();
   const me = useUser();
   const friends = useFriendLedgers();
-  const trips = useTrips();
   const navigate = useNavigate();
   const [selected, setSelected] = useState<string[]>([]);
   const [spinning, setSpinning] = useState(false);
@@ -610,8 +687,6 @@ export function BillRouletteSheet({ open, onClose }: { open: boolean; onClose: (
       }
     }, 95);
   };
-
-  const firstTripId = (trips.data ?? [])[0]?.id;
 
   return (
     <Sheet open={open} onClose={onClose} label={t("finalSpec.quickAdd.rouletteTitle")}>
@@ -663,10 +738,10 @@ export function BillRouletteSheet({ open, onClose }: { open: boolean; onClose: (
               type="button"
               onClick={() => {
                 onClose();
-                if (firstTripId) {
-                  navigate(`/trips/${firstTripId}/expenses/new?payerName=${encodeURIComponent(winner)}`);
+                if (tripId) {
+                  navigate(`/trips/${tripId}/expenses/new?payerName=${encodeURIComponent(winner)}`);
                 } else {
-                  navigate(`/expense/new?payerName=${encodeURIComponent(winner)}`);
+                  navigate(`/expense/new?tab=friend&payerName=${encodeURIComponent(winner)}`);
                 }
               }}
               className="inline-flex items-center gap-1.5 rounded-md bg-ink px-3.5 py-2 text-xs font-bold text-canvas"

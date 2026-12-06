@@ -738,95 +738,112 @@ export function FriendDetail() {
         </HeroCard>
 
         {/* Primary Action Row: 1 wide + max 2 square 48px IconButtons */}
-        <div className="space-y-2">
-          <div className="flex items-center gap-2">
-            {isSettled ? (
-              <>
-                <Button
-                  variant="primary"
-                  className="flex-1"
-                  onClick={() => {
-                    const qs = new URLSearchParams({ tab: "friend", withFriend: summary.friendKey, name: summary.name });
-                    if (summary.email) qs.set("email", summary.email);
-                    if (summary.userId) qs.set("userId", summary.userId);
-                    navigate(`/expense/new?${qs.toString()}`);
-                  }}
-                  icon={<PlusIcon size={20} weight="regular" />}
-                >
-                  {t("friendsDetail.addSplit")}
-                </Button>
-                <IconButton
-                  ariaLabel={t("friendsDetail.qrCardTitle")}
-                  disabled={createPayLink.isPending}
-                  onClick={handleOpenPayQr}
-                >
-                  <QrCodeIcon size={20} weight="regular" />
-                </IconButton>
-              </>
-            ) : (
-              <>
-                <Button
-                  variant="primary"
-                  className="flex-1"
-                  onClick={() => setSettleOpen(true)}
-                  icon={<CheckCircleIcon size={20} weight="regular" />}
-                >
-                  {t("friendsDetail.settleUpBtn")}
-                </Button>
-                <IconButton
-                  ariaLabel={t("friends.payLink")}
-                  disabled={createPayLink.isPending}
-                  onClick={handlePayLinkTap}
-                  onPointerDown={() => {
-                    payLongPressedRef.current = false;
-                    payLongPressRef.current = setTimeout(() => {
-                      payLongPressedRef.current = true;
-                      handleOpenPayQr();
-                    }, 500);
-                  }}
-                  onPointerUp={() => {
-                    if (payLongPressRef.current) clearTimeout(payLongPressRef.current);
-                  }}
-                  onPointerLeave={() => {
-                    if (payLongPressRef.current) clearTimeout(payLongPressRef.current);
-                  }}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    handleOpenPayQr();
-                  }}
-                >
-                  <LinkSimpleIcon size={20} weight="regular" />
-                </IconButton>
-                {activeVal > 0 && (
-                  <IconButton
-                    ariaLabel={t("friendsDetail.sendGentleNudge")}
-                    onClick={() => setNudgeOpen(true)}
-                  >
-                    <BellIcon size={20} weight="regular" />
-                  </IconButton>
+        {(() => {
+          const openDirectSplit = () => {
+            const qs = new URLSearchParams({ tab: "friend", withFriend: summary.friendKey, name: summary.name });
+            if (summary.email) qs.set("email", summary.email);
+            if (summary.userId) qs.set("userId", summary.userId);
+            navigate(`/expense/new?${qs.toString()}`);
+          };
+          return (
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                {isSettled ? (
+                  <>
+                    <Button
+                      variant="primary"
+                      className="flex-1"
+                      onClick={openDirectSplit}
+                      icon={<PlusIcon size={20} weight="regular" />}
+                    >
+                      {t("friendsDetail.addSplit")}
+                    </Button>
+                    <IconButton
+                      ariaLabel={t("friendsDetail.qrCardTitle")}
+                      disabled={createPayLink.isPending}
+                      onClick={handleOpenPayQr}
+                    >
+                      <QrCodeIcon size={20} weight="regular" />
+                    </IconButton>
+                  </>
+                ) : (
+                  <>
+                    <Button
+                      variant="primary"
+                      className="flex-1"
+                      onClick={() => setSettleOpen(true)}
+                      icon={<CheckCircleIcon size={20} weight="regular" />}
+                    >
+                      {t("friendsDetail.settleUpBtn")}
+                    </Button>
+                    <IconButton
+                      ariaLabel={t("friends.payLink")}
+                      disabled={createPayLink.isPending}
+                      onClick={handlePayLinkTap}
+                      onPointerDown={() => {
+                        payLongPressedRef.current = false;
+                        payLongPressRef.current = setTimeout(() => {
+                          payLongPressedRef.current = true;
+                          handleOpenPayQr();
+                        }, 500);
+                      }}
+                      onPointerUp={() => {
+                        if (payLongPressRef.current) clearTimeout(payLongPressRef.current);
+                      }}
+                      onPointerLeave={() => {
+                        if (payLongPressRef.current) clearTimeout(payLongPressRef.current);
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        handleOpenPayQr();
+                      }}
+                    >
+                      <LinkSimpleIcon size={20} weight="regular" />
+                    </IconButton>
+                    {activeVal > 0 && (
+                      <IconButton
+                        ariaLabel={t("friendsDetail.sendGentleNudge")}
+                        onClick={() => setNudgeOpen(true)}
+                      >
+                        <BellIcon size={20} weight="regular" />
+                      </IconButton>
+                    )}
+                  </>
                 )}
-              </>
-            )}
-          </div>
+              </div>
 
-          {/* Secondary Action Row: 2 equal buttons */}
-          <div className="grid grid-cols-2 gap-2">
-            <Button
-              variant="secondary"
-              onClick={() => navigate(`/loans/new?${newLoanSearch}`)}
-              icon={<HandCoinsIcon size={20} weight="regular" />}
-            >
-              {t("friendsDetail.newUdhaarShort")}
-            </Button>
-            <Button
-              variant="secondary"
-              onClick={() => setChaiOpen(true)}
-              icon={<CoffeeIcon size={20} weight="regular" />}
-            >
-              {t("friendsDetail.chaiTabShort")}
-            </Button>
-          </div>
-        </div>
+              {/* Secondary Action Row */}
+              <div className={cn("grid gap-2", isSettled ? "grid-cols-2" : "grid-cols-3")}>
+                {!isSettled && (
+                  <Button
+                    variant="secondary"
+                    className="px-2.5 text-xs"
+                    onClick={openDirectSplit}
+                    icon={<PlusIcon size={17} weight="regular" />}
+                  >
+                    <span className="truncate">{t("friendsDetail.addSplit")}</span>
+                  </Button>
+                )}
+                <Button
+                  variant="secondary"
+                  className={isSettled ? undefined : "px-2.5 text-xs"}
+                  onClick={() => navigate(`/loans/new?${newLoanSearch}`)}
+                  icon={<HandCoinsIcon size={isSettled ? 20 : 17} weight="regular" />}
+                >
+                  <span className="truncate">{t("friendsDetail.newUdhaarShort")}</span>
+                </Button>
+                <Button
+                  variant="secondary"
+                  className={isSettled ? undefined : "px-2.5 text-xs"}
+                  onClick={() => setChaiOpen(true)}
+                  icon={<CoffeeIcon size={isSettled ? 20 : 17} weight="regular" />}
+                >
+                  <span className="truncate">{t("friendsDetail.chaiTabShort")}</span>
+                </Button>
+              </div>
+            </div>
+          );
+        })()}
 
         <ErrorNote error={createPayLink.error ?? removeFriend.error ?? delActivity.error} />
 

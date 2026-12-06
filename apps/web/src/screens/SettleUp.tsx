@@ -20,7 +20,7 @@ import { useNavigate, useSearchParams } from "react-router";
 import { Avatar } from "../components/Avatar";
 import { Field, inputClass } from "../components/controls";
 import { CurrencyPicker } from "../components/CurrencyPicker";
-import { ErrorNote } from "../components/feedback";
+import { ErrorNote, showSnackbar } from "../components/feedback";
 import { Card, PrimaryButton, Screen } from "../components/Screen";
 import { RAIL_LABEL, cn, methodsForCurrency, todayIso } from "../lib/format";
 import { TripLoader } from "./TripDetail";
@@ -82,7 +82,14 @@ function SettleForm({ trip }: { trip: TripDetail }) {
   const submit = () =>
     add.mutate(
       { currency, from, to, amount: amount!, date: todayIso(), method, note: note.trim() || null },
-      { onSuccess: () => navigate(backTo, { replace: true }) },
+      {
+        onSuccess: (res) => {
+          if (res?.offlineQueued) {
+            showSnackbar({ message: t("offline.savedToast") });
+          }
+          navigate(backTo, { replace: true });
+        },
+      },
     );
 
   return (

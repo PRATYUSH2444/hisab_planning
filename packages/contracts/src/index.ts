@@ -682,6 +682,7 @@ export interface TodayItem {
   recurringId?: string;
   tripId?: string;
   dueDate?: string;
+  proofKey?: string | null;
 }
 
 // ---------------------------------------------------------------------------

@@ -1991,6 +1991,7 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
           amountMinor: claim.amount,
           friendKey: claim.friendKey,
           claimId: claim.id,
+          proofKey: claim.proofKey ?? null,
         });
       } else {
         items.push({
@@ -2003,6 +2004,7 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
           amountMinor: claim.amount,
           friendKey: claim.friendKey,
           claimId: claim.id,
+          proofKey: claim.proofKey ?? null,
         });
       }
     }
