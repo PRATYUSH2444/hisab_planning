@@ -265,8 +265,8 @@ export function Friends() {
         </div>
       </div>
 
-      {friends.isPending && <Loading />}
-      {friends.isError && <LoadError error={friends.error} onRetry={() => void friends.refetch()} />}
+      {friends.isPending && !friends.data && <Loading />}
+      {friends.isError && !friends.data && <LoadError error={friends.error} onRetry={() => void friends.refetch()} />}
 
       {friends.data && filtered.length === 0 && incomingPending.length === 0 && (
         <EmptyState

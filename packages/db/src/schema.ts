@@ -299,6 +299,8 @@ export const settlements = pgTable(
     amount: bigint("amount", { mode: "number" }).notNull(),
     date: text("date").notNull(),
     method: text("method").$type<PaymentMethod>().notNull().default("upi"),
+    reference: text("reference"),
+    proofKey: text("proof_key").references(() => receiptBlobs.key, { onDelete: "set null" }),
     note: text("note"),
     createdBy: text("created_by")
       .notNull()
@@ -312,6 +314,9 @@ export const settlements = pgTable(
     index("settlements_to_idx").on(t.toMember),
     index("settlements_deleted_idx").on(t.tripId, t.deletedAt),
     index("settlements_created_by_idx").on(t.createdBy),
+    index("settlements_proof_idx")
+      .on(t.proofKey)
+      .where(sql`${t.proofKey} IS NOT NULL`),
   ],
 );
 
@@ -508,6 +513,8 @@ export const loanRepayments = pgTable(
     amount: bigint("amount", { mode: "number" }).notNull(),
     date: text("date").notNull(),
     method: text("method").$type<PaymentMethod>().notNull().default("upi"),
+    reference: text("reference"),
+    proofKey: text("proof_key").references(() => receiptBlobs.key, { onDelete: "set null" }),
     note: text("note"),
     enteredBy: text("entered_by")
       .notNull()
@@ -519,6 +526,9 @@ export const loanRepayments = pgTable(
   (t) => [
     index("loan_repayments_loan_idx").on(t.loanId, t.createdAt),
     index("loan_repayments_entered_by_idx").on(t.enteredBy),
+    index("loan_repayments_proof_idx")
+      .on(t.proofKey)
+      .where(sql`${t.proofKey} IS NOT NULL`),
   ],
 );
 

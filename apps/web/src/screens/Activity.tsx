@@ -143,9 +143,9 @@ export function Activity() {
         ))}
       </div>
       <div className="mb-3 empty:hidden"><ErrorNote error={revert.error} /></div>
-      {activity.isPending ? (
+      {activity.isPending && !activity.data ? (
         <Loading />
-      ) : activity.isError ? (
+      ) : activity.isError && !activity.data ? (
         <LoadError error={activity.error} onRetry={() => void activity.refetch()} />
       ) : filtered.length === 0 ? (
         <p className="px-6 py-16 text-center text-muted">{t("activity.empty")}</p>

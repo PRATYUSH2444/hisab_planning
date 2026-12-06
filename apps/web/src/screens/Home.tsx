@@ -10,6 +10,7 @@ import {
   useDeclineFriendRequest,
   useFriendLedgers,
   useFriendRequests,
+  useFxRates,
   useMySpend,
   usePostRecurringBill,
   useQuickTabSuggestions,
@@ -20,7 +21,7 @@ import {
   type QueuedQuickTab,
 } from "@hisab/api-client";
 import { GROUP_TYPES, PAYMENT_RAILS, isTripSettled, type GroupType, type PaymentRail, type TodayItem } from "@hisab/contracts";
-import { amountToText, formatMoney, minorDigits, parseAmount, suggestBaariPayer } from "@hisab/core";
+import { amountToText, convertNetsToCurrency, formatMoney, minorDigits, parseAmount, suggestBaariPayer } from "@hisab/core";
 import {
   ArrowCounterClockwiseIcon,
   ArrowRightIcon,
@@ -83,6 +84,7 @@ export function Home() {
   const declineFriendReq = useDeclineFriendRequest();
   const today = useTodayFeed();
   const mySpend = useMySpend();
+  const fxRates = useFxRates();
   const updateMe = useUpdateMe();
   const confirmClaim = useConfirmPayClaim();
   const confirmLoan = useConfirmLoan();
@@ -148,6 +150,11 @@ export function Home() {
     .filter((cur) => cur !== main)
     .map((cur) => [cur, (owed[cur] ?? 0) - (owe[cur] ?? 0)] as const)
     .filter(([, v]) => v !== 0);
+  const combinedNetMap = Object.fromEntries(
+    [...new Set([...Object.keys(owed), ...Object.keys(owe)])].map((cur) => [cur, (owed[cur] ?? 0) - (owe[cur] ?? 0)]),
+  );
+  const combinedEst =
+    others.length > 0 ? convertNetsToCurrency(combinedNetMap, main, fxRates.data?.perUsd) : null;
 
   const allTrips = trips.data ?? [];
   const hasTrips = allTrips.length > 0;
@@ -268,6 +275,11 @@ export function Home() {
               {mainNet === 0 ? t("home.allSettled") : mainNet > 0 ? t("home.overall") : t("home.overallOwe")}
             </p>
             <p className="num mt-1 text-4xl font-extrabold tracking-tight text-white">{formatMoney(Math.abs(mainNet), main, lang)}</p>
+            {combinedEst && combinedEst.convertedCurrencies.length > 0 && (
+              <p className="num mt-1 text-xs font-semibold text-saffron-400">
+                {t("home.combinedEstNet", { amount: formatMoney(combinedEst.totalMinor, main, lang, { signed: true }) })}
+              </p>
+            )}
           </div>
           <span className="rounded border border-white/10 bg-white/[0.06] px-2 py-0.5 text-[11px] font-bold tracking-wider text-zinc-300">
             {mode === "chhota" ? t("finalSpec.modes.chhotaSub") : t("finalSpec.modes.badaSub")}
@@ -814,9 +826,9 @@ export function Home() {
             </button>
           </form>
 
-          {trips.isPending ? (
+          {trips.isPending && !trips.data ? (
             <Loading />
-          ) : trips.isError ? (
+          ) : trips.isError && !trips.data ? (
             <LoadError error={trips.error} onRetry={() => void trips.refetch()} />
           ) : !hasTrips ? (
             <EmptyState title={t("home.emptyTitle")} text={t("home.emptyText")} action={<NewTripLink />} />

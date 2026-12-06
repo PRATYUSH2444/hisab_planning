@@ -1,6 +1,6 @@
-import { useAddSettlement, useUserQrUrl } from "@hisab/api-client";
+import { useAddSettlement, useFxRates, useUserQrUrl } from "@hisab/api-client";
 import type { PaymentMethod, TripDetail } from "@hisab/contracts";
-import { amountToText, formatMoney, isCurrency, parseAmount } from "@hisab/core";
+import { amountToText, convertMinorAmount, formatMoney, getFxRate, isCurrency, parseAmount } from "@hisab/core";
 import {
   ArrowDownIcon,
   ArrowsDownUpIcon,
@@ -20,7 +20,7 @@ import { useNavigate, useSearchParams } from "react-router";
 import { Avatar } from "../components/Avatar";
 import { Field, inputClass } from "../components/controls";
 import { CurrencyPicker } from "../components/CurrencyPicker";
-import { ErrorNote, showSnackbar } from "../components/feedback";
+import { ErrorNote, PaymentProofPicker, showSnackbar } from "../components/feedback";
 import { Card, PrimaryButton, Screen } from "../components/Screen";
 import { RAIL_LABEL, cn, methodsForCurrency, todayIso } from "../lib/format";
 import { TripLoader } from "./TripDetail";
@@ -55,6 +55,7 @@ function SettleForm({ trip }: { trip: TripDetail }) {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const add = useAddSettlement(trip.id);
+  const fxRates = useFxRates();
   const backTo = `/trips/${trip.id}`;
 
   const memberParam = (key: string) => trip.members.find((m) => m.id === params.get(key))?.id;
@@ -67,21 +68,52 @@ function SettleForm({ trip }: { trip: TripDetail }) {
   const [amountText, setAmountText] = useState(() => (Number.isSafeInteger(suggested) && suggested > 0 ? amountToText(suggested, currency) : ""));
   const [method, setMethod] = useState<PaymentMethod>(() => methodsForCurrency(isCurrency(paramCur) ? paramCur : trip.currency)[0]!);
   const [note, setNote] = useState("");
+  const [reference, setReference] = useState("");
+  const [proofKey, setProofKey] = useState<string | null>(null);
+  const [convertToInr, setConvertToInr] = useState(false);
+  const [customFxText, setCustomFxText] = useState("");
   const [copiedId, setCopiedId] = useState(false);
 
   const amount = parseAmount(amountText, currency);
+  const defaultRate = currency !== "INR" ? getFxRate(currency, "INR", fxRates.data?.perUsd) : null;
+  const parsedCustom = Number(customFxText);
+  const effectiveFxRate =
+    convertToInr && currency !== "INR"
+      ? (Number.isFinite(parsedCustom) && parsedCustom > 0 ? parsedCustom : defaultRate)
+      : null;
+  const inrEquivalentMinor =
+    convertToInr && currency !== "INR" && amount && effectiveFxRate
+      ? convertMinorAmount(amount, currency, "INR", effectiveFxRate)
+      : null;
+
   const valid = amount !== null && from !== to && !add.isPending;
   const receiver = trip.members.find((m) => m.id === to);
   const receiverQr = useUserQrUrl(receiver?.userId, Boolean(receiver?.paymentQrKey));
-  const methodList = methodsForCurrency(currency);
+  const methodList = convertToInr ? methodsForCurrency("INR") : methodsForCurrency(currency);
+  const activeUpiMinor = currency === "INR" ? amount : inrEquivalentMinor;
   const upiUri =
-    method === "upi" && currency === "INR" && amount && receiver?.upiId
-      ? `upi://pay?pa=${encodeURIComponent(receiver.upiId)}&pn=${encodeURIComponent(receiver.name)}&am=${amountToText(amount, "INR")}&cu=INR`
+    method === "upi" && activeUpiMinor && receiver?.upiId
+      ? `upi://pay?pa=${encodeURIComponent(receiver.upiId)}&pn=${encodeURIComponent(receiver.name)}&am=${amountToText(activeUpiMinor, "INR")}&cu=INR`
       : null;
 
-  const submit = () =>
+  const submit = () => {
+    const fxTag =
+      convertToInr && currency !== "INR" && effectiveFxRate
+        ? `Paid ${formatMoney(inrEquivalentMinor ?? 0, "INR", i18n.language)} via INR (@ 1 ${currency} = ₹${effectiveFxRate})`
+        : "";
+    const finalNote = [note.trim(), fxTag].filter(Boolean).join(" · ") || null;
     add.mutate(
-      { currency, from, to, amount: amount!, date: todayIso(), method, note: note.trim() || null },
+      {
+        currency,
+        from,
+        to,
+        amount: amount!,
+        date: todayIso(),
+        method,
+        reference: reference.trim() || null,
+        proofKey,
+        note: finalNote,
+      },
       {
         onSuccess: (res) => {
           if (res?.offlineQueued) {
@@ -91,6 +123,7 @@ function SettleForm({ trip }: { trip: TripDetail }) {
         },
       },
     );
+  };
 
   return (
     <Screen
@@ -148,6 +181,44 @@ function SettleForm({ trip }: { trip: TripDetail }) {
       </Card>
 
       <h2 className="mb-2 mt-6 px-1 font-bold">{t("settle.method")}</h2>
+      {currency !== "INR" && (
+        <Card className="mb-3 space-y-2.5 p-3.5">
+          <label className="flex cursor-pointer items-center justify-between gap-2 text-xs font-bold text-ink">
+            <span>{t("settle.convertToInrToggle")}</span>
+            <input
+              type="checkbox"
+              checked={convertToInr}
+              onChange={(e) => {
+                const next = e.target.checked;
+                setConvertToInr(next);
+                if (next) {
+                  setMethod("upi");
+                  if (!customFxText && defaultRate) setCustomFxText(String(defaultRate));
+                }
+              }}
+              className="size-4 accent-amber-500"
+            />
+          </label>
+          {convertToInr && (
+            <div className="space-y-1.5 border-t border-line pt-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs font-semibold text-muted">{t("settle.fxRateLabel", { from: currency })}</span>
+                <input
+                  inputMode="decimal"
+                  value={customFxText || (defaultRate ? String(defaultRate) : "")}
+                  onChange={(e) => setCustomFxText(e.target.value.replace(/[^\d.]/g, ""))}
+                  className={cn(inputClass, "num w-28 py-1.5 text-right text-sm font-bold")}
+                />
+              </div>
+              {inrEquivalentMinor !== null && (
+                <p className="num text-xs font-bold text-owed-700">
+                  {t("settle.convertedEquivalent", { amount: formatMoney(inrEquivalentMinor, "INR", i18n.language) })}
+                </p>
+              )}
+            </div>
+          )}
+        </Card>
+      )}
       <div className="grid grid-cols-4 gap-2" role="radiogroup" aria-label={t("settle.method")}>
         {methodList.map((value) => {
           const Glyph = METHOD_ICON[value];
@@ -172,13 +243,13 @@ function SettleForm({ trip }: { trip: TripDetail }) {
 
       {(upiUri || receiver?.upiId || receiverQr.data?.url) && (
         <Card className="mt-5 flex flex-col items-center gap-3 p-4 text-center">
-          {upiUri && amount && (
+          {upiUri && activeUpiMinor && (
             <a
               href={upiUri}
               className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-owed-700 py-3 font-bold text-white hover:opacity-95"
             >
               <DeviceMobileIcon size={20} weight="bold" />
-              {t("settle.payViaUpi", { amount: formatMoney(amount, "INR", i18n.language) })}
+              {t("settle.payViaUpi", { amount: formatMoney(activeUpiMinor, "INR", i18n.language) })}
             </a>
           )}
           {receiver?.upiId && (
@@ -222,7 +293,11 @@ function SettleForm({ trip }: { trip: TripDetail }) {
         </Card>
       )}
 
-      <div className="mt-6">
+      <div className="mt-6 space-y-4">
+        <Field label={t("settle.referenceLabel")} htmlFor="settle-ref">
+          <input id="settle-ref" maxLength={80} value={reference} onChange={(e) => setReference(e.target.value)} className={inputClass} />
+        </Field>
+        <PaymentProofPicker proofKey={proofKey} onChange={setProofKey} disabled={add.isPending} />
         <Field label={t("settle.note")} htmlFor="note">
           <input id="note" maxLength={200} value={note} onChange={(e) => setNote(e.target.value)} className={inputClass} />
         </Field>

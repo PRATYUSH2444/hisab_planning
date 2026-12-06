@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
+import { convertMinorAmount, convertNetsToCurrency, getFxRate, parsePaymentAlertText } from "../../../packages/core/src/index";
 import { getDb, resetDbCache } from "../../../packages/db/src/index";
 import { runMigrationsPglite } from "../../../packages/db/src/migrate";
 import { MIGRATIONS } from "../../../packages/db/src/migrations";
@@ -74,7 +75,7 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     const diskSql = fs.readFileSync(sqlPath, "utf8").replace(/\r\n/g, "\n");
     const diskChecksum = crypto.createHash("sha256").update(diskSql, "utf8").digest("hex");
 
-    expect(MIGRATIONS).toHaveLength(5);
+    expect(MIGRATIONS).toHaveLength(6);
     expect(MIGRATIONS[0]?.id).toBe("0001_initial_schema");
     expect(MIGRATIONS[0]?.checksum).toBe(diskChecksum);
 
@@ -106,6 +107,13 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     expect(MIGRATIONS[4]?.id).toBe("0005_pay_claim_proof");
     expect(MIGRATIONS[4]?.checksum).toBe(diskChecksum5);
 
+    const diskSql6 = fs
+      .readFileSync(path.resolve(__dirname, "../../../packages/db/migrations/0006_settlement_proof_and_fx.sql"), "utf8")
+      .replace(/\r\n/g, "\n");
+    const diskChecksum6 = crypto.createHash("sha256").update(diskSql6, "utf8").digest("hex");
+    expect(MIGRATIONS[5]?.id).toBe("0006_settlement_proof_and_fx");
+    expect(MIGRATIONS[5]?.checksum).toBe(diskChecksum6);
+
     const migRows = await pgClient.query("SELECT id, checksum FROM _hisab_migrations ORDER BY id");
     expect(migRows.rows).toHaveLength(MIGRATIONS.length);
     expect(migRows.rows[0]?.id).toBe("0001_initial_schema");
@@ -118,6 +126,8 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     expect(migRows.rows[3]?.checksum).toBe(diskChecksum4);
     expect(migRows.rows[4]?.id).toBe("0005_pay_claim_proof");
     expect(migRows.rows[4]?.checksum).toBe(diskChecksum5);
+    expect(migRows.rows[5]?.id).toBe("0006_settlement_proof_and_fx");
+    expect(migRows.rows[5]?.checksum).toBe(diskChecksum6);
 
     // Re-running migration runner is strictly idempotent
     const secondRun = await runMigrationsPglite(pgClient as any);
@@ -1000,5 +1010,217 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     expect([200, 201]).toContain(l2.status);
     expect(l2.body.id).toBe(l1.body.id);
     expect(alice.id).toBeTruthy();
+  });
+
+  it("supports FX rate conversion, cross-currency friend settlement, settlement/repayment proofs with IDOR guard, and UPI SMS alert parsing", async () => {
+    const tag = Date.now();
+
+    // 1. Core FX & UPI SMS parser unit checks
+    const rateUsdInr = getFxRate("USD", "INR");
+    expect(rateUsdInr).toBeGreaterThan(50);
+    expect(convertMinorAmount(1000, "USD", "INR", 85)).toBe(85000);
+    const portfolio = convertNetsToCurrency({ USD: -1000, INR: 75000 }, "INR", { USD: 1, INR: 85 });
+    expect(portfolio.totalMinor).toBe(-10000);
+    expect(portfolio.convertedCurrencies).toEqual(["USD"]);
+
+    const smsParsed = parsePaymentAlertText(
+      "Paid Rs.480.00 to Blue Tokai via UPI Ref 432198765432 on 06-12-26",
+      "INR",
+    );
+    expect(smsParsed).toEqual({
+      merchant: "Blue Tokai",
+      amountMinor: 48000,
+      currency: "INR",
+      category: "food",
+      reference: "432198765432",
+      date: "2026-12-06",
+    });
+
+    // 2. FX endpoint + multi-currency settle with proofKey & UTR reference
+    const u1Client = makeClient();
+    const u2Client = makeClient();
+    const u3Client = makeClient();
+    const u1 = await loginAs(u1Client, `fx-u1-${tag}@hisab.test`, "Kavita FX");
+    const u2 = await loginAs(u2Client, `fx-u2-${tag}@hisab.test`, "Kabir FX");
+    await loginAs(u3Client, `fx-u3-${tag}@hisab.test`, "Outsider FX");
+
+    const fxRes = await u1Client("GET", "/ledger/fx-rates");
+    expect(fxRes.status).toBe(200);
+    expect(fxRes.body.perUsd?.INR).toBeGreaterThan(50);
+
+    // Group 1 (USD): Kabir paid $20 (u1 owes $10 -> -1000)
+    const usdTrip = await u1Client("POST", "/trips", { name: "US Trip", type: "trip", currency: "USD" });
+    expect(usdTrip.status).toBe(201);
+    const usdTripId = usdTrip.body.id as string;
+    const usdInfo = await u1Client("GET", `/trips/${usdTripId}`);
+    await u2Client("POST", `/invites/${usdInfo.body.inviteToken}/join`, {});
+    const usdDetail = await u2Client("GET", `/trips/${usdTripId}`);
+    const u1UsdMem = (usdDetail.body.members as any[]).find((m) => m.userId === u1.id).id as string;
+    const u2UsdMem = usdDetail.body.myMemberId as string;
+
+    expect(
+      (
+        await u2Client("POST", `/trips/${usdTripId}/expenses`, {
+          description: "Airport Uber",
+          amount: 2000,
+          currency: "USD",
+          category: "travel",
+          date: "2026-12-06",
+          splitMode: "equal",
+          shares: [
+            { memberId: u2UsdMem, paid: 2000, owed: 1000 },
+            { memberId: u1UsdMem, paid: 0, owed: 1000 },
+          ],
+        })
+      ).status,
+    ).toBe(201);
+
+    // Group 2 (INR): Kavita paid ₹1,500 (Kabir owes ₹750 -> +75000)
+    const inrTrip = await u1Client("POST", "/trips", { name: "Delhi Dinner", type: "trip", currency: "INR" });
+    expect(inrTrip.status).toBe(201);
+    const inrTripId = inrTrip.body.id as string;
+    const inrInfo = await u1Client("GET", `/trips/${inrTripId}`);
+    await u2Client("POST", `/invites/${inrInfo.body.inviteToken}/join`, {});
+    const inrDetail = await u2Client("GET", `/trips/${inrTripId}`);
+    const u1InrMem = (inrDetail.body.members as any[]).find((m) => m.userId === u1.id).id as string;
+    const u2InrMem = inrDetail.body.myMemberId as string;
+
+    expect(
+      (
+        await u1Client("POST", `/trips/${inrTripId}/expenses`, {
+          description: "Karim Dinner",
+          amount: 150000,
+          currency: "INR",
+          category: "food",
+          date: "2026-12-06",
+          splitMode: "equal",
+          shares: [
+            { memberId: u1InrMem, paid: 150000, owed: 75000 },
+            { memberId: u2InrMem, paid: 0, owed: 75000 },
+          ],
+        })
+      ).status,
+    ).toBe(201);
+
+    // Upload payment screenshot proof as Kavita
+    const upProof = await app.request("/api/ledger/receipts/upload", {
+      method: "POST",
+      headers: { "content-type": "image/png", cookie: u1Client.getCookie() },
+      body: new Uint8Array(tinyPngBytes(`fx-proof-${tag}`)),
+    });
+    expect(upProof.status).toBe(201);
+    const settleProofKey = ((await upProof.json()) as { r2Key: string }).r2Key;
+
+    // Cross-currency settle via convert_all in INR @ 85 -> nets -$10 + ₹750 = ₹100 (10000 minor)
+    const kabirKey = `u:${u2.id}`;
+    const settleAll = await u1Client("POST", `/people/${encodeURIComponent(kabirKey)}/settle`, {
+      mode: "convert_all",
+      currency: "INR",
+      settleCurrency: "INR",
+      fxRates: { USD: 85 },
+      method: "upi",
+      reference: "UTR55667788",
+      proofKey: settleProofKey,
+    });
+    expect(settleAll.status).toBe(201);
+    expect(settleAll.body.currency).toBe("INR");
+    expect(settleAll.body.settledMinor).toBe(10000);
+    expect(settleAll.body.settlementIds).toHaveLength(2);
+
+    // Both USD & INR friend balances are now ₹0 / $0
+    const summaryAfter = await u1Client("GET", `/people/${encodeURIComponent(kabirKey)}/summary`);
+    expect(summaryAfter.status).toBe(200);
+    expect(summaryAfter.body.nets.USD ?? 0).toBe(0);
+    expect(summaryAfter.body.nets.INR ?? 0).toBe(0);
+
+    // Settlement proof & reference surface in TripDetail and PeopleActivity + signed URL auth works
+    const usdAfter = await u2Client("GET", `/trips/${usdTripId}`);
+    expect(usdAfter.body.settlements[0]?.proofKey).toBe(settleProofKey);
+    expect(usdAfter.body.settlements[0]?.reference).toBe("UTR55667788");
+
+    const actAfter = await u2Client("GET", `/people/${encodeURIComponent(`u:${u1.id}`)}/activity`);
+    expect(
+      (actAfter.body.items as any[]).some(
+        (it) => it.type === "settlement" && it.proofKey === settleProofKey && it.reference === "UTR55667788",
+      ),
+    ).toBe(true);
+
+    // Counterparty Kabir can fetch signed proof URL; Stranger Outsider gets 404
+    expect((await u2Client("GET", `/ledger/receipts/url?k=${encodeURIComponent(settleProofKey)}`)).status).toBe(200);
+    expect((await u3Client("GET", `/ledger/receipts/url?k=${encodeURIComponent(settleProofKey)}`)).status).toBe(404);
+
+    // 3. Direct Settlement + Loan Repayment proof attachment
+    const directTrip = await u1Client("POST", "/trips/direct", {
+      participants: [{ userId: u2.id, name: u2.name, email: u2.email }],
+      currency: "INR",
+    });
+    const dTripId = directTrip.body.tripId as string;
+    const dTrip = await u1Client("GET", `/trips/${dTripId}`);
+    const du1 = (dTrip.body.members as any[]).find((m) => m.userId === u1.id).id as string;
+    const du2 = (dTrip.body.members as any[]).find((m) => m.userId === u2.id).id as string;
+    // Reject attaching another user's uploaded proofKey (ownership security check)
+    const forgedSettle = await u2Client("POST", `/trips/${dTripId}/settlements`, {
+      currency: "INR",
+      from: du2,
+      to: du1,
+      amount: 5000,
+      date: "2026-12-06",
+      method: "upi",
+      reference: "UTR112233",
+      proofKey: settleProofKey,
+    });
+    expect(forgedSettle.status).toBe(400);
+
+    const dProofUp = await app.request("/api/ledger/receipts/upload", {
+      method: "POST",
+      headers: { "content-type": "image/png", cookie: u2Client.getCookie() },
+      body: new Uint8Array(tinyPngBytes(`direct-proof-${tag}`)),
+    });
+    const dProofKey = ((await dProofUp.json()) as { r2Key: string }).r2Key;
+
+    const dSettle = await u2Client("POST", `/trips/${dTripId}/settlements`, {
+      currency: "INR",
+      from: du2,
+      to: du1,
+      amount: 5000,
+      date: "2026-12-06",
+      method: "upi",
+      reference: "UTR112233",
+      proofKey: dProofKey,
+    });
+    expect(dSettle.status).toBe(201);
+
+    const loan = await u1Client("POST", "/ledger/loans", {
+      direction: "lent",
+      counterpartyUserId: u2.id,
+      counterpartyName: u2.name,
+      currency: "INR",
+      principal: 10000,
+      date: "2026-12-06",
+    });
+    expect(loan.status).toBe(201);
+    expect((await u2Client("POST", `/ledger/loans/${loan.body.id}/confirm`, {})).status).toBe(200);
+
+    const repProofUp = await app.request("/api/ledger/receipts/upload", {
+      method: "POST",
+      headers: { "content-type": "image/png", cookie: u2Client.getCookie() },
+      body: new Uint8Array(tinyPngBytes(`rep-proof-${tag}`)),
+    });
+    const repProofKey = ((await repProofUp.json()) as { r2Key: string }).r2Key;
+
+    const repay = await u2Client("POST", `/ledger/loans/${loan.body.id}/repayments`, {
+      amount: 10000,
+      date: "2026-12-06",
+      method: "upi",
+      reference: "UTR998811",
+      proofKey: repProofKey,
+    });
+    expect(repay.status).toBe(201);
+
+    const loanAfter = await u1Client("GET", `/ledger/loans/${loan.body.id}`);
+    expect(loanAfter.body.repayments[0]?.proofKey).toBe(repProofKey);
+    expect(loanAfter.body.repayments[0]?.reference).toBe("UTR998811");
+    expect((await u1Client("GET", `/ledger/receipts/url?k=${encodeURIComponent(repProofKey)}`)).status).toBe(200);
+    expect((await u3Client("GET", `/ledger/receipts/url?k=${encodeURIComponent(repProofKey)}`)).status).toBe(404);
   });
 });

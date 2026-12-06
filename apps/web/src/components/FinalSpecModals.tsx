@@ -18,7 +18,7 @@ import {
   useTrips,
   useUser,
 } from "@hisab/api-client";
-import { parseOneLineExpense, formatMoney } from "@hisab/core";
+import { formatMoney, parseOneLineExpense, parsePaymentAlertText } from "@hisab/core";
 import {
   BellIcon,
   CheckIcon,
@@ -578,7 +578,19 @@ export function OneLineEntrySheet({
   const navigate = useNavigate();
   const [text, setText] = useState("");
 
-  const parsed = useMemo(() => parseOneLineExpense(text, me.currency), [text, me.currency]);
+  const parsed = useMemo(() => {
+    const one = parseOneLineExpense(text, me.currency);
+    if (one) return one;
+    const sms = parsePaymentAlertText(text, me.currency);
+    if (!sms) return null;
+    return {
+      description: sms.merchant,
+      amountMinor: sms.amountMinor,
+      currency: sms.currency,
+      category: sms.category,
+      friendNames: [] as string[],
+    };
+  }, [text, me.currency]);
 
   const handleGo = () => {
     if (!parsed) return;

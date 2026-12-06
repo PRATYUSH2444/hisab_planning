@@ -531,6 +531,8 @@ export function createTripApp() {
           amount: s.amount,
           date: s.date,
           method: s.method,
+          reference: s.reference ?? null,
+          proofKey: s.proofKey ?? null,
           note: s.note,
         }),
       ),

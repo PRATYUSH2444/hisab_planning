@@ -16,7 +16,9 @@ import {
   amountToText,
   canonicalFriendKey,
   computeLoanMetrics,
+  convertMinorAmount,
   formatMoney,
+  getFxRate,
   minorDigits,
   pairwiseDebts,
   renderNudgeMessage,
@@ -43,6 +45,7 @@ import { notifyUsersDirect } from "@hisab/notify-svc";
 import { ApiError, newId, publishSyncEvent, readBody, requireUserId, sha256, type ServiceEnv } from "@hisab/service-kit";
 import { and, desc, eq, inArray, isNotNull, isNull, or } from "drizzle-orm";
 import type { Hono } from "hono";
+import { assertOwnedReceiptKey } from "./receiptVault";
 import { DAY_MS, loadLoansForUser, loadViewerFriendContext, runWithIdempotency } from "./friendMoney";
 import { ensureCanonicalPublicLink } from "./publicLinkHelpers";
 import { getQuickTabMetaForFriend, normalizeQuickCategory } from "./quickTabs";
@@ -384,7 +387,7 @@ async function buildPeopleActivity(
           id: key,
           type: "settlement",
           title: friendPaidMe ? `${friend.name} paid you` : `You paid ${friend.name}`,
-          subtitle: tripNameMap.get(st.tripId) ?? st.note ?? null,
+          subtitle: [tripNameMap.get(st.tripId), st.reference ? `Ref: ${st.reference}` : null, st.note].filter(Boolean).join(" · ") || null,
           currency: st.currency,
           amountMinor: friendPaidMe ? st.amount : -st.amount,
           createdAt: st.createdAt,
@@ -394,6 +397,8 @@ async function buildPeopleActivity(
           linkTo: `/trips/${st.tripId}`,
           editable: false,
           deletable: true,
+          proofKey: st.proofKey ?? null,
+          reference: st.reference ?? null,
         });
       }
     }
@@ -424,7 +429,7 @@ async function buildPeopleActivity(
           id: key,
           type: "settlement",
           title: isLender ? `${friend.name} repaid` : `Repayment to ${friend.name}`,
-          subtitle: row.note || (isChai ? "Chai Tab" : "Udhaar"),
+          subtitle: [row.note || (isChai ? "Chai Tab" : "Udhaar"), r.reference ? `Ref: ${r.reference}` : null].filter(Boolean).join(" · ") || null,
           currency: row.currency,
           amountMinor: isLender ? r.amount : -r.amount,
           createdAt: r.createdAt,
@@ -434,6 +439,8 @@ async function buildPeopleActivity(
           linkTo: `/loans/${row.id}`,
           editable: false,
           deletable: false,
+          proofKey: r.proofKey ?? null,
+          reference: r.reference ?? null,
         });
       }
     }
@@ -502,6 +509,8 @@ async function buildPeopleActivity(
       linkTo: null,
       editable: false,
       deletable: false,
+      proofKey: cl.proofKey ?? null,
+      reference: cl.reference ?? null,
     });
   }
 
@@ -548,6 +557,8 @@ async function buildPeopleActivity(
       linkTo: fa.tripId ? `/trips/${fa.tripId}` : null,
       editable: false,
       deletable: true,
+      proofKey: typeof fa.meta?.proofKey === "string" ? fa.meta.proofKey : null,
+      reference: typeof fa.meta?.reference === "string" ? fa.meta.reference : null,
     });
   }
 
@@ -835,9 +846,14 @@ export function mountPeopleRoutes(app: Hono<ServiceEnv>) {
     const friend = ctx.aggregated.find((f) => f.friendKey === key);
     if (!friend) throw new ApiError(404, "not_found");
 
-    const cur = body.currency.toUpperCase();
-    const matchingGroups = friend.groups.filter((g) => g.currency === cur && g.netMinor !== 0);
-    const matchingLoans = friend.loans.filter((l) => l.confirmed && l.status !== "rejected" && l.status !== "deleted" && l.currency === cur && l.netMinor !== 0);
+    const cur = (body.settleCurrency ?? body.currency).toUpperCase();
+    const isConvertAll = body.mode === "convert_all";
+    const matchingGroups = isConvertAll
+      ? friend.groups.filter((g) => g.netMinor !== 0)
+      : friend.groups.filter((g) => g.currency === cur && g.netMinor !== 0);
+    const matchingLoans = isConvertAll
+      ? friend.loans.filter((l) => l.confirmed && l.status !== "rejected" && l.status !== "deleted" && l.netMinor !== 0)
+      : friend.loans.filter((l) => l.confirmed && l.status !== "rejected" && l.status !== "deleted" && l.currency === cur && l.netMinor !== 0);
     const currentNet = friend.nets[cur] ?? 0;
 
     if (matchingGroups.length === 0 && matchingLoans.length === 0) {
@@ -849,6 +865,8 @@ export function mountPeopleRoutes(app: Hono<ServiceEnv>) {
       if (body.amountMinor > Math.abs(currentNet)) throw new ApiError(400, "overpayment_not_allowed");
     }
 
+    const validProofKey = await assertOwnedReceiptKey(body.proofKey, userId);
+    const refText = body.reference?.trim() || null;
     const method = body.method ?? "upi";
     const res = await runWithIdempotency(idemKey, userId, `people_settle_${key}_${cur}_${body.mode}`, async () => {
       const db = await getDb();
@@ -861,21 +879,29 @@ export function mountPeopleRoutes(app: Hono<ServiceEnv>) {
 
       const noteText =
         body.note?.trim() ||
-        (body.mode === "net_all" ? "Net-All Settle" : body.mode === "partial" ? "Partial Settlement" : "Settled");
+        (isConvertAll
+          ? `Converted & Settled in ${cur}`
+          : body.mode === "net_all"
+            ? "Net-All Settle"
+            : body.mode === "partial"
+              ? "Partial Settlement"
+              : "Settled");
 
       await db.transaction(async (tx) => {
-        const applyGroup = async (g: typeof matchingGroups[number], amt: number, friendPaidMe: boolean) => {
+        const applyGroup = async (g: typeof matchingGroups[number], amt: number, friendPaidMe: boolean, entryNote: string) => {
           const sid = newId();
           await tx.insert(settlements).values({
             id: sid,
             tripId: g.tripId,
-            currency: cur,
+            currency: g.currency,
             fromMember: friendPaidMe ? g.friendMemberId : g.myMemberId,
             toMember: friendPaidMe ? g.myMemberId : g.friendMemberId,
             amount: amt,
             date: today,
             method,
-            note: noteText,
+            reference: refText,
+            proofKey: validProofKey,
+            note: entryNote,
             createdBy: userId,
             createdAt: now,
           });
@@ -887,7 +913,7 @@ export function mountPeopleRoutes(app: Hono<ServiceEnv>) {
             data: {
               paymentId: sid,
               amount: amt,
-              currency: cur,
+              currency: g.currency,
               fromName: friendPaidMe ? friend.name : ctx.viewer.name,
               fromUserId: friendPaidMe ? friend.userId : userId,
               toName: friendPaidMe ? ctx.viewer.name : friend.name,
@@ -899,7 +925,7 @@ export function mountPeopleRoutes(app: Hono<ServiceEnv>) {
           touchedTripIds.add(g.tripId);
         };
 
-        const applyLoan = async (l: typeof matchingLoans[number], amt: number) => {
+        const applyLoan = async (l: typeof matchingLoans[number], amt: number, entryNote: string) => {
           const repId = newId();
           const viewerIsLender = l.netMinor > 0;
           await tx.insert(loanRepayments).values({
@@ -908,7 +934,9 @@ export function mountPeopleRoutes(app: Hono<ServiceEnv>) {
             amount: amt,
             date: today,
             method,
-            note: noteText,
+            reference: refText,
+            proofKey: validProofKey,
+            note: entryNote,
             enteredBy: userId,
             status: viewerIsLender ? "confirmed" : "pending",
             createdAt: now,
@@ -928,22 +956,49 @@ export function mountPeopleRoutes(app: Hono<ServiceEnv>) {
           repaymentIds.push(repId);
         };
 
-        if (body.mode === "net_all") {
-          for (const g of matchingGroups) await applyGroup(g, Math.abs(g.netMinor), g.netMinor > 0);
-          for (const l of matchingLoans) await applyLoan(l, Math.abs(l.netMinor));
+        let activitySignedMinor = 0;
+        if (isConvertAll) {
+          let netTargetMinor = 0;
+          const rateFor = (fromCur: string): number => {
+            if (fromCur === cur) return 1;
+            const custom = body.fxRates?.[fromCur];
+            if (typeof custom === "number" && Number.isFinite(custom) && custom > 0) return custom;
+            const fb = getFxRate(fromCur, cur);
+            if (!fb) throw new ApiError(400, "invalid_input");
+            return fb;
+          };
+          for (const g of matchingGroups) {
+            const r = rateFor(g.currency);
+            const gNote = g.currency === cur ? noteText : `${noteText} (@ 1 ${g.currency} = ${r} ${cur})`;
+            await applyGroup(g, Math.abs(g.netMinor), g.netMinor > 0, gNote);
+            netTargetMinor += convertMinorAmount(g.netMinor, g.currency, cur, r);
+          }
+          for (const l of matchingLoans) {
+            const r = rateFor(l.currency);
+            const lNote = l.currency === cur ? noteText : `${noteText} (@ 1 ${l.currency} = ${r} ${cur})`;
+            await applyLoan(l, Math.abs(l.netMinor), lNote);
+            netTargetMinor += convertMinorAmount(l.netMinor, l.currency, cur, r);
+          }
+          settledMinor = Math.abs(netTargetMinor);
+          activitySignedMinor = netTargetMinor;
+        } else if (body.mode === "net_all") {
+          for (const g of matchingGroups) await applyGroup(g, Math.abs(g.netMinor), g.netMinor > 0, noteText);
+          for (const l of matchingLoans) await applyLoan(l, Math.abs(l.netMinor), noteText);
           settledMinor = Math.abs(currentNet);
+          activitySignedMinor = currentNet >= 0 ? settledMinor : -settledMinor;
         } else if (body.mode === "single") {
           const targetGrp = body.tripId ? matchingGroups.find((g) => g.tripId === body.tripId) : matchingGroups[0];
           if (targetGrp) {
             const amt = body.amountMinor ? Math.min(body.amountMinor, Math.abs(targetGrp.netMinor)) : Math.abs(targetGrp.netMinor);
-            await applyGroup(targetGrp, amt, targetGrp.netMinor > 0);
+            await applyGroup(targetGrp, amt, targetGrp.netMinor > 0, noteText);
             settledMinor = amt;
           } else {
             const targetLoan = matchingLoans[0]!;
             const amt = body.amountMinor ? Math.min(body.amountMinor, Math.abs(targetLoan.netMinor)) : Math.abs(targetLoan.netMinor);
-            await applyLoan(targetLoan, amt);
+            await applyLoan(targetLoan, amt, noteText);
             settledMinor = amt;
           }
+          activitySignedMinor = currentNet >= 0 ? settledMinor : -settledMinor;
         } else {
           let rem = body.amountMinor!;
           const netSign = currentNet >= 0 ? 1 : -1;
@@ -951,24 +1006,25 @@ export function mountPeopleRoutes(app: Hono<ServiceEnv>) {
             if (rem <= 0) break;
             if (Math.sign(g.netMinor) !== netSign) continue;
             const take = Math.min(rem, Math.abs(g.netMinor));
-            await applyGroup(g, take, netSign > 0);
+            await applyGroup(g, take, netSign > 0, noteText);
             rem -= take;
           }
           for (const l of matchingLoans) {
             if (rem <= 0) break;
             if (Math.sign(l.netMinor) !== netSign) continue;
             const take = Math.min(rem, Math.abs(l.netMinor));
-            await applyLoan(l, take);
+            await applyLoan(l, take, noteText);
             rem -= take;
           }
           if (rem > 0) {
             const fallbackGroup = matchingGroups[0];
             if (fallbackGroup) {
-              await applyGroup(fallbackGroup, rem, netSign > 0);
+              await applyGroup(fallbackGroup, rem, netSign > 0, noteText);
               rem = 0;
             }
           }
           settledMinor = body.amountMinor!;
+          activitySignedMinor = currentNet >= 0 ? settledMinor : -settledMinor;
         }
 
         await tx.insert(friendActivity).values({
@@ -980,9 +1036,14 @@ export function mountPeopleRoutes(app: Hono<ServiceEnv>) {
           refId: settlementIds[0] ?? repaymentIds[0] ?? null,
           tripId: matchingGroups[0]?.tripId ?? null,
           currency: cur,
-          amountMinor: currentNet >= 0 ? settledMinor : -settledMinor,
+          amountMinor: activitySignedMinor,
           summary: noteText,
-          meta: { mode: body.mode, subtitle: method.toUpperCase() },
+          meta: {
+            mode: body.mode,
+            subtitle: method.toUpperCase(),
+            ...(validProofKey ? { proofKey: validProofKey } : {}),
+            ...(refText ? { reference: refText } : {}),
+          },
           createdAt: now,
           deletedAt: null,
         });

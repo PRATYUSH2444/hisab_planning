@@ -126,9 +126,7 @@ export function Explore() {
                 setSelectedPlace(pl);
               }}
               onLogExpense={(pl) => {
-                const tid = trips.data?.[0]?.id;
-                if (tid) navigate(`/trips/${tid}/expenses/new?desc=${encodeURIComponent(pl.name)}`);
-                else navigate(`/expense/new?desc=${encodeURIComponent(pl.name)}`);
+                navigate(`/expense/new?tab=friend&desc=${encodeURIComponent(pl.name)}`);
               }}
             />
           ));

@@ -475,8 +475,8 @@ export function Collections() {
         </div>
       </Card>
 
-      {cols.isPending && <CollectionSkeleton />}
-      {cols.isError && <LoadError error={cols.error} onRetry={() => void cols.refetch()} />}
+      {cols.isPending && !cols.data && <CollectionSkeleton />}
+      {cols.isError && !cols.data && <LoadError error={cols.error} onRetry={() => void cols.refetch()} />}
 
       {cols.data && cols.data.length === 0 && (
         <EmptyState

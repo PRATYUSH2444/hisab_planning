@@ -9,7 +9,11 @@ export interface OneLineParsedExpense {
 }
 
 function inferCategory(lower: string): OneLineParsedExpense["category"] {
-  if (/\b(chai|coffee|lunch|dinner|breakfast|biryani|pizza|momo|maggi|snacks|food|cafe|thali|dosa)\b/.test(lower)) {
+  if (
+    /\b(chai|coffee|tea|lunch|dinner|breakfast|biryani|pizza|momo|maggi|snacks|food|cafe|restaurant|bakery|dhaba|thali|dosa|zomato|swiggy|starbucks|blue\s*tokai|third\s*wave|dominos)\b/.test(
+      lower,
+    )
+  ) {
     return "food";
   }
   if (/\b(auto|cab|uber|ola|rapido|metro|bus|train|flight|taxi|rickshaw)\b/.test(lower)) return "travel";
@@ -205,4 +209,103 @@ export function parseSplitwiseCsv(csvText: string, defaultCurrency = "INR"): Par
     });
   }
   return rows;
+}
+
+export interface ParsedPaymentAlert {
+  merchant: string;
+  amountMinor: number;
+  currency: string;
+  category: OneLineParsedExpense["category"];
+  reference?: string;
+  date?: string;
+}
+
+/**
+ * Parses single-transaction GPay / PhonePe / Paytm / Bank debit SMS alerts cleanly without external AI calls.
+ * Examples:
+ * - "Paid Rs.480.00 to Blue Tokai via UPI Ref 432198765432"
+ * - "INR 1,250.00 debited from A/c **1234 on 06-12-26 to VPA swiggy@axisbank Ref No 987654321"
+ * - "Sent ₹640 to Third Wave Coffee using GPay"
+ */
+export function parsePaymentAlertText(raw: string, defaultCurrency = "INR"): ParsedPaymentAlert | null {
+  const cleaned = raw.replace(/\s+/g, " ").trim();
+  if (!cleaned || cleaned.length > 600) return null;
+
+  // Reject clear credit / incoming refund notices so users don't split received transfers by mistake
+  if (/\b(?:credited\s+to|received\s+from|you\s+received|has\s+sent\s+you)\b/i.test(cleaned)) {
+    return null;
+  }
+
+  const looksLikeAlert =
+    /\b(paid|sent|debited|spent|upi|vpa|utr|ref(?:\s*no)?|gpay|phonepe|paytm|neft|imps|a\/c|acct|card|txn)\b/i.test(cleaned) ||
+    /[₹]|(?:rs\.?|inr)\s*\d/i.test(cleaned);
+  if (!looksLikeAlert) return null;
+
+  const amtRe = /(₹|rs\.?|inr|\$|usd|eur|€|gbp|£|aed)\s*(\d[\d,]*(?:\.\d{1,2})?)/i;
+  const amtMatch = amtRe.exec(cleaned);
+  if (!amtMatch) return null;
+
+  const sym = amtMatch[1]!.toLowerCase();
+  const currency =
+    sym.includes("₹") || sym.includes("rs") || sym.includes("inr")
+      ? "INR"
+      : sym.includes("$") || sym.includes("usd")
+        ? "USD"
+        : sym.includes("€") || sym.includes("eur")
+          ? "EUR"
+          : sym.includes("£") || sym.includes("gbp")
+            ? "GBP"
+            : sym.includes("aed")
+              ? "AED"
+              : defaultCurrency;
+
+  const num = Number(amtMatch[2]!.replaceAll(",", ""));
+  if (!Number.isFinite(num) || num <= 0) return null;
+  const amountMinor = Math.round(num * 10 ** minorDigits(currency));
+
+  const refMatch = /\b(?:utr|upi\s*ref(?:\s*no)?|ref(?:\s*no)?|txn(?:\s*id)?)\s*[:.#-]?\s*([A-Z0-9]{6,22})/i.exec(cleaned);
+  const reference = refMatch?.[1]?.trim();
+
+  // Extract merchant / VPA payee phrase cleanly
+  let merchant = "";
+  const toMatch =
+    /\b(?:paid|sent|transferred|debited(?:\s+for)?)\b.*?\b(?:to|at|towards|vpa)\s+([A-Za-z0-9@._&\-\s]{2,48}?)(?=\s+(?:via|using|on|ref|utr|upi\s*ref|txn|avl|bal|not\s+you|\()|[.;,\n]|$)/i.exec(
+      cleaned,
+    ) ||
+    /\b(?:to\s+vpa|to|at)\s+([A-Za-z0-9@._&\-\s]{2,48}?)(?=\s+(?:via|using|on|ref|utr|upi\s*ref|txn|avl|bal|\()|[.;,\n]|$)/i.exec(
+      cleaned,
+    );
+
+  if (toMatch?.[1]) {
+    merchant = toMatch[1]
+      .replace(/^(?:vpa\s+|m\/s\s+)/i, "")
+      .replace(/@[a-z0-9._-]+$/i, (handle) => ` (${handle.slice(1)})`)
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+  if (!merchant || /^\d+$/.test(merchant)) {
+    merchant = "UPI / Card Spend";
+  }
+
+  let date: string | undefined;
+  const dateMatch = /\b(\d{2})[-/](\d{2})[-/](\d{2,4})\b/.exec(cleaned);
+  if (dateMatch) {
+    const dd = dateMatch[1]!;
+    const mm = dateMatch[2]!;
+    const yyyy = dateMatch[3]!.length === 2 ? `20${dateMatch[3]}` : dateMatch[3]!;
+    const dNum = Number(dd);
+    const mNum = Number(mm);
+    if (dNum >= 1 && dNum <= 31 && mNum >= 1 && mNum <= 12) {
+      date = `${yyyy}-${mm}-${dd}`;
+    }
+  }
+
+  return {
+    merchant: merchant.slice(0, 80),
+    amountMinor,
+    currency,
+    category: inferCategory(`${cleaned} ${merchant}`.toLowerCase()),
+    ...(reference ? { reference } : {}),
+    ...(date ? { date } : {}),
+  };
 }

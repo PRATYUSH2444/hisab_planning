@@ -30,5 +30,10 @@ export const MIGRATIONS: readonly MigrationEntry[] = [
     "id": "0005_pay_claim_proof",
     "checksum": "1e192478c5dcd9feb48a03d6f29dc2476888c6f9db25708feb982fc5d6882875",
     "sql": "-- Payment Proof Receipt Key on Pay Claims (Migration 0005)\nALTER TABLE pay_claims\n  ADD COLUMN IF NOT EXISTS proof_key TEXT REFERENCES receipt_blobs(key) ON DELETE SET NULL;\n\nCREATE INDEX IF NOT EXISTS pay_claims_proof_idx\n  ON pay_claims(proof_key)\n  WHERE proof_key IS NOT NULL;\n"
+  },
+  {
+    "id": "0006_settlement_proof_and_fx",
+    "checksum": "480bc0e630c9ebbe727c6c5389ce319714a286fcd9d03562e53a55c81b421716",
+    "sql": "-- Settlement & Repayment Screenshot Proofs + UTR References (Migration 0006)\nALTER TABLE settlements\n  ADD COLUMN IF NOT EXISTS reference TEXT,\n  ADD COLUMN IF NOT EXISTS proof_key TEXT REFERENCES receipt_blobs(key) ON DELETE SET NULL;\n\nCREATE INDEX IF NOT EXISTS settlements_proof_idx\n  ON settlements(proof_key)\n  WHERE proof_key IS NOT NULL;\n\nALTER TABLE loan_repayments\n  ADD COLUMN IF NOT EXISTS reference TEXT,\n  ADD COLUMN IF NOT EXISTS proof_key TEXT REFERENCES receipt_blobs(key) ON DELETE SET NULL;\n\nCREATE INDEX IF NOT EXISTS loan_repayments_proof_idx\n  ON loan_repayments(proof_key)\n  WHERE proof_key IS NOT NULL;\n"
   }
 ];

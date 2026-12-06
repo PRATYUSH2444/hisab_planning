@@ -30,6 +30,7 @@ import {
   HandshakeIcon,
   LinkSimpleIcon,
   PencilSimpleIcon,
+  ReceiptIcon,
   ShareNetworkIcon,
   TrashIcon,
   WarningCircleIcon,
@@ -40,7 +41,7 @@ import { useTranslation } from "react-i18next";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import { CurrencyPicker } from "../components/CurrencyPicker";
 import { Field, Segmented, inputClass } from "../components/controls";
-import { ConfirmSheet, ErrorNote, LoadError, Loading, Sheet, showSnackbar } from "../components/feedback";
+import { ConfirmSheet, ErrorNote, LoadError, Loading, PaymentProofPicker, ProofPreviewSheet, Sheet, showSnackbar } from "../components/feedback";
 import { Card, PrimaryButton, Screen, SectionTitle } from "../components/Screen";
 import { cn, todayIso } from "../lib/format";
 
@@ -247,6 +248,9 @@ export function LoanDetail() {
   const [mintedUrl, setMintedUrl] = useState<string | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
   const [emailResent, setEmailResent] = useState(false);
+  const [repayReference, setRepayReference] = useState("");
+  const [repayProofKey, setRepayProofKey] = useState<string | null>(null);
+  const [viewRepProofKey, setViewRepProofKey] = useState<string | null>(null);
 
   const freshToken = params.get("token");
   const initialEmailSent = params.get("emailSent") === "1";
@@ -260,7 +264,8 @@ export function LoanDetail() {
           <p className="text-base font-extrabold text-ink">{t("udhaar.deleteMutualDone")}</p>
           <PrimaryButton onClick={() => navigate("/friends", { replace: true })}>{t("nav.friends")}</PrimaryButton>
         </Card>
-      </Screen>
+        <ProofPreviewSheet proofKey={viewRepProofKey} onClose={() => setViewRepProofKey(null)} />
+    </Screen>
     );
   }
 
@@ -283,12 +288,13 @@ export function LoanDetail() {
             {t("udhaar.undoDelete")}
           </PrimaryButton>
         </Card>
-      </Screen>
+        <ProofPreviewSheet proofKey={viewRepProofKey} onClose={() => setViewRepProofKey(null)} />
+    </Screen>
     );
   }
 
-  if (loanQuery.isPending) return <Screen back="/friends"><Loading /></Screen>;
-  if (loanQuery.isError) {
+  if (loanQuery.isPending && !loanQuery.data) return <Screen back="/friends"><Loading /></Screen>;
+  if (loanQuery.isError && !loanQuery.data) {
     if (loanQuery.error instanceof ApiError && loanQuery.error.status === 404) {
       return <Screen back="/friends"><p className="px-6 py-16 text-center text-muted">{t("udhaar.noLoans")}</p></Screen>;
     }
@@ -631,10 +637,22 @@ export function LoanDetail() {
                     </p>
                     <p className="text-xs text-muted">
                       {rep.date} · {t(`settle.methods.${rep.method}`)}
+                      {rep.reference ? ` · Ref: ${rep.reference}` : ""}
                       {rep.note ? ` · ${rep.note}` : ""}
                     </p>
                   </div>
-                  <span
+                  <div className="flex items-center gap-1.5">
+                    {rep.proofKey && (
+                      <button
+                        type="button"
+                        onClick={() => setViewRepProofKey(rep.proofKey!)}
+                        className="inline-flex items-center gap-1 rounded border border-line bg-canvas px-2 py-0.5 text-[11px] font-bold text-ink hover:border-ink/40"
+                      >
+                        <ReceiptIcon size={11} weight="bold" />
+                        {t("friendsDetail.viewProof")}
+                      </button>
+                    )}
+                    <span
                     className={cn(
                       "rounded px-2 py-0.5 text-[10px] font-bold uppercase",
                       rep.status === "confirmed"
@@ -646,6 +664,7 @@ export function LoanDetail() {
                   >
                     {rep.status}
                   </span>
+                  </div>
                 </div>
                 {rep.status === "pending" && loan.viewerRole === "lender" && (
                   <div className="grid grid-cols-2 gap-2">
@@ -723,6 +742,10 @@ export function LoanDetail() {
               </button>
             ))}
           </div>
+          <Field label={t("settle.referenceLabel")}>
+            <input value={repayReference} onChange={(e) => setRepayReference(e.target.value)} className={inputClass} />
+          </Field>
+          <PaymentProofPicker proofKey={repayProofKey} onChange={setRepayProofKey} disabled={addRepayment.isPending} />
           <Field label={t("udhaar.note")}>
             <input value={repayNote} onChange={(e) => setRepayNote(e.target.value)} className={inputClass} />
           </Field>
@@ -734,8 +757,22 @@ export function LoanDetail() {
             disabled={!repayAmt || repayOverLimit || addRepayment.isPending}
             onClick={() =>
               addRepayment.mutate(
-                { amount: repayAmt!, date: todayIso(), method: repayMethod, note: repayNote.trim() || null },
-                { onSuccess: () => { setRepayOpen(false); setRepayNote(""); } },
+                {
+                  amount: repayAmt!,
+                  date: todayIso(),
+                  method: repayMethod,
+                  reference: repayReference.trim() || null,
+                  proofKey: repayProofKey,
+                  note: repayNote.trim() || null,
+                },
+                {
+                  onSuccess: () => {
+                    setRepayOpen(false);
+                    setRepayNote("");
+                    setRepayReference("");
+                    setRepayProofKey(null);
+                  },
+                },
               )
             }
           >
@@ -802,6 +839,7 @@ export function LoanDetail() {
           })
         }
       />
+      <ProofPreviewSheet proofKey={viewRepProofKey} onClose={() => setViewRepProofKey(null)} />
     </Screen>
   );
 }

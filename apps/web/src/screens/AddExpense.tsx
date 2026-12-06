@@ -34,6 +34,7 @@ import {
   formatMoney,
   minorDigits,
   parseAmount,
+  parsePaymentAlertText,
   parseReceiptText,
   prorateReceiptTaxesAndTips,
   splitByPercent,
@@ -175,7 +176,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
   const [editingCommentBody, setEditingCommentBody] = useState("");
   const name = useMemberName(trip);
   const members = trip.members.map((m) => m.id);
-  const backTo = `/trips/${trip.id}`;
+  const backTo = params.get("returnTo") || `/trips/${trip.id}`;
   const fileRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
 
@@ -331,8 +332,33 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
     }
   };
 
+  const tryApplyPaymentAlert = (rawText: string): boolean => {
+    const sms = parsePaymentAlertText(rawText, currency);
+    if (!sms) return false;
+    setCurrency(sms.currency);
+    setAmountText(amountToText(sms.amountMinor, sms.currency));
+    setDescription(sms.merchant);
+    setCategory(sms.category);
+    if (sms.date) setDate(sms.date);
+    showSnackbar({ message: t("ocr.smsParsedToast") });
+    return true;
+  };
+
+  useEffect(() => {
+    if (!expense && sharedTextInit && tryApplyPaymentAlert(sharedTextInit)) {
+      setPasteModalOpen(false);
+      setPasteText("");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const handlePasteParse = async () => {
     if (!pasteText.trim()) return;
+    if (tryApplyPaymentAlert(pasteText)) {
+      setPasteModalOpen(false);
+      setPasteText("");
+      return;
+    }
     let parsed: OcrReceiptResult;
     try {
       parsed = await ocr.mutateAsync({ text: pasteText, currency, source: "regex" });
@@ -1512,7 +1538,7 @@ export function NewExpenseRedirect() {
   const autoLaunchedRef = useRef(false);
 
   const forward = new URLSearchParams();
-  for (const k of ["scan", "paste", "sharedText", "sharedUrl", "desc", "amt", "cat", "cur", "with", "payerName"]) {
+  for (const k of ["scan", "paste", "sharedText", "sharedUrl", "desc", "amt", "cat", "cur", "with", "payerName", "returnTo"]) {
     const val = params.get(k);
     if (val) forward.set(k, val);
   }
@@ -1551,8 +1577,8 @@ export function NewExpenseRedirect() {
     return <Screen back="/friends"><Loading /></Screen>;
   }
 
-  if (trips.isPending) return <Screen back="/"><Loading /></Screen>;
-  if (trips.isError) return <Screen back="/"><LoadError error={trips.error} onRetry={() => void trips.refetch()} /></Screen>;
+  if (trips.isPending && !trips.data) return <Screen back="/"><Loading /></Screen>;
+  if (trips.isError && !trips.data) return <Screen back="/"><LoadError error={trips.error} onRetry={() => void trips.refetch()} /></Screen>;
   const all = trips.data ?? [];
   const active = all.filter((g) => !isTripSettled(g));
 

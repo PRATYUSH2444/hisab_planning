@@ -22,6 +22,7 @@ import type {
   FriendLedgerItem,
   FriendRequestsFeed,
   FriendSuggestion,
+  FxRatesResponse,
   GroupType,
   InviteInfo,
   KittyEntryInput,
@@ -102,14 +103,89 @@ export function configureApi(opts: { baseUrl?: string; token?: string | null }) 
   }
 }
 
+const QUERY_CACHE_STORAGE_KEY = "hisab_query_cache_v1";
+const PERSISTABLE_QUERY_ROOTS = new Set([
+  "me",
+  "trips",
+  "trip",
+  "friends",
+  "friendLedgers",
+  "friendRequests",
+  "contacts",
+  "loans",
+  "quickTabs",
+  "quickTabSuggestions",
+  "today",
+  "activity",
+  "mySpend",
+  "collections",
+  "fxRates",
+  "people",
+]);
+
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
+      networkMode: "offlineFirst",
       staleTime: 10_000,
-      retry: (count, err) => !(err instanceof ApiError && err.status >= 400 && err.status < 500) && count < 2,
+      gcTime: 24 * 60 * 60 * 1000,
+      retry: (count, err) =>
+        !(err instanceof ApiError && (err.code === "offline" || (err.status >= 400 && err.status < 500))) && count < 2,
     },
   },
 });
+
+function hydratePersistedQueryCache() {
+  if (typeof localStorage === "undefined") return;
+  try {
+    const raw = localStorage.getItem(QUERY_CACHE_STORAGE_KEY);
+    if (!raw) return;
+    const entries = JSON.parse(raw) as Array<{ key: unknown[]; data: unknown; dataUpdatedAt: number }>;
+    if (!Array.isArray(entries)) return;
+    for (const entry of entries) {
+      if (Array.isArray(entry.key) && entry.data !== undefined) {
+        queryClient.setQueryData(entry.key, entry.data, { updatedAt: entry.dataUpdatedAt || Date.now() });
+      }
+    }
+  } catch {
+    // Ignore corrupted cache cleanly
+  }
+}
+
+hydratePersistedQueryCache();
+
+if (typeof window !== "undefined") {
+  let persistTimer: ReturnType<typeof setTimeout> | null = null;
+  const flushPersist = () => {
+    persistTimer = null;
+    try {
+      const me = queryClient.getQueryData<User | null>(["me"]);
+      if (!me) {
+        localStorage.removeItem(QUERY_CACHE_STORAGE_KEY);
+        return;
+      }
+      const queries = queryClient.getQueryCache().getAll();
+      const snapshot = queries
+        .filter((q) => {
+          const root = String(q.queryKey[0] ?? "");
+          return PERSISTABLE_QUERY_ROOTS.has(root) && q.state.status === "success" && q.state.data !== undefined;
+        })
+        .slice(0, 60)
+        .map((q) => ({
+          key: q.queryKey,
+          data: q.state.data,
+          dataUpdatedAt: q.state.dataUpdatedAt,
+        }));
+      localStorage.setItem(QUERY_CACHE_STORAGE_KEY, JSON.stringify(snapshot));
+    } catch {
+      // Ignore quota errors
+    }
+  };
+  queryClient.getQueryCache().subscribe(() => {
+    if (persistTimer) return;
+    persistTimer = setTimeout(flushPersist, 400);
+  });
+}
 
 export async function api<T>(method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", path: string, body?: unknown): Promise<T> {
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
@@ -184,6 +260,14 @@ export function useConfig() {
   return useQuery({ queryKey: ["config"], queryFn: () => api<AppConfig>("GET", "/config"), staleTime: Infinity });
 }
 
+export function useFxRates() {
+  return useQuery({
+    queryKey: ["fxRates"],
+    queryFn: () => api<FxRatesResponse>("GET", "/ledger/fx-rates"),
+    staleTime: 6 * 60 * 60 * 1000,
+  });
+}
+
 export function useMe() {
   return useQuery({
     queryKey: ["me"],
@@ -205,6 +289,9 @@ export function signedIn(user: User & { token?: string }) {
       localStorage.setItem("hisab_auth_token", user.token);
     } catch {}
   }
+  try {
+    localStorage.removeItem(QUERY_CACHE_STORAGE_KEY);
+  } catch {}
   queryClient.setQueryData(["me"], user);
   queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== "me" && q.queryKey[0] !== "config" });
 }
@@ -216,6 +303,7 @@ export function useSignOut() {
       authToken = null;
       try {
         localStorage.removeItem("hisab_auth_token");
+        localStorage.removeItem(QUERY_CACHE_STORAGE_KEY);
       } catch {}
       queryClient.setQueryData(["me"], null);
       queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== "me" && q.queryKey[0] !== "config" });

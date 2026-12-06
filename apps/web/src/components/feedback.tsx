@@ -1,9 +1,10 @@
-import { ApiError } from "@hisab/api-client";
-import { ArrowClockwiseIcon } from "@phosphor-icons/react";
+import { ApiError, fetchSignedReceiptUrl, uploadReceipt } from "@hisab/api-client";
+import { ArrowClockwiseIcon, CheckIcon, ReceiptIcon, XIcon } from "@phosphor-icons/react";
 import { Component, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { cn } from "../lib/format";
+import { compressReceiptForUpload } from "../lib/ocrClient";
 import { LogoArcs } from "./Logo";
 
 export class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean }> {
@@ -495,5 +496,141 @@ export function MilestoneConfetti({ trigger }: { trigger: boolean }) {
       aria-hidden="true"
       className="pointer-events-none fixed inset-0 z-[120]"
     />
+  );
+}
+
+export function PaymentProofPicker({
+  proofKey,
+  onChange,
+  disabled,
+}: {
+  proofKey: string | null;
+  onChange: (key: string | null) => void;
+  disabled?: boolean;
+}) {
+  const { t } = useTranslation();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleFile = async (file: File | undefined) => {
+    if (!file) return;
+    setUploading(true);
+    setError(null);
+    try {
+      const compressed = await compressReceiptForUpload(file);
+      const res = await uploadReceipt(compressed);
+      onChange(res.r2Key);
+    } catch {
+      setError(t("errors.generic"));
+    } finally {
+      setUploading(false);
+      if (inputRef.current) inputRef.current.value = "";
+    }
+  };
+
+  return (
+    <div className="space-y-1.5">
+      <input
+        ref={inputRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp"
+        className="hidden"
+        disabled={disabled || uploading}
+        onChange={(e) => void handleFile(e.target.files?.[0])}
+      />
+      {proofKey ? (
+        <div className="flex items-center justify-between gap-2 rounded-card border border-owed-300/40 bg-owed-50/70 px-3 py-2 text-xs font-bold text-owed-700">
+          <span className="flex items-center gap-1.5 truncate">
+            <CheckIcon size={14} weight="bold" className="shrink-0" />
+            <span className="truncate">{t("settle.proofAttached")}</span>
+          </span>
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => onChange(null)}
+            className="shrink-0 rounded border border-line bg-surface px-2 py-0.5 text-[11px] font-bold text-muted hover:text-owe-600"
+          >
+            {t("settle.removeProof")}
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          disabled={disabled || uploading}
+          onClick={() => inputRef.current?.click()}
+          className="flex w-full items-center justify-center gap-2 rounded-card border border-dashed border-line bg-surface px-3 py-2.5 text-xs font-bold text-ink transition hover:border-ink/40 disabled:opacity-50"
+        >
+          <ReceiptIcon size={15} weight="duotone" className="text-saffron-400" />
+          <span>{uploading ? t("common.loading") : t("settle.attachProof")}</span>
+        </button>
+      )}
+      {error && <p className="text-xs font-semibold text-owe-600">{error}</p>}
+    </div>
+  );
+}
+
+export function ProofPreviewSheet({
+  proofKey,
+  onClose,
+  title,
+}: {
+  proofKey: string | null;
+  onClose: () => void;
+  title?: string;
+}) {
+  const { t } = useTranslation();
+  const [url, setUrl] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (!proofKey) {
+      setUrl(null);
+      return;
+    }
+    let alive = true;
+    setLoading(true);
+    setUrl(null);
+    void fetchSignedReceiptUrl(proofKey)
+      .then((res) => {
+        if (alive) setUrl(res.url);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [proofKey]);
+
+  const label = title ?? t("friendsDetail.proofTitle");
+  return (
+    <Sheet open={Boolean(proofKey)} onClose={onClose} label={label}>
+      <div className="space-y-3">
+        <div className="flex items-center justify-between border-b border-line pb-2.5">
+          <h3 className="text-base font-extrabold text-ink">{label}</h3>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t("common.close")}
+            className="inline-flex size-8 items-center justify-center rounded-md border border-line bg-surface text-muted hover:text-ink"
+          >
+            <XIcon size={16} weight="bold" />
+          </button>
+        </div>
+        {loading ? (
+          <div className="py-12 text-center text-xs font-medium text-muted">{t("common.loading")}</div>
+        ) : url ? (
+          <img
+            src={url}
+            alt={label}
+            className="max-h-[65dvh] w-full rounded-card border border-line bg-canvas object-contain"
+          />
+        ) : (
+          <p className="py-8 text-center text-xs text-muted">{t("errors.load")}</p>
+        )}
+      </div>
+    </Sheet>
   );
 }

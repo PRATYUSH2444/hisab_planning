@@ -1,4 +1,5 @@
 import {
+  useFxRates,
   usePeopleBaariApply,
   usePeoplePatch,
   usePeopleSettle,
@@ -14,7 +15,7 @@ import {
   type PeopleSummary,
   type PeopleUdhaarItem,
 } from "@hisab/contracts";
-import { amountToText, formatMoney, minorDigits, parseAmount } from "@hisab/core";
+import { amountToText, convertMinorAmount, formatMoney, getFxRate, minorDigits, parseAmount } from "@hisab/core";
 import {
   ArrowSquareOutIcon,
   BankIcon,
@@ -49,7 +50,7 @@ import {
   Skeleton,
   inputClass,
 } from "./controls";
-import { ErrorNote, Sheet, showSnackbar } from "./feedback";
+import { ErrorNote, PaymentProofPicker, Sheet, showSnackbar } from "./feedback";
 import { PrimaryButton } from "./Screen";
 
 export function FriendDetailSkeleton() {
@@ -114,8 +115,12 @@ export function UnifiedSettleSheet({
 }) {
   const { t, i18n } = useTranslation();
   const settle = usePeopleSettle(summary.friendKey);
+  const fxRates = useFxRates();
   const netVal = summary.nets[currency] ?? 0;
   const absNet = Math.abs(netVal);
+  const activeCurrencyNets = Object.entries(summary.nets).filter(([, v]) => v !== 0);
+  const hasMultiCurrency = activeCurrencyNets.length > 1;
+  const convertTargetCur = summary.nets.INR !== undefined ? "INR" : (summary.primaryCurrency || currency);
   const curItems = breakdown.filter((b) => b.currency === currency && b.amountMinor !== 0);
   const groupItems = curItems.filter((b) => b.kind === "group");
 
@@ -124,8 +129,28 @@ export function UnifiedSettleSheet({
   const [partialText, setPartialText] = useState<string>(() => amountToText(absNet, currency));
   const [method, setMethod] = useState<PaymentMethod>(() => methodsForCurrency(currency)[0] ?? "upi");
   const [note, setNote] = useState("");
+  const [reference, setReference] = useState("");
+  const [proofKey, setProofKey] = useState<string | null>(null);
+  const [customRateInputs, setCustomRateInputs] = useState<Record<string, string>>({});
 
-  const qrQuery = useUserQrUrl(summary.userId, open && netVal < 0 && Boolean(summary.upiId));
+  const resolvedRatesMap: Record<string, number> = {};
+  let convertedSignedNetMinor = 0;
+  for (const [cCode, cVal] of activeCurrencyNets) {
+    if (cCode === convertTargetCur) {
+      resolvedRatesMap[cCode] = 1;
+      convertedSignedNetMinor += cVal;
+    } else {
+      const def = getFxRate(cCode, convertTargetCur, fxRates.data?.perUsd) ?? 1;
+      const custom = Number(customRateInputs[cCode]);
+      const r = Number.isFinite(custom) && custom > 0 ? custom : def;
+      resolvedRatesMap[cCode] = r;
+      convertedSignedNetMinor += convertMinorAmount(cVal, cCode, convertTargetCur, r);
+    }
+  }
+
+  const effectiveNetSign = mode === "convert_all" ? convertedSignedNetMinor : netVal;
+  const effectiveCurrency = mode === "convert_all" ? convertTargetCur : currency;
+  const qrQuery = useUserQrUrl(summary.userId, open && effectiveNetSign < 0 && Boolean(summary.upiId));
 
   useEffect(() => {
     if (!open) return;
@@ -134,24 +159,29 @@ export function UnifiedSettleSheet({
     setPartialText(amountToText(absNet, currency));
     setMethod(methodsForCurrency(currency)[0] ?? "upi");
     setNote("");
+    setReference("");
+    setProofKey(null);
+    setCustomRateInputs({});
   }, [open, currency, defaultMode, absNet]);
 
   const parsedPartial = parseAmount(partialText, currency);
   const selectedGroup = groupItems.find((g) => g.refId === selectedTripId) ?? groupItems[0] ?? curItems[0];
   const settleAmtMinor =
-    mode === "net_all"
-      ? absNet
-      : mode === "single"
-        ? Math.abs(selectedGroup?.amountMinor ?? absNet)
-        : parsedPartial ?? 0;
+    mode === "convert_all"
+      ? Math.abs(convertedSignedNetMinor)
+      : mode === "net_all"
+        ? absNet
+        : mode === "single"
+          ? Math.abs(selectedGroup?.amountMinor ?? absNet)
+          : parsedPartial ?? 0;
 
   const partialInvalid = mode === "partial" && (!parsedPartial || parsedPartial <= 0 || parsedPartial > absNet);
   const upiUrl =
-    netVal < 0 && summary.upiId && settleAmtMinor > 0
-      ? `upi://pay?pa=${encodeURIComponent(summary.upiId)}&pn=${encodeURIComponent(summary.name)}&am=${(settleAmtMinor / 10 ** minorDigits(currency)).toFixed(minorDigits(currency))}&cu=${currency}`
+    effectiveNetSign < 0 && summary.upiId && settleAmtMinor > 0 && effectiveCurrency === "INR"
+      ? `upi://pay?pa=${encodeURIComponent(summary.upiId)}&pn=${encodeURIComponent(summary.name)}&am=${(settleAmtMinor / 10 ** minorDigits(effectiveCurrency)).toFixed(minorDigits(effectiveCurrency))}&cu=${effectiveCurrency}`
       : null;
 
-  const availMethods: readonly PaymentMethod[] = methodsForCurrency(currency).includes("cash")
+  const availMethods: readonly PaymentMethod[] = methodsForCurrency(effectiveCurrency).includes("cash")
     ? (["cash", ...PAYMENT_METHODS.filter((m) => m !== "cash")] as const)
     : PAYMENT_METHODS;
 
@@ -164,14 +194,17 @@ export function UnifiedSettleSheet({
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (absNet <= 0 || partialInvalid || settle.isPending) return;
+    if ((mode !== "convert_all" && absNet <= 0) || partialInvalid || settle.isPending) return;
     settle.mutate(
       {
         mode,
-        currency,
+        currency: effectiveCurrency,
+        ...(mode === "convert_all" ? { settleCurrency: convertTargetCur, fxRates: resolvedRatesMap } : {}),
         amountMinor: mode === "partial" ? parsedPartial! : undefined,
         tripId: mode === "single" && selectedGroup?.kind === "group" ? selectedGroup.refId : undefined,
         method,
+        reference: reference.trim() || null,
+        proofKey,
         note: note.trim() || null,
       },
       {
@@ -182,7 +215,7 @@ export function UnifiedSettleSheet({
               amount: formatMoney(res.settledMinor, res.currency, i18n.language),
             }),
           });
-          if (res.settledMinor >= absNet) {
+          if (mode === "convert_all" || res.settledMinor >= absNet) {
             onSettledToZero?.();
           }
         },
@@ -211,13 +244,64 @@ export function UnifiedSettleSheet({
         <SegmentedControl
           label={t("friendsDetail.settleSheetTitle", { name: summary.name })}
           value={mode}
-          onChange={setMode}
+          onChange={(next) => {
+            setMode(next);
+            if (next === "convert_all" && convertTargetCur === "INR") setMethod("upi");
+          }}
           options={[
             { value: "single", label: t("friendsDetail.settleModeSingle") },
             { value: "net_all", label: t("friendsDetail.settleModeNetAll") },
             { value: "partial", label: t("friendsDetail.settleModePartial") },
+            ...(hasMultiCurrency
+              ? [{ value: "convert_all" as const, label: t("friendsDetail.settleModeConvertAll", { cur: convertTargetCur }) }]
+              : []),
           ]}
         />
+
+        {mode === "convert_all" && (
+          <div className="rounded-[20px] border border-line bg-canvas p-3.5 space-y-2.5">
+            <SectionLabel>{t("friendsDetail.convertAllPreviewTitle", { cur: convertTargetCur })}</SectionLabel>
+            <div className="space-y-2">
+              {activeCurrencyNets.map(([cCode, cVal]) => {
+                const rate = resolvedRatesMap[cCode] ?? 1;
+                const eqMinor = convertMinorAmount(cVal, cCode, convertTargetCur, rate);
+                return (
+                  <div key={cCode} className="space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className={cn("num font-bold", cVal > 0 ? "text-owed-700" : "text-owe-600")}>
+                        {cVal > 0 ? "+" : "-"}
+                        {formatMoney(Math.abs(cVal), cCode, i18n.language)}
+                      </span>
+                      <span className="num font-semibold text-muted">
+                        → {eqMinor > 0 ? "+" : "-"}
+                        {formatMoney(Math.abs(eqMinor), convertTargetCur, i18n.language)}
+                      </span>
+                    </div>
+                    {cCode !== convertTargetCur && (
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
+                        <span>1 {cCode} =</span>
+                        <input
+                          inputMode="decimal"
+                          value={customRateInputs[cCode] ?? String(rate)}
+                          onChange={(e) =>
+                            setCustomRateInputs((p) => ({ ...p, [cCode]: e.target.value.replace(/[^\d.]/g, "") }))
+                          }
+                          className="num w-24 rounded border border-line bg-surface px-2 py-0.5 text-right text-xs font-bold text-ink"
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+              <div className="border-t border-line pt-2 flex items-center justify-between text-xs font-extrabold">
+                <span className="text-muted">
+                  {convertedSignedNetMinor >= 0 ? t("friends.owesYou") : t("friends.youOwe")}
+                </span>
+                <span className="num text-ink">{formatMoney(Math.abs(convertedSignedNetMinor), convertTargetCur, i18n.language)}</span>
+              </div>
+            </div>
+          </div>
+        )}
 
         {mode === "single" && groupItems.length > 1 && (
           <div className="divide-y divide-line overflow-hidden rounded-[20px] border border-line bg-surface">
@@ -311,7 +395,7 @@ export function UnifiedSettleSheet({
             )}
             <div className="min-w-0 flex-1">
               <p className="truncate text-xs font-bold text-ink">{summary.upiId}</p>
-              <p className="text-[11px] font-medium text-muted">{formatMoney(settleAmtMinor, currency, i18n.language)}</p>
+              <p className="text-[11px] font-medium text-muted">{formatMoney(settleAmtMinor, effectiveCurrency, i18n.language)}</p>
             </div>
             {upiUrl && (
               <a
@@ -350,6 +434,15 @@ export function UnifiedSettleSheet({
         </div>
 
         <input
+          value={reference}
+          onChange={(e) => setReference(e.target.value)}
+          placeholder={t("settle.referenceLabel")}
+          className={inputClass}
+        />
+
+        <PaymentProofPicker proofKey={proofKey} onChange={setProofKey} disabled={settle.isPending} />
+
+        <input
           value={note}
           onChange={(e) => setNote(e.target.value)}
           placeholder={t("friendsDetail.noteOptional")}
@@ -357,7 +450,7 @@ export function UnifiedSettleSheet({
         />
 
         <ErrorNote error={settle.error} />
-        <PrimaryButton type="submit" disabled={absNet <= 0 || partialInvalid || settle.isPending}>
+        <PrimaryButton type="submit" disabled={(mode !== "convert_all" && absNet <= 0) || partialInvalid || settle.isPending}>
           <CheckIcon size={20} weight="regular" />
           <span>{t("friendsDetail.confirmSettleBtn")}</span>
         </PrimaryButton>

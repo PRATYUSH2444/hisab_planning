@@ -63,6 +63,7 @@ import {
 import { and, desc, eq, inArray, isNull, lte, or } from "drizzle-orm";
 import type { Hono } from "hono";
 import { loadPublicClaimDetail, loadPublicCollectionDetail } from "./finalFeatures";
+import { assertOwnedReceiptKey } from "./receiptVault";
 import { loadFriendRequestsFeed } from "./friendInvites";
 import { materializeFixedRecurringForTrips } from "./phase5";
 import {
@@ -203,6 +204,8 @@ export async function loadLoansForUser(userId: string, viewerEmail: string | nul
       amount: r.amount,
       date: r.date,
       method: r.method,
+      reference: r.reference ?? null,
+      proofKey: r.proofKey ?? null,
       note: r.note,
       enteredBy: r.enteredBy,
       status: r.status as "confirmed" | "pending" | "rejected",
@@ -1443,6 +1446,7 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
 
       const viewerIsLender = row.lenderUserId === userId;
       const repStatus = viewerIsLender ? "confirmed" : "pending";
+      const validProofKey = await assertOwnedReceiptKey(raw.proofKey, userId);
       const repId = newId();
       const now = Date.now();
       let nextLoanStatus: LoanStatus = row.status as LoanStatus;
@@ -1467,6 +1471,8 @@ export function mountFriendMoneyRoutes(app: Hono<ServiceEnv>) {
           amount: raw.amount,
           date: raw.date,
           method: raw.method ?? "upi",
+          reference: raw.reference?.trim() || null,
+          proofKey: validProofKey,
           note: raw.note ?? null,
           enteredBy: userId,
           status: repStatus,

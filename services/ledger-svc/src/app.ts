@@ -4,8 +4,10 @@ import {
   type ActivityData,
   type ActivityItem,
   type ExpenseInput,
+  type FxRatesResponse,
   type Member,
 } from "@hisab/contracts";
+import { FALLBACK_FX_RATES_USD } from "@hisab/core";
 import {
   activity,
   expenses,
@@ -34,6 +36,7 @@ import { emitFriendBalanceUpdated, mountPeopleRoutes } from "./peopleRoutes";
 import { mountPhase5Routes } from "./phase5";
 import { mountQuickTabRoutes } from "./quickTabs";
 import {
+  assertOwnedReceiptKey,
   createSignedReceiptUrl,
   deleteReceiptNow,
   getReceiptBytes,
@@ -43,6 +46,45 @@ import {
   userCanAccessReceipt,
   verifySignedReceiptRequest,
 } from "./receiptVault";
+
+let fxCache: { updatedAt: number; source: "live" | "cached" | "fallback"; perUsd: Record<string, number> } | null = null;
+const FX_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+
+async function resolveFxRates(): Promise<FxRatesResponse> {
+  const now = Date.now();
+  if (fxCache && now - fxCache.updatedAt < FX_CACHE_TTL_MS) {
+    return {
+      base: "USD",
+      updatedAt: fxCache.updatedAt,
+      source: fxCache.source === "live" ? "cached" : fxCache.source,
+      perUsd: fxCache.perUsd,
+    };
+  }
+  const merged: Record<string, number> = { ...FALLBACK_FX_RATES_USD };
+  if (process.env.VITEST === "true" || process.env.DISABLE_EXTERNAL_FX === "1") {
+    fxCache = { updatedAt: now, source: "fallback", perUsd: merged };
+    return { base: "USD", updatedAt: now, source: "fallback", perUsd: merged };
+  }
+  try {
+    const res = await fetch("https://open.er-api.com/v6/latest/USD", { signal: AbortSignal.timeout(2500) });
+    if (res.ok) {
+      const json = (await res.json()) as { rates?: Record<string, unknown> };
+      if (json.rates && typeof json.rates === "object") {
+        for (const [k, v] of Object.entries(json.rates)) {
+          if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+            merged[k.toUpperCase()] = v;
+          }
+        }
+        fxCache = { updatedAt: now, source: "live", perUsd: merged };
+        return { base: "USD", updatedAt: now, source: "live", perUsd: merged };
+      }
+    }
+  } catch {
+    // Fall back cleanly to offline baseline rates
+  }
+  fxCache = { updatedAt: now, source: "fallback", perUsd: merged };
+  return { base: "USD", updatedAt: now, source: "fallback", perUsd: merged };
+}
 
 export { getReceiptBytes, userCanAccessReceipt };
 
@@ -159,6 +201,12 @@ export function createLedgerApp() {
     const key = raw.startsWith("receipts/") ? raw : `receipts/${raw}`;
     await deleteReceiptNow(key, userId);
     return c.json({ ok: true });
+  });
+
+  app.get("/ledger/fx-rates", async (c) => {
+    requireUserId(c);
+    const data = await resolveFxRates();
+    return c.json<FxRatesResponse>(data);
   });
 
   app.post("/trips/:id/expenses", async (c) => {
@@ -369,6 +417,7 @@ export function createLedgerApp() {
     const idem = await runWithIdempotency(body.idempotencyKey, userId, `settlement_create_${g.id}`, async () => {
       const db = await getDb();
       const actor = (await db.select().from(users).where(eq(users.id, userId)))[0]!;
+      const validProofKey = await assertOwnedReceiptKey(body.proofKey, userId);
       const id = newId();
       const actId = newId();
       const now = Date.now();
@@ -392,6 +441,8 @@ export function createLedgerApp() {
           amount: body.amount,
           date: body.date,
           method: body.method,
+          reference: body.reference?.trim() || null,
+          proofKey: validProofKey,
           note: body.note ?? null,
           createdBy: userId,
           createdAt: now,
@@ -438,6 +489,7 @@ export function createLedgerApp() {
     const to = members.find((m) => m.id === body.to);
     if (!from || !to || from.id === to.id) throw new ApiError(400, "invalid_input");
 
+    const validProofKey = body.proofKey !== undefined ? await assertOwnedReceiptKey(body.proofKey, userId) : row.proofKey;
     await db
       .update(settlements)
       .set({
@@ -447,6 +499,8 @@ export function createLedgerApp() {
         amount: body.amount,
         date: body.date,
         method: body.method,
+        reference: body.reference !== undefined ? body.reference?.trim() || null : row.reference,
+        proofKey: validProofKey,
         note: body.note ?? null,
       })
       .where(eq(settlements.id, id));

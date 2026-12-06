@@ -75,8 +75,8 @@ function RequireAuth() {
     };
   }, [uid, t]);
 
-  if (me.isPending) return <Loading className="min-h-dvh items-center" />;
-  if (me.isError) return <LoadError error={me.error} onRetry={() => void me.refetch()} />;
+  if (me.isPending && me.data === undefined) return <Loading className="min-h-dvh items-center" />;
+  if (me.isError && me.data === undefined) return <LoadError error={me.error} onRetry={() => void me.refetch()} />;
   if (!me.data) {
     const next = location.pathname + location.search;
     const isHome = next === "/" || next.startsWith("/account");

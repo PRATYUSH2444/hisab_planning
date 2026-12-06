@@ -54,7 +54,7 @@ import { Link, useNavigate, useParams } from "react-router";
 import { Avatar, AvatarStack } from "../components/Avatar";
 import { CurrencyPicker } from "../components/CurrencyPicker";
 import { Field, Segmented, Switch, inputClass } from "../components/controls";
-import { ConfirmSheet, EmptyState, ErrorNote, LoadError, Loading, Sheet, showSnackbar } from "../components/feedback";
+import { ConfirmSheet, EmptyState, ErrorNote, LoadError, Loading, ProofPreviewSheet, Sheet, showSnackbar } from "../components/feedback";
 import { GroupToolsSheet, type GroupToolMode } from "../components/GroupToolsSheet";
 import { CategoryIcon, GroupIcon } from "../components/icons";
 import { Money, useMoney } from "../components/Money";
@@ -143,6 +143,7 @@ function PaymentRow({ p, trip }: { p: Settlement; trip: Trip }) {
   const money = useMoney();
   const remove = useDeleteSettlement(trip.id);
   const [confirm, setConfirm] = useState(false);
+  const [viewProof, setViewProof] = useState<string | null>(null);
 
   return (
     <li className="flex items-center gap-3 py-2 pl-4 pr-2">
@@ -152,8 +153,22 @@ function PaymentRow({ p, trip }: { p: Settlement; trip: Trip }) {
       </span>
       <span className="min-w-0 flex-1 text-sm text-muted">
         {t("trips.paymentRow", { from: name(p.from), to: name(p.to) })}
-        {p.note && <span className="block truncate text-xs">{p.note}</span>}
+        {(p.reference || p.note) && (
+          <span className="block truncate text-xs">
+            {[p.reference ? `Ref: ${p.reference}` : null, p.note].filter(Boolean).join(" · ")}
+          </span>
+        )}
       </span>
+      {p.proofKey && (
+        <button
+          type="button"
+          onClick={() => setViewProof(p.proofKey!)}
+          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-line bg-surface px-2 py-1 text-[11px] font-bold text-ink hover:border-ink/40"
+        >
+          <ReceiptIcon size={12} weight="bold" />
+          {t("friendsDetail.viewProof")}
+        </button>
+      )}
       <Money minor={p.amount} currency={p.currency} className="text-sm font-semibold text-muted" />
       <button type="button" aria-label={t("trips.deletePayment")} onClick={() => setConfirm(true)} className="inline-flex size-9 shrink-0 items-center justify-center rounded-md text-muted hover:bg-owe-50 hover:text-owe-600">
         <TrashIcon size={18} />
@@ -164,6 +179,7 @@ function PaymentRow({ p, trip }: { p: Settlement; trip: Trip }) {
         title={t("trips.deletePaymentConfirm", { amount: money(p.amount, p.currency) })}
         onConfirm={() => remove.mutate(p.id)}
       />
+      <ProofPreviewSheet proofKey={viewProof} onClose={() => setViewProof(null)} />
     </li>
   );
 }
@@ -1357,8 +1373,8 @@ export function TripLoader({ back, children }: { back: string; children: (trip: 
   const { id } = useParams();
   const trip = useTrip(id);
   const { t } = useTranslation();
-  if (trip.isPending) return <Screen back={back}><Loading /></Screen>;
-  if (trip.isError) {
+  if (trip.isPending && !trip.data) return <Screen back={back}><Loading /></Screen>;
+  if (trip.isError && !trip.data) {
     if (trip.error instanceof ApiError && trip.error.status === 404) {
       return <Screen back={back}><p className="px-6 py-16 text-center text-muted">{t("errors.trip_not_found")}</p></Screen>;
     }

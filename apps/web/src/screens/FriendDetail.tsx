@@ -11,6 +11,7 @@ import {
   useCreatePayLink,
   useDeclineFriendRequest,
   useDeletePeopleActivity,
+  useFxRates,
   usePeopleActivity,
   usePeopleBreakdown,
   usePeoplePatch,
@@ -24,7 +25,7 @@ import {
   type QueuedQuickTab,
 } from "@hisab/api-client";
 import type { PeopleActivityItem, PeopleUdhaarItem, QuickTabRecord } from "@hisab/contracts";
-import { buildWhatsAppUrl, formatMoney } from "@hisab/core";
+import { buildWhatsAppUrl, convertNetsToCurrency, formatMoney } from "@hisab/core";
 import {
   ArrowsClockwiseIcon,
   BellIcon,
@@ -77,6 +78,7 @@ import {
   LoadError,
   MilestoneConfetti,
   OverflowMenu,
+  ProofPreviewSheet,
   Sheet,
   showSnackbar,
   type OverflowAction,
@@ -133,6 +135,8 @@ export function FriendDetail() {
   const [editOpen, setEditOpen] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
   const [qrUrl, setQrUrl] = useState<string | null>(null);
+  const [actProofKey, setActProofKey] = useState<string | null>(null);
+  const fxRates = useFxRates();
   const [extendLoan, setExtendLoan] = useState<PeopleUdhaarItem | null>(null);
   const [actionItem, setActionItem] = useState<PeopleActivityItem | null>(null);
   const [removeConfirmOpen, setRemoveConfirmOpen] = useState(false);
@@ -228,7 +232,7 @@ export function FriendDetail() {
     return groups;
   }, [extraActivity, i18n.language]);
 
-  if (summaryQuery.isPending) {
+  if (summaryQuery.isPending && !summaryQuery.data) {
     return (
       <Screen back="/friends" detailTitle={t("friends.title")}>
         <FriendDetailSkeleton />
@@ -236,7 +240,7 @@ export function FriendDetail() {
     );
   }
 
-  if (summaryQuery.isError) {
+  if (summaryQuery.isError && !summaryQuery.data) {
     if (summaryQuery.error instanceof ApiError && summaryQuery.error.status === 404) {
       return (
         <Screen back="/friends" detailTitle={t("friends.title")}>
@@ -670,6 +674,16 @@ export function FriendDetail() {
               {activeVal < 0 ? "-" : ""}
               {formatMoney(Math.abs(activeVal), activeCur, i18n.language)}
             </p>
+            {netEntries.length > 1 && (() => {
+              const targetBase = summary.primaryCurrency || me.currency;
+              const est = convertNetsToCurrency(summary.nets, targetBase, fxRates.data?.perUsd);
+              if (est.convertedCurrencies.length === 0) return null;
+              return (
+                <p className="num text-xs font-semibold text-saffron-700">
+                  {t("home.combinedEstNet", { amount: formatMoney(est.totalMinor, targetBase, i18n.language, { signed: true }) })}
+                </p>
+              );
+            })()}
 
             <p className="text-[13px] font-medium leading-[18px] text-muted">
               {isSettled
@@ -740,7 +754,12 @@ export function FriendDetail() {
         {/* Primary Action Row: 1 wide + max 2 square 48px IconButtons */}
         {(() => {
           const openDirectSplit = () => {
-            const qs = new URLSearchParams({ tab: "friend", withFriend: summary.friendKey, name: summary.name });
+            const qs = new URLSearchParams({
+              tab: "friend",
+              withFriend: summary.friendKey,
+              name: summary.name,
+              returnTo: `/friends/${encodeURIComponent(summary.friendKey)}`,
+            });
             if (summary.email) qs.set("email", summary.email);
             if (summary.userId) qs.set("userId", summary.userId);
             navigate(`/expense/new?${qs.toString()}`);
@@ -1108,6 +1127,19 @@ export function FriendDetail() {
                                       {t("quickTab.disputedTag")}
                                     </MetaChip>
                                   )}
+                                  {it.proofKey && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setActProofKey(it.proofKey!);
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-full border border-line bg-canvas px-2 py-0.5 text-[11px] font-bold text-ink hover:border-ink/40"
+                                    >
+                                      <ReceiptIcon size={11} weight="bold" />
+                                      {t("friendsDetail.viewProof")}
+                                    </button>
+                                  )}
                                   {it.subtitle && <span className="truncate">· {it.subtitle}</span>}
                                 </>
                               }
@@ -1375,6 +1407,8 @@ export function FriendDetail() {
         onLogNew={() => setChaiOpen(true)}
         onEditTab={(qt) => setEditQuickTab(qt)}
       />
+
+      <ProofPreviewSheet proofKey={actProofKey} onClose={() => setActProofKey(null)} />
 
       <Sheet open={proofOpen} onClose={() => setProofOpen(false)} label={t("publicPay.viewProof")}>
         <div className="space-y-3">

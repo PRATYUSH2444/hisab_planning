@@ -175,6 +175,8 @@ export interface Settlement {
   amount: number;
   date: string;
   method: PaymentMethod;
+  reference?: string | null;
+  proofKey?: string | null;
   note: string | null;
 }
 
@@ -188,6 +190,8 @@ export const settlementInputSchema = z
     amount: minorAmountSchema,
     date: isoDateSchema,
     method: z.enum(PAYMENT_METHODS),
+    reference: z.string().trim().max(80).nullable().optional(),
+    proofKey: z.string().max(255).nullable().optional(),
     note: z.string().trim().max(200).nullable().optional(),
     idempotencyKey: z.string().min(6).max(120).optional(),
   })
@@ -543,6 +547,8 @@ export const repaymentInputSchema = z.object({
   amount: minorAmountSchema,
   date: isoDateSchema,
   method: z.enum(PAYMENT_METHODS).default("upi"),
+  reference: z.string().trim().max(80).nullable().optional(),
+  proofKey: z.string().max(255).nullable().optional(),
   note: z.string().trim().max(200).nullable().optional(),
   idempotencyKey: z.string().min(6).max(120).optional(),
 });
@@ -554,6 +560,8 @@ export interface LoanRepayment {
   amount: number;
   date: string;
   method: PaymentMethod;
+  reference?: string | null;
+  proofKey?: string | null;
   note: string | null;
   enteredBy: string;
   status: "confirmed" | "pending" | "rejected";
@@ -1258,6 +1266,8 @@ export interface PeopleActivityItem {
   disputeStatus?: "none" | "disputed" | "resolved" | null;
   disputeReason?: string | null;
   canDispute?: boolean;
+  proofKey?: string | null;
+  reference?: string | null;
 }
 
 export interface PeopleUdhaarItem {
@@ -1339,7 +1349,7 @@ export interface PeopleSummary {
   };
 }
 
-export const PEOPLE_SETTLE_MODES = ["single", "net_all", "partial"] as const;
+export const PEOPLE_SETTLE_MODES = ["single", "net_all", "partial", "convert_all"] as const;
 export type PeopleSettleMode = (typeof PEOPLE_SETTLE_MODES)[number];
 
 export const peopleSettleInputSchema = z.object({
@@ -1348,10 +1358,21 @@ export const peopleSettleInputSchema = z.object({
   amountMinor: minorAmountSchema.optional(),
   tripId: z.string().min(1).max(80).optional(),
   method: z.enum(PAYMENT_METHODS).default("upi"),
+  reference: z.string().trim().max(80).nullable().optional(),
+  proofKey: z.string().max(255).nullable().optional(),
+  settleCurrency: currencySchema.optional(),
+  fxRates: z.record(z.string().length(3), z.number().positive().max(100_000)).optional(),
   note: z.string().trim().max(140).nullable().optional(),
   idempotencyKey: z.string().min(6).max(120).optional(),
 });
 export type PeopleSettleInput = z.infer<typeof peopleSettleInputSchema>;
+
+export interface FxRatesResponse {
+  base: string;
+  updatedAt: number;
+  source: "live" | "cached" | "fallback";
+  perUsd: Record<string, number>;
+}
 
 export const peopleNudgeInputSchema = z.object({
   tone: z.enum(NUDGE_TONES).default("friendly"),

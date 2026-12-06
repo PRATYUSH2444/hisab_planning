@@ -20,7 +20,7 @@ export function Trips() {
   const active = all.filter((g) => !isTripSettled(g));
 
   return (
-    <Screen tabs addExpenseFor={has ? true : undefined}>
+    <Screen tabs addExpenseFor>
       <div className="mb-4 flex items-center justify-between px-1">
         <h1 className="text-2xl font-extrabold tracking-tight">{t("trips.title")}</h1>
         <div className="flex items-center gap-2">
@@ -44,9 +44,9 @@ export function Trips() {
         </div>
       </div>
 
-      {trips.isPending ? (
+      {trips.isPending && !trips.data ? (
         <Loading />
-      ) : trips.isError ? (
+      ) : trips.isError && !trips.data ? (
         <LoadError error={trips.error} onRetry={() => void trips.refetch()} />
       ) : !has ? (
         <EmptyState title={t("home.emptyTitle")} text={t("home.emptyText")} action={<NewTripLink />} />

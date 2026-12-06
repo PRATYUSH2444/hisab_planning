@@ -6,8 +6,11 @@ import {
   dishClaimSessions,
   expenses,
   getDb,
+  loanRepayments,
+  loans,
   payClaims,
   receiptBlobs,
+  settlements,
   tripMembers,
   users,
 } from "@hisab/db";
@@ -289,7 +292,7 @@ export async function userCanAccessReceipt(key: string, userId: string): Promise
   if (!blob) return false;
   if (blob.uploadedBy === userId) return true;
 
-  const [linkedExp, linkedDish, linkedCol, linkedClaim, qrUsers] = await Promise.all([
+  const [linkedExp, linkedDish, linkedCol, linkedClaim, linkedSettlements, linkedRepayments, qrUsers] = await Promise.all([
     db.select({ tripId: expenses.tripId }).from(expenses).where(and(eq(expenses.receiptKey, key), isNull(expenses.deletedAt))),
     db.select({ tripId: dishClaimSessions.tripId }).from(dishClaimSessions).where(eq(dishClaimSessions.receiptKey, key)),
     db
@@ -301,12 +304,28 @@ export async function userCanAccessReceipt(key: string, userId: string): Promise
       .from(payClaims)
       .where(and(eq(payClaims.proofKey, key), or(eq(payClaims.toUserId, userId), eq(payClaims.fromUserId, userId))))
       .limit(1),
+    db
+      .select({ tripId: settlements.tripId })
+      .from(settlements)
+      .where(and(eq(settlements.proofKey, key), isNull(settlements.deletedAt))),
+    db
+      .select({ id: loanRepayments.id })
+      .from(loanRepayments)
+      .innerJoin(loans, eq(loans.id, loanRepayments.loanId))
+      .where(and(eq(loanRepayments.proofKey, key), isNull(loans.deletedAt), or(eq(loans.lenderUserId, userId), eq(loans.borrowerUserId, userId))))
+      .limit(1),
     db.select({ id: users.id }).from(users).where(eq(users.paymentQrKey, key)).limit(1),
   ]);
 
-  if (qrUsers.length > 0 || linkedClaim.length > 0) return true;
+  if (qrUsers.length > 0 || linkedClaim.length > 0 || linkedRepayments.length > 0) return true;
 
-  const tripIdsNeeded = [...new Set([...linkedExp.map((e) => e.tripId), ...linkedDish.map((d) => d.tripId)])];
+  const tripIdsNeeded = [
+    ...new Set([
+      ...linkedExp.map((e) => e.tripId),
+      ...linkedDish.map((d) => d.tripId),
+      ...linkedSettlements.map((s) => s.tripId),
+    ]),
+  ];
   if (tripIdsNeeded.length > 0) {
     const myTripHit = await db
       .select({ tripId: tripMembers.tripId })
@@ -332,6 +351,21 @@ export async function userCanAccessReceipt(key: string, userId: string): Promise
   }
 
   return false;
+}
+
+export async function assertOwnedReceiptKey(key: string | null | undefined, userId: string): Promise<string | null> {
+  const clean = typeof key === "string" ? key.trim() : "";
+  if (!clean) return null;
+  const db = await getDb();
+  const row = (
+    await db
+      .select({ key: receiptBlobs.key })
+      .from(receiptBlobs)
+      .where(and(eq(receiptBlobs.key, clean), eq(receiptBlobs.uploadedBy, userId), isNull(receiptBlobs.deletedAt)))
+      .limit(1)
+  )[0];
+  if (!row) throw new ApiError(400, "invalid_input");
+  return row.key;
 }
 
 export async function createSignedReceiptUrl(key: string, userId: string): Promise<{ url: string; expiresAt: number }> {
@@ -439,7 +473,7 @@ export async function purgeOrphanedReceipts(maxAgeMs = ORPHAN_SWEEP_MS): Promise
   if (candidates.length === 0) return 0;
 
   const keys = candidates.map((c) => c.key);
-  const [expRefs, colRefs, dishRefs, claimRefs, qrRefs] = await Promise.all([
+  const [expRefs, colRefs, dishRefs, claimRefs, settleRefs, repRefs, qrRefs] = await Promise.all([
     db.select({ key: expenses.receiptKey }).from(expenses).where(inArray(expenses.receiptKey, keys)),
     db
       .select({ key: collectionContributions.receiptKey })
@@ -447,11 +481,15 @@ export async function purgeOrphanedReceipts(maxAgeMs = ORPHAN_SWEEP_MS): Promise
       .where(inArray(collectionContributions.receiptKey, keys)),
     db.select({ key: dishClaimSessions.receiptKey }).from(dishClaimSessions).where(inArray(dishClaimSessions.receiptKey, keys)),
     db.select({ key: payClaims.proofKey }).from(payClaims).where(inArray(payClaims.proofKey, keys)),
+    db.select({ key: settlements.proofKey }).from(settlements).where(inArray(settlements.proofKey, keys)),
+    db.select({ key: loanRepayments.proofKey }).from(loanRepayments).where(inArray(loanRepayments.proofKey, keys)),
     db.select({ key: users.paymentQrKey }).from(users).where(inArray(users.paymentQrKey, keys)),
   ]);
 
   const activeSet = new Set(
-    [...expRefs, ...colRefs, ...dishRefs, ...claimRefs, ...qrRefs].map((r) => r.key).filter((k): k is string => Boolean(k)),
+    [...expRefs, ...colRefs, ...dishRefs, ...claimRefs, ...settleRefs, ...repRefs, ...qrRefs]
+      .map((r) => r.key)
+      .filter((k): k is string => Boolean(k)),
   );
   let swept = 0;
   for (const c of candidates) {

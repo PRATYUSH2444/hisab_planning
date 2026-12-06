@@ -1,4 +1,4 @@
-const CACHE = "hisab-shell-v3";
+const CACHE = "hisab-shell-v4";
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();
