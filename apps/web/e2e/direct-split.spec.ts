@@ -81,9 +81,13 @@ test.describe("Direct Split Isolation E2E", () => {
     await expect(page1.getByText("Demo Travellers")).toHaveCount(0);
     await expect(page1.getByRole("button", { name: /Continue to expense/i })).toHaveCount(0);
 
-    // Enter Rohan & email on the unified composer -> mail indicator & split participants update live
-    await page1.getByPlaceholder("Name").first().fill("Rohan");
-    await page1.getByPlaceholder("Email (optional)").first().fill(u2Email);
+    // Open clean "Add new person" sheet, enter Rohan & email -> mail indicator & split participants update live
+    await page1.getByRole("button", { name: /Add new person/i }).click();
+    const addPersonDialog = page1.getByRole("dialog", { name: /Add new person/i });
+    await expect(addPersonDialog).toBeVisible();
+    await addPersonDialog.getByPlaceholder("Name").fill("Rohan");
+    await addPersonDialog.getByPlaceholder("Email (optional)").fill(u2Email);
+    await addPersonDialog.getByRole("button", { name: /^Add$/i }).click();
     await expect(page1.getByText(u2Email)).toBeVisible();
     await expect(page1.getByText("Rohan", { exact: true }).first()).toBeVisible();
 

@@ -606,7 +606,7 @@ function ExpenseForm({
       action={
         <div className="space-y-2">
           <ErrorNote error={save.error ?? remove.error ?? draftError} />
-          {isDraftDirect && !hasValidDraftFriends && (
+          {isDraftDirect && !hasValidDraftFriends && (total > 0 || description.trim() !== "") && (
             <p className="text-center text-xs font-semibold text-saffron-700">{t("expense.pickFriendHint")}</p>
           )}
           <PrimaryButton disabled={!canSave} onClick={submit}>
@@ -2099,7 +2099,7 @@ export function NewExpenseRedirect() {
       const rawEmail = params.get("email")?.trim() ?? "";
       const rawUserId = params.get("userId")?.trim() || null;
       if (rawName) {
-        return [{ id: "with_0", userId: rawUserId, friendKey: withFriendParam, name: rawName, email: rawEmail }];
+        return [{ id: "with_0", userId: rawUserId, friendKey: withFriendParam, name: rawName, email: rawEmail, picked: true }];
       }
     }
     if (withNamesParam) {
@@ -2108,10 +2108,10 @@ export function NewExpenseRedirect() {
         .map((n) => n.trim())
         .filter(Boolean);
       if (parsed.length > 0) {
-        return parsed.map((name, idx) => ({ id: `init_${idx}`, name, email: "" }));
+        return parsed.map((name, idx) => ({ id: `init_${idx}`, name, email: "", picked: true }));
       }
     }
-    return [{ id: "1", name: "", email: "" }];
+    return [];
   });
 
   const all = trips.data ?? [];
@@ -2124,6 +2124,9 @@ export function NewExpenseRedirect() {
   const [groupSearch, setGroupSearch] = useState("");
   const [friendPickerOpen, setFriendPickerOpen] = useState(false);
   const [friendSearch, setFriendSearch] = useState("");
+  const [addPersonOpen, setAddPersonOpen] = useState(false);
+  const [newPersonName, setNewPersonName] = useState("");
+  const [newPersonEmail, setNewPersonEmail] = useState("");
 
   const mergedSuggestions = useMemo(() => {
     const out: Array<{ key: string; userId: string | null; friendKey?: string; name: string; email: string | null; avatar: string | null }> = [];
@@ -2292,10 +2295,8 @@ export function NewExpenseRedirect() {
 
   const backHref = params.get("returnTo") || (withFriendParam ? `/friends/${encodeURIComponent(withFriendParam)}` : "/");
 
-  const manualFriends = friends.filter((f) => !f.picked);
-  const hasPickedFriends = friends.some((f) => f.picked);
-  const showManualEditor = manualFriends.length > 0 || (mergedSuggestions.length === 0 && !hasPickedFriends);
-  const manualList = manualFriends.length > 0 ? manualFriends : showManualEditor ? [{ id: "manual_init", name: "", email: "" }] : [];
+  const customAddedFriends = validFriends.filter((f) => !f.picked);
+  const showSelectedChipsStrip = mergedSuggestions.length > 5 && validFriends.length > 0;
 
   const destinationHeader = (
     <Card className="space-y-2.5 p-3">
@@ -2317,136 +2318,103 @@ export function NewExpenseRedirect() {
 
       {tab === "friend" ? (
         <div className="space-y-2">
-          {hasPickedFriends && (
+          {showSelectedChipsStrip && (
             <div className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
-              {friends
-                .filter((f) => f.picked)
-                .map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => setFriends((prev) => prev.filter((x) => x.id !== f.id))}
-                    className="inline-flex items-center gap-1.5 rounded-full border border-ink bg-ink px-2.5 py-1 text-xs font-bold text-canvas transition hover:opacity-90"
-                  >
-                    <Avatar id={f.userId ?? f.name} name={f.name} size="xs" />
-                    <span className="max-w-[140px] truncate">{f.name}</span>
-                    <XIcon size={12} weight="bold" />
-                  </button>
-                ))}
-            </div>
-          )}
-
-          {mergedSuggestions.length > 0 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]">
-              {mergedSuggestions.length > 5 && (
+              {validFriends.map((f) => (
                 <button
+                  key={f.id}
                   type="button"
-                  onClick={() => {
-                    setFriendSearch("");
-                    setFriendPickerOpen(true);
-                  }}
-                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-line bg-canvas px-3 text-xs font-bold text-ink hover:border-ink/40"
+                  onClick={() => setFriends((prev) => prev.filter((x) => x.id !== f.id))}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-ink bg-ink px-2.5 py-1 text-xs font-bold text-canvas transition hover:opacity-90"
                 >
-                  <MagnifyingGlassIcon size={13} weight="bold" className="text-saffron-400" />
-                  <span>{t("expense.pickFriendsBtn", { count: mergedSuggestions.length })}</span>
+                  <Avatar id={f.userId ?? f.name} name={f.name} size="xs" />
+                  <span className="max-w-[140px] truncate">{f.name}</span>
+                  <XIcon size={12} weight="bold" />
                 </button>
-              )}
-              {(mergedSuggestions.length > 5
-                ? mergedSuggestions.filter((s) => !isSuggestionSelected(s)).slice(0, 3)
-                : mergedSuggestions
-              ).map((s) => {
-                const selected = isSuggestionSelected(s);
-                return (
-                  <button
-                    key={s.key}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => handlePickSuggestion(s)}
-                    className={cn(
-                      "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition",
-                      selected
-                        ? "border-ink bg-ink text-canvas"
-                        : "border-line bg-canvas text-ink hover:border-ink/40",
-                    )}
-                  >
-                    <Avatar id={s.userId ?? s.name} name={s.name} avatar={s.avatar} size="xs" />
-                    <span className="max-w-[140px] truncate">{s.name}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {showManualEditor && (
-            <div className="max-h-[240px] divide-y divide-line overflow-y-auto rounded-md border border-line bg-canvas/50 px-3">
-              {manualList.map((f) => (
-                <div key={f.id} className="space-y-2 py-2.5">
-                  <div className="flex items-center gap-2">
-                    <input
-                      required={!hasPickedFriends}
-                      placeholder={t("trips.personName")}
-                      value={f.name}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setFriends((p) => {
-                          const exists = p.some((x) => x.id === f.id);
-                          if (!exists) return [...p, { id: f.id, name: val, email: "" }];
-                          return p.map((x) => (x.id === f.id ? { ...x, name: val, userId: null, friendKey: undefined } : x));
-                        });
-                      }}
-                      className={cn(inputClass, "py-2 text-sm")}
-                    />
-                    {(manualList.length > 1 || hasPickedFriends) && (
-                      <button
-                        type="button"
-                        aria-label={t("receipt.remove")}
-                        onClick={() => setFriends((p) => p.filter((x) => x.id !== f.id))}
-                        className="inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-line bg-surface text-muted hover:text-ink"
-                      >
-                        <XIcon size={15} weight="bold" />
-                      </button>
-                    )}
-                  </div>
-                  <input
-                    type="email"
-                    placeholder={t("trips.personEmail")}
-                    value={f.email}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setFriends((p) => {
-                        const exists = p.some((x) => x.id === f.id);
-                        if (!exists) return [...p, { id: f.id, name: "", email: val }];
-                        return p.map((x) => (x.id === f.id ? { ...x, email: val, userId: null } : x));
-                      });
-                    }}
-                    className={cn(inputClass, "py-2 text-sm")}
-                  />
-                </div>
               ))}
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-2 pt-0.5">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]">
+            {mergedSuggestions.length > 5 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFriendSearch("");
+                  setFriendPickerOpen(true);
+                }}
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-line bg-canvas px-3 text-xs font-bold text-ink hover:border-ink/40"
+              >
+                <MagnifyingGlassIcon size={13} weight="bold" className="text-saffron-400" />
+                <span>{t("expense.pickFriendsBtn", { count: mergedSuggestions.length })}</span>
+              </button>
+            )}
+
+            {(mergedSuggestions.length > 5
+              ? mergedSuggestions.filter((s) => !isSuggestionSelected(s)).slice(0, 3)
+              : mergedSuggestions
+            ).map((s) => {
+              const selected = isSuggestionSelected(s);
+              return (
+                <button
+                  key={s.key}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => handlePickSuggestion(s)}
+                  className={cn(
+                    "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-bold transition",
+                    selected
+                      ? "border-ink bg-ink text-canvas"
+                      : "border-line bg-canvas text-ink hover:border-ink/40",
+                  )}
+                >
+                  <Avatar id={s.userId ?? s.name} name={s.name} avatar={s.avatar} size="xs" />
+                  <span className="max-w-[140px] truncate">{s.name}</span>
+                </button>
+              );
+            })}
+
+            {mergedSuggestions.length <= 5 &&
+              customAddedFriends.map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setFriends((prev) => prev.filter((x) => x.id !== f.id))}
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-ink bg-ink px-2.5 text-xs font-bold text-canvas transition hover:opacity-90"
+                >
+                  <Avatar id={f.name} name={f.name} size="xs" />
+                  <span className="max-w-[130px] truncate">{f.name}</span>
+                  <XIcon size={12} weight="bold" />
+                </button>
+              ))}
+
             <button
               type="button"
-              onClick={() => setFriends((p) => [...p, { id: `p_${Date.now()}_${p.length}`, name: "", email: "" }])}
-              className="shrink-0 text-xs font-bold text-ink hover:underline"
+              onClick={() => {
+                setNewPersonName("");
+                setNewPersonEmail("");
+                setAddPersonOpen(true);
+              }}
+              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-dashed border-line bg-canvas/50 px-3 text-xs font-bold text-ink transition hover:border-ink/60"
             >
-              + {t("expense.addManualPerson")}
+              <PlusIcon size={12} weight="bold" />
+              <span>{t("expense.addManualPerson")}</span>
             </button>
-            <span className="flex min-w-0 items-center gap-1 text-[11px] font-medium text-muted">
-              <EnvelopeSimpleIcon
-                size={12}
-                weight="bold"
-                className={cn("shrink-0", activeMailTargets.length > 0 ? "text-owed-700" : "text-muted")}
-              />
-              <span className="truncate">
-                {activeMailTargets.length > 0
-                  ? t("expense.emailNoticeActive", { target: activeMailTargets.join(", ") })
-                  : t("expense.emailNoticeMissing")}
-              </span>
-            </span>
           </div>
+
+          {activeMailTargets.length > 0 && (
+            <p className="flex items-center gap-1.5 text-[11px] font-medium text-muted">
+              <EnvelopeSimpleIcon size={12} weight="bold" className="shrink-0 text-owed-700" />
+              <span className="truncate">
+                {t("expense.emailNoticeActive", {
+                  target:
+                    activeMailTargets.length <= 2
+                      ? activeMailTargets.join(", ")
+                      : `${activeMailTargets.slice(0, 2).join(", ")} +${activeMailTargets.length - 2}`,
+                })}
+              </span>
+            </p>
+          )}
         </div>
       ) : orderedGroups.length === 0 ? (
         <div className="rounded-md border border-line bg-canvas p-4 text-center space-y-2.5">
@@ -2675,6 +2643,52 @@ export function NewExpenseRedirect() {
             {t("common.done")} ({validFriends.length})
           </PrimaryButton>
         </div>
+      </Sheet>
+
+      <Sheet open={addPersonOpen} onClose={() => setAddPersonOpen(false)} label={t("expense.addManualPerson")}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const n = newPersonName.trim();
+            if (!n) return;
+            const em = newPersonEmail.trim();
+            setFriends((p) => [...p, { id: `manual_${Date.now()}_${p.length}`, name: n, email: em, picked: false }]);
+            setAddPersonOpen(false);
+          }}
+          className="space-y-4"
+        >
+          <div className="flex items-center justify-between">
+            <h2 className="text-lg font-extrabold">{t("expense.addManualPerson")}</h2>
+            <button type="button" onClick={() => setAddPersonOpen(false)} className="inline-flex size-9 items-center justify-center rounded-md text-muted hover:bg-surface">
+              <XIcon size={20} weight="bold" />
+            </button>
+          </div>
+          <Field label={t("trips.personName")} htmlFor="new-direct-name">
+            <input
+              id="new-direct-name"
+              autoFocus
+              required
+              placeholder={t("trips.personName")}
+              value={newPersonName}
+              onChange={(e) => setNewPersonName(e.target.value)}
+              className={inputClass}
+            />
+          </Field>
+          <Field label={t("trips.personEmail")} htmlFor="new-direct-email">
+            <input
+              id="new-direct-email"
+              type="email"
+              placeholder={t("trips.personEmail")}
+              value={newPersonEmail}
+              onChange={(e) => setNewPersonEmail(e.target.value)}
+              className={inputClass}
+            />
+          </Field>
+          <p className="text-xs text-muted">{t("trips.personEmailHelp")}</p>
+          <PrimaryButton type="submit" disabled={newPersonName.trim() === ""}>
+            {t("trips.add")}
+          </PrimaryButton>
+        </form>
       </Sheet>
     </>
   );
