@@ -679,6 +679,33 @@ export function useSaveExpense(tripId: string, expenseId?: string) {
   });
 }
 
+export function useSaveDirectExpense() {
+  return useMutation({
+    mutationFn: async (params: {
+      input: DirectSplitInput;
+      buildExpense: (realTrip: TripDetail) => ExpenseInput;
+    }) => {
+      const ds = await api<{ id: string; tripId: string }>("POST", "/trips/direct", params.input);
+      const realTrip = await api<TripDetail>("GET", `/trips/${ds.tripId}`);
+      const expenseInput = params.buildExpense(realTrip);
+      const idempotencyKey = expenseInput.idempotencyKey ?? makeIdemKey();
+      const body = { ...expenseInput, idempotencyKey };
+      const saved = await mutateWithOfflineQueue<{ id?: string }>({
+        method: "POST",
+        kind: "expense",
+        path: `/trips/${realTrip.id}/expenses`,
+        body,
+        label: body.description,
+        fallback: { id: `offline_${idempotencyKey}` },
+      });
+      if (!saved?.offlineQueued) {
+        await refresh(realTrip.id);
+      }
+      return { trip: realTrip, expenseId: saved.id, offlineQueued: Boolean(saved.offlineQueued) };
+    },
+  });
+}
+
 export function useDeleteExpense(tripId: string) {
   return useMutation({
     mutationFn: (expenseId: string) =>

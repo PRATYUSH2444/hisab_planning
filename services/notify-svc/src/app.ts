@@ -51,7 +51,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const today = () => new Date().toISOString().slice(0, 10);
 
 function appBaseUrl(): string {
-  const raw = process.env.APP_URL || process.env.WEB_URL || process.env.CORS_ORIGIN?.split(",")[0] || "https://hisab-planning.vercel.app";
+  const raw = process.env.APP_URL || process.env.WEB_URL || process.env.CORS_ORIGIN?.split(",")[0] || "https://hisabplanning.vercel.app";
   return raw.trim().replace(/\/+$/, "");
 }
 
@@ -217,79 +217,171 @@ function userAllowsEvent(u: typeof users.$inferSelect, type: ActivityType): bool
   return u.notifyGroup;
 }
 
+export interface UnregisteredExpenseRecipient {
+  email: string;
+  name: string;
+  netMinor: number;
+}
+
 export interface NotifyEventPayload {
   activityId: string;
   type: ActivityType;
   tripId: string;
   tripName: string;
+  isDirect?: boolean;
+  urlPath?: string;
   actorId: string;
   actorName: string;
   data: ActivityData;
   recipientUserIds: string[];
+  unregisteredRecipients?: UnregisteredExpenseRecipient[];
+}
+
+function buildExpenseEventCopy(
+  ev: NotifyEventPayload,
+  lang: Lang,
+  netMinor: number,
+): { subject: string; title: string; body: string } {
+  const hi = lang === "hi";
+  const desc = ev.data.description?.trim() || (hi ? "खर्च" : "an expense");
+  const hasAmt = Boolean(ev.data.amount && ev.data.currency);
+  const amt = hasAmt ? formatMoney(ev.data.amount!, ev.data.currency!, lang) : "";
+  const cur = ev.data.currency ?? "INR";
+  const shareText =
+    netMinor < 0
+      ? hi
+        ? `आपका हिस्सा: ${formatMoney(Math.abs(netMinor), cur, "hi")} देना है`
+        : `Your share: you owe ${formatMoney(Math.abs(netMinor), cur, "en")}`
+      : netMinor > 0
+        ? hi
+          ? `आपको वापस मिलने हैं: ${formatMoney(netMinor, cur, "hi")}`
+          : `You get back ${formatMoney(netMinor, cur, "en")}`
+        : "";
+
+  if (ev.type === "expense_added" || ev.type === "expense_updated" || ev.type === "expense_deleted") {
+    const verbEn = ev.type === "expense_added" ? "added" : ev.type === "expense_updated" ? "updated" : "deleted";
+    const verbHi = ev.type === "expense_added" ? "जोड़ा" : ev.type === "expense_updated" ? "अपडेट किया" : "हटाया";
+    const ctxEn = ev.isDirect ? "Direct split" : ev.tripName;
+    const ctxHi = ev.isDirect ? "सीधा स्प्लिट" : ev.tripName;
+    const amtParen = amt ? ` (${amt})` : "";
+    const subject = hi
+      ? `${ev.actorName} ने “${desc}”${amtParen} ${verbHi} — ${ctxHi}`
+      : `${ev.actorName} ${verbEn} “${desc}”${amtParen} — ${ctxEn}`;
+    const title = `${ev.isDirect ? ctxEn : ev.tripName} · ${desc}${amtParen}`;
+    const body = hi
+      ? `${ev.actorName} ने ${ev.isDirect ? "आपके साथ बिना ग्रुप के" : `“${ev.tripName}” में`} “${desc}”${amt ? ` (${amt})` : ""} ${verbHi}।${shareText ? ` ${shareText}।` : ""} हिसाब देखने के लिए नीचे टैप करें।`
+      : `${ev.actorName} ${verbEn} “${desc}”${amt ? ` for ${amt}` : ""} ${ev.isDirect ? "(Direct split · No group)" : `in “${ev.tripName}”`}.${shareText ? ` ${shareText}.` : ""} Open hisab. to review or settle.`;
+    return { subject, title, body };
+  }
+
+  const summary = `${ev.actorName} updated ${ev.isDirect ? "Direct split" : ev.tripName}${amt ? ` (${amt})` : ""}`;
+  return { subject: summary, title: ev.isDirect ? "Direct split" : ev.tripName, body: summary };
 }
 
 export async function processNotificationEvent(ev: NotifyEventPayload) {
   const targets = [...new Set(ev.recipientUserIds.filter((id) => id && id !== ev.actorId))];
-  if (targets.length === 0) return;
-  publishSyncEvent(targets, { kind: "trip", resourceId: ev.tripId, action: ev.type });
-  publishSyncEvent(targets, { kind: "notification", resourceId: ev.tripId, action: ev.type });
+  const targetPath = ev.urlPath || (ev.isDirect ? `/direct/${ev.tripId}` : `/trips/${ev.tripId}`);
   const db = await getDb();
-  const rows = (await db.select().from(users).where(inArray(users.id, targets))).filter((u) =>
-    userAllowsEvent(u, ev.type),
-  );
-  if (rows.length === 0) return;
 
-  const amountDefault =
-    ev.data.amount && ev.data.currency ? formatMoney(ev.data.amount, ev.data.currency, rows[0]?.lang ?? "en") : "";
-  const pushSummary = `${ev.actorName} updated ${ev.tripName}${amountDefault ? ` (${amountDefault})` : ""}`;
-  const tripUrl = `/trips/${ev.tripId}`;
-  await dispatchPushToUsers(rows, "Hisab", pushSummary, tripUrl);
+  if (targets.length > 0) {
+    publishSyncEvent(targets, { kind: "trip", resourceId: ev.tripId, action: ev.type });
+    if (ev.isDirect) {
+      publishSyncEvent(targets, { kind: "friend", resourceId: ev.tripId, action: ev.type });
+    }
+    publishSyncEvent(targets, { kind: "notification", resourceId: ev.tripId, action: ev.type });
 
-  if (!emailConfigured()) return;
-  const dailyLimit = getNotifyDailyLimit();
-  const now = Date.now();
-  const daily = await db.select().from(emailDaily).where(eq(emailDaily.day, today()));
-  let sentCount = daily[0]?.count ?? 0;
+    const rows = (await db.select().from(users).where(inArray(users.id, targets))).filter((u) =>
+      userAllowsEvent(u, ev.type),
+    );
+    if (rows.length > 0) {
+      const firstRow = rows[0]!;
+      const firstCopy = buildExpenseEventCopy(ev, firstRow.lang, ev.data.nets?.[firstRow.id] ?? 0);
+      await dispatchPushToUsers(rows, "Hisab", firstCopy.subject, targetPath);
 
-  for (const u of rows) {
-    const outboxId = newId();
-    const amt = ev.data.amount && ev.data.currency ? formatMoney(ev.data.amount, ev.data.currency, u.lang) : "";
-    const summary = `${ev.actorName} updated ${ev.tripName}${amt ? ` (${amt})` : ""}`;
-    await db.insert(emailOutbox).values({
-      id: outboxId,
-      userId: u.id,
-      activityId: ev.activityId,
-      kind: "activity_digest",
-      recipientEmail: u.email,
-      subject: summary,
-      payload: { title: ev.tripName, body: summary, url: tripUrl },
-      attempts: 0,
-      nextAttemptAt: now,
-      lastError: null,
-      createdAt: now,
-    });
-    if (sentCount < dailyLimit) {
-      const sendRes = await sendEmail(u.email, {
-        subject: summary,
-        html: buildActionEmailHtml(ev.tripName, summary, tripUrl),
-        text: `${summary}\n\nOpen: ${appBaseUrl()}${tripUrl}`,
-      });
-      if (sendRes.ok) {
-        sentCount += 1;
-        await db
-          .update(emailOutbox)
-          .set({ sentAt: Date.now(), attempts: 1, lastError: null })
-          .where(eq(emailOutbox.id, outboxId));
-      } else {
-        await db
-          .update(emailOutbox)
-          .set({
-            attempts: 1,
-            nextAttemptAt: Date.now() + 5 * 60_000,
-            lastError: sendRes.error ?? "send_failed",
-          })
-          .where(eq(emailOutbox.id, outboxId));
+      if (emailConfigured()) {
+        const dailyLimit = getNotifyDailyLimit();
+        const now = Date.now();
+        const daily = await db.select().from(emailDaily).where(eq(emailDaily.day, today()));
+        let sentCount = daily[0]?.count ?? 0;
+
+        for (const u of rows) {
+          const outboxId = newId();
+          const copy = buildExpenseEventCopy(ev, u.lang, ev.data.nets?.[u.id] ?? 0);
+          const ctaLabel = u.lang === "hi" ? "हिसाब देखें" : "View in Hisab";
+          const html = buildActionEmailHtml(copy.title, copy.body, targetPath).replace("Open in Hisab", escapeHtml(ctaLabel));
+          await db.insert(emailOutbox).values({
+            id: outboxId,
+            userId: u.id,
+            activityId: ev.activityId,
+            kind: "activity_digest",
+            recipientEmail: u.email,
+            subject: copy.subject,
+            payload: { title: copy.title, body: copy.body, url: targetPath },
+            attempts: 0,
+            nextAttemptAt: now,
+            lastError: null,
+            createdAt: now,
+          });
+          if (sentCount < dailyLimit) {
+            const sendRes = await sendEmail(u.email, {
+              subject: copy.subject,
+              html,
+              text: `${copy.title}\n\n${copy.body}\n\nOpen: ${appBaseUrl()}${targetPath}`,
+            });
+            if (sendRes.ok) {
+              sentCount += 1;
+              await db
+                .update(emailOutbox)
+                .set({ sentAt: Date.now(), attempts: 1, lastError: null })
+                .where(eq(emailOutbox.id, outboxId));
+            } else {
+              await db
+                .update(emailOutbox)
+                .set({
+                  attempts: 1,
+                  nextAttemptAt: Date.now() + 5 * 60_000,
+                  lastError: sendRes.error ?? "send_failed",
+                })
+                .where(eq(emailOutbox.id, outboxId));
+            }
+          }
+        }
       }
+    }
+  }
+
+  // Forward branded split emails to invited counterparties who have an email on file but haven't created a Hisab account yet
+  if (
+    emailConfigured() &&
+    (ev.type === "expense_added" || ev.type === "expense_updated") &&
+    ev.unregisteredRecipients &&
+    ev.unregisteredRecipients.length > 0
+  ) {
+    const seenEmails = new Set<string>();
+    const desc = ev.data.description?.trim() || "an expense";
+    const cur = ev.data.currency ?? "INR";
+    const amt = ev.data.amount ? formatMoney(ev.data.amount, cur, "en") : "";
+    for (const rec of ev.unregisteredRecipients) {
+      const email = rec.email.trim().toLowerCase();
+      if (!email || seenEmails.has(email) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) continue;
+      seenEmails.add(email);
+      const first = rec.name.trim().split(/\s+/)[0] || "there";
+      const shareText =
+        rec.netMinor < 0
+          ? ` Your share: you owe ${formatMoney(Math.abs(rec.netMinor), cur, "en")}.`
+          : rec.netMinor > 0
+            ? ` You get back ${formatMoney(rec.netMinor, cur, "en")}.`
+            : "";
+      await dispatchDirectNoticeEmail({
+        senderUserId: ev.actorId,
+        recipientEmail: email,
+        subject: `${ev.actorName} shared “${desc}”${amt ? ` (${amt})` : ""} with you on hisab.`,
+        title: `${ev.isDirect ? "Direct split" : ev.tripName} · ${desc}${amt ? ` (${amt})` : ""}`,
+        body: `Hi ${first}, ${ev.actorName} added “${desc}”${amt ? ` for ${amt}` : ""} ${ev.isDirect ? "(Direct split · No group)" : `in “${ev.tripName}”`}.${shareText} Sign in with ${email} on hisab. to view the full breakdown and settle in one tap.`,
+        ctaLabel: "Open Split on hisab.",
+        actionPath: `/login?email=${encodeURIComponent(email)}&next=${encodeURIComponent(targetPath)}`,
+        lang: "en",
+      });
     }
   }
 }

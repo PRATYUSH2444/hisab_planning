@@ -101,6 +101,7 @@ export interface Member {
   id: string;
   name: string;
   email: string | null;
+  hasEmail?: boolean;
   userId: string | null;
   avatar?: string | null;
   upiId?: string | null;

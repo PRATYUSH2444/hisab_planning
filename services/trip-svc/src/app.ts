@@ -28,7 +28,7 @@ import {
 } from "@hisab/db";
 import { processNotificationEvent } from "@hisab/notify-svc";
 import { ApiError, attachErrorHandler, newId, publishSyncEvent, readBody, readRawJson, requireUserId, type ServiceEnv } from "@hisab/service-kit";
-import { and, asc, desc, eq, inArray, isNull, ne } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { mountFlatAndImportRoutes } from "./flatAndImport";
 
@@ -72,6 +72,7 @@ export async function loadTripMembers(tripId: string): Promise<Member[]> {
     id: r.id,
     name: r.userName ?? r.seatName,
     email: r.userId ? null : r.email,
+    hasEmail: Boolean(r.userId || r.email),
     userId: r.userId,
     avatar: r.avatar ?? null,
     upiId: r.upiId ?? null,
@@ -318,7 +319,7 @@ export function createTripApp() {
     const emailToUser = new Map<string, typeof users.$inferSelect>();
     const idToUser = new Map<string, typeof users.$inferSelect>();
     if (emailsToMatch.length > 0) {
-      const matched = await db.select().from(users).where(inArray(users.email, emailsToMatch));
+      const matched = await db.select().from(users).where(inArray(sql`LOWER(${users.email})`, emailsToMatch));
       for (const u of matched) {
         emailToUser.set(u.email.toLowerCase(), u);
         idToUser.set(u.id, u);
@@ -368,7 +369,10 @@ export function createTripApp() {
         ...new Set(allMems.map((m) => m.email?.toLowerCase()).filter((e): e is string => Boolean(e))),
       ];
       if (allMemEmails.length > 0) {
-        const extra = await db.select({ id: users.id, email: users.email }).from(users).where(inArray(users.email, allMemEmails));
+        const extra = await db
+          .select({ id: users.id, email: users.email })
+          .from(users)
+          .where(inArray(sql`LOWER(${users.email})`, allMemEmails));
         for (const u of extra) emailToUid.set(u.email.toLowerCase(), u.id);
       }
 
@@ -376,6 +380,24 @@ export function createTripApp() {
         const mems = allMems.filter((m) => m.tripId === d.id);
         const sig = [...new Set(mems.map((m) => canonicalFriendKey({ userId: m.userId, email: m.email, name: m.name }, emailToUid)))].sort().join("|");
         if (sig === targetSignature) {
+          // Backfill userId/email on reused direct container seats so email forwarding & realtime sync never miss
+          for (const m of mems) {
+            const seatEmail = m.email?.trim().toLowerCase() ?? null;
+            const resolvedUid = m.userId ?? (seatEmail ? emailToUid.get(seatEmail) ?? null : null);
+            const fk = canonicalFriendKey({ userId: resolvedUid, email: seatEmail, name: m.name }, emailToUid);
+            const fromPayload = resolvedMap.get(fk);
+            const nextUid = resolvedUid ?? fromPayload?.userId ?? null;
+            const nextEmail = nextUid ? null : (seatEmail ?? fromPayload?.email ?? null);
+            if ((!m.userId && nextUid) || (!m.userId && !m.email && nextEmail)) {
+              await db
+                .update(tripMembers)
+                .set({
+                  ...(nextUid ? { userId: nextUid } : {}),
+                  ...(nextEmail !== m.email ? { email: nextEmail } : {}),
+                })
+                .where(eq(tripMembers.id, m.id));
+            }
+          }
           return c.json({ id: d.id, tripId: d.id, reused: true });
         }
       }

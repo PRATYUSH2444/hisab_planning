@@ -77,20 +77,17 @@ test.describe("Direct Split Isolation E2E", () => {
 
     await expect(page1).toHaveURL(/\/expense\/new/);
     await expect(page1.getByText(/No group created/i)).toBeVisible();
-
-    // Enter Rohan in Direct Split
-    await page1.getByPlaceholder("Name").first().fill("Rohan");
-    await page1.getByPlaceholder("Email (optional)").first().fill(u2Email);
-    await page1.getByRole("button", { name: /Continue to expense/i }).click();
-
-    // Must land on /direct/:id/expenses/new (NEVER /trips/:id) and NEVER render Demo Travellers or select#group
-    await expect(page1).toHaveURL(/\/direct\/[^/]+\/expenses\/new/);
     await expect(page1.locator("select#group")).toHaveCount(0);
     await expect(page1.getByText("Demo Travellers")).toHaveCount(0);
-    await expect(page1.getByText("No group created")).toBeVisible();
+    await expect(page1.getByRole("button", { name: /Continue to expense/i })).toHaveCount(0);
+
+    // Enter Rohan & email on the unified composer -> mail indicator & split participants update live
+    await page1.getByPlaceholder("Name").first().fill("Rohan");
+    await page1.getByPlaceholder("Email (optional)").first().fill(u2Email);
+    await expect(page1.getByText(u2Email)).toBeVisible();
     await expect(page1.getByText("Rohan", { exact: true }).first()).toBeVisible();
 
-    // Fill expense & save
+    // Fill expense & save directly on the same screen (zero intermediate redirect)
     await page1.getByLabel(/Amount/i).fill("500");
     await page1.getByPlaceholder(/Dinner, taxi, hotel/i).fill("Blueleaf Bistro Direct");
     await page1.getByRole("button", { name: /Save expense/i }).click();

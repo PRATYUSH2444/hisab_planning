@@ -12,8 +12,10 @@ import {
   useFriendLedgers,
   useFriends,
   useOcrReceipt,
+  useSaveDirectExpense,
   useSaveExpense,
   useSavePresets,
+  useTrip,
   useTrips,
   useUpdateExpenseComment,
   useUser,
@@ -24,6 +26,8 @@ import {
   PIN_TAGS,
   type Category,
   type Expense,
+  type ExpenseInput,
+  type Member,
   type OcrReceiptResult,
   type PinTag,
   type ReceiptMetadata,
@@ -52,6 +56,7 @@ import {
   CheckIcon,
   ClockIcon,
   CreditCardIcon,
+  EnvelopeSimpleIcon,
   FileTextIcon,
   MapPinIcon,
   MinusIcon,
@@ -67,7 +72,7 @@ import {
   UsersThreeIcon,
   XIcon,
 } from "@phosphor-icons/react";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { Avatar } from "../components/Avatar";
@@ -163,7 +168,37 @@ function computeSplit(
   return { amounts, label: "shares", count, bad: false, valid: count > 0 && total > 0 };
 }
 
-function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense }) {
+interface DraftFriendRow {
+  id: string;
+  userId?: string | null;
+  friendKey?: string;
+  name: string;
+  email: string;
+}
+
+function ExpenseForm({
+  trip,
+  expense,
+  destinationHeader,
+  backPath,
+  isDraftDirect = false,
+  draftFriends = [],
+  onEnsureTripId,
+  onSaveDraftDirect,
+  draftError,
+  draftSaving = false,
+}: {
+  trip: TripDetail;
+  expense?: Expense;
+  destinationHeader?: ReactNode;
+  backPath?: string;
+  isDraftDirect?: boolean;
+  draftFriends?: DraftFriendRow[];
+  onEnsureTripId?: () => Promise<string>;
+  onSaveDraftDirect?: (buildExpense: (realTrip: TripDetail) => ExpenseInput) => Promise<void>;
+  draftError?: unknown;
+  draftSaving?: boolean;
+}) {
   const { t, i18n } = useTranslation();
   const lang = i18n.language;
   const [params] = useSearchParams();
@@ -191,7 +226,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
       : trip.isDirect
         ? `/direct/${trip.id}`
         : `/trips/${trip.id}`;
-  const backTo = params.get("returnTo") || (trip.isDirect ? defaultDirectBack : `/trips/${trip.id}`);
+  const backTo = backPath || params.get("returnTo") || (trip.isDirect ? defaultDirectBack : `/trips/${trip.id}`);
   const fileRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
 
@@ -281,11 +316,39 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
     Object.fromEntries(members.map((m) => [m, initialMode === "shares" ? (savedInputs?.[m] ?? 0) : 1])),
   );
 
+  // Keep dynamic members synchronized cleanly when user picks/types direct split participants inline
+  const prevMemberIdsRef = useRef<string[]>(members);
+  useEffect(() => {
+    const prev = prevMemberIdsRef.current;
+    const added = members.filter((id) => !prev.includes(id));
+    const removed = prev.filter((id) => !members.includes(id));
+    if (added.length > 0 || removed.length > 0) {
+      setIncluded((old) => {
+        const next = new Set(old);
+        for (const id of added) next.add(id);
+        for (const id of removed) next.delete(id);
+        return next;
+      });
+      setShares((old) => {
+        const next = { ...old };
+        for (const id of added) {
+          if (next[id] === undefined) next[id] = 1;
+        }
+        return next;
+      });
+      if (removed.includes(payer)) setPayer(trip.myMemberId);
+      if (hiddenFromMember && removed.includes(hiddenFromMember)) setHiddenFromMember(null);
+      prevMemberIdsRef.current = members;
+    }
+  }, [members, payer, hiddenFromMember, trip.myMemberId]);
+
   const total = parseAmount(amountText, currency) ?? 0;
   const split = computeSplit(mode, total, members, included, exact, percent, shares, currency);
   const sumMultiplePaid = members.reduce((sum, m) => sum + (parseAmount(multiplePaid[m] ?? "", currency) ?? 0), 0);
   const multiplePaidValid = !isMultiplePayer || (sumMultiplePaid === total && total > 0);
-  const canSave = total > 0 && description.trim() !== "" && split.valid && multiplePaidValid && !save.isPending;
+  const hasValidDraftFriends = !isDraftDirect || draftFriends.some((f) => f.name.trim() !== "");
+  const busy = save.isPending || remove.isPending || draftSaving;
+  const canSave = total > 0 && description.trim() !== "" && split.valid && multiplePaidValid && hasValidDraftFriends && !busy;
   const fmt = (minor: number) => formatMoney(Math.round(minor), currency, lang);
 
   const handleReceiptPick = async (file: File) => {
@@ -452,43 +515,73 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
     setShowRawOcrText(false);
   };
 
-  const submit = () =>
-    save.mutate(
-      {
-        description: description.trim(),
-        category,
-        currency,
-        amount: total,
-        date,
-        splitMode: mode,
-        receiptKey,
-        receiptMeta,
-        fromKitty,
-        hiddenFromMember,
-        pinTag,
-        splitInputs:
-          mode === "percent"
-            ? Object.fromEntries(members.map((m) => [m, m === hiddenFromMember ? 0 : Number(percent[m] || 0)]))
-            : mode === "shares"
-              ? Object.fromEntries(members.map((m) => [m, m === hiddenFromMember ? 0 : (shares[m] ?? 0)]))
-              : null,
-        shares: members.map((m) => ({
-          memberId: m,
-          paid:
-            m === hiddenFromMember
-              ? 0
-              : fromKitty && kittyHolderId
-                ? m === kittyHolderId
+  const buildMappedExpenseInput = (realTrip: TripDetail): ExpenseInput => {
+    const idMap = new Map<string, string>();
+    idMap.set(trip.myMemberId, realTrip.myMemberId);
+    const remainingReal = realTrip.members.filter((m) => m.id !== realTrip.myMemberId);
+    const usedReal = new Set<string>();
+    for (const dm of trip.members) {
+      if (dm.id === trip.myMemberId) continue;
+      const hit =
+        remainingReal.find((rm) => !usedReal.has(rm.id) && dm.userId && rm.userId === dm.userId) ??
+        remainingReal.find(
+          (rm) => !usedReal.has(rm.id) && dm.email && rm.email && rm.email.toLowerCase() === dm.email.toLowerCase(),
+        ) ??
+        remainingReal.find(
+          (rm) => !usedReal.has(rm.id) && rm.name.trim().toLowerCase() === dm.name.trim().toLowerCase(),
+        ) ??
+        remainingReal.find((rm) => !usedReal.has(rm.id));
+      if (hit) {
+        usedReal.add(hit.id);
+        idMap.set(dm.id, hit.id);
+      }
+    }
+    const mapId = (id: string) => idMap.get(id) ?? id;
+    const mappedHidden = hiddenFromMember ? mapId(hiddenFromMember) : null;
+    return {
+      description: description.trim(),
+      category,
+      currency,
+      amount: total,
+      date,
+      splitMode: mode,
+      receiptKey,
+      receiptMeta,
+      fromKitty,
+      hiddenFromMember: mappedHidden,
+      pinTag,
+      splitInputs:
+        mode === "percent"
+          ? Object.fromEntries(members.map((m) => [mapId(m), m === hiddenFromMember ? 0 : Number(percent[m] || 0)]))
+          : mode === "shares"
+            ? Object.fromEntries(members.map((m) => [mapId(m), m === hiddenFromMember ? 0 : (shares[m] ?? 0)]))
+            : null,
+      shares: members.map((m) => ({
+        memberId: mapId(m),
+        paid:
+          m === hiddenFromMember
+            ? 0
+            : fromKitty && kittyHolderId
+              ? m === kittyHolderId
+                ? total
+                : 0
+              : isMultiplePayer
+                ? (parseAmount(multiplePaid[m] ?? "", currency) ?? 0)
+                : m === payer
                   ? total
-                  : 0
-                : isMultiplePayer
-                  ? (parseAmount(multiplePaid[m] ?? "", currency) ?? 0)
-                  : m === payer
-                    ? total
-                    : 0,
-          owed: m === hiddenFromMember ? 0 : (split.amounts[m] ?? 0),
-        })),
-      },
+                  : 0,
+        owed: m === hiddenFromMember ? 0 : (split.amounts[m] ?? 0),
+      })),
+    };
+  };
+
+  const submit = () => {
+    if (isDraftDirect && onSaveDraftDirect) {
+      void onSaveDraftDirect(buildMappedExpenseInput).catch(() => undefined);
+      return;
+    }
+    save.mutate(
+      buildMappedExpenseInput(trip),
       {
         onSuccess: (res) => {
           if (res?.offlineQueued) {
@@ -498,16 +591,21 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
         },
       },
     );
+  };
 
   return (
     <Screen
       back={backTo}
       action={
         <div className="space-y-2">
-          <ErrorNote error={save.error ?? remove.error} />
+          <ErrorNote error={save.error ?? remove.error ?? draftError} />
+          {isDraftDirect && !hasValidDraftFriends && (
+            <p className="text-center text-xs font-semibold text-saffron-700">{t("expense.pickFriendHint")}</p>
+          )}
           <PrimaryButton disabled={!canSave} onClick={submit}>
             <CheckIcon size={20} weight="bold" />
             {t("expense.save")}
+            {total > 0 && <span className="num">· {fmt(total)}</span>}
           </PrimaryButton>
         </div>
       }
@@ -515,7 +613,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
       {/* Line 1: Clean Title + Delete */}
       <div className="mb-3 flex items-center justify-between gap-2 px-1">
         <div className="min-w-0">
-          {trip.isDirect && (
+          {trip.isDirect && !destinationHeader && (
             <span className="mb-1 inline-flex items-center rounded-full border border-saffron-400/40 bg-saffron-100/80 px-2.5 py-0.5 text-[11px] font-bold text-saffron-700">
               {t("expense.directSplitBadge")}
             </span>
@@ -533,6 +631,8 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
           </button>
         )}
       </div>
+
+      {destinationHeader && <div className="mb-4">{destinationHeader}</div>}
 
       {/* Line 2: Dedicated Camera Snap · Upload Receipt · Parse Bill Text */}
       <input
@@ -817,38 +917,55 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
           })}
         </div>
 
-        <div className="mt-4 grid grid-cols-2 gap-3">
-          {trip.isDirect ? (
-            <div className="min-w-0">
-              <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-muted">{t("expense.splitWithLabel")}</span>
-              <div className="flex min-h-[42px] flex-col justify-center rounded-md border border-line bg-canvas px-3 py-1.5">
-                <span className="truncate text-sm font-bold text-ink">
-                  {otherDirectMembers.map((m) => m.name).join(", ") || trip.name}
-                </span>
-                <span className="truncate text-[10px] font-medium text-muted">{t("expense.noGroupNeeded")}</span>
-              </div>
-            </div>
-          ) : (
-            <Field label={t("expense.group")} htmlFor="group">
-              <select
-                id="group"
-                value={trip.id}
-                disabled={Boolean(expense)}
-                onChange={(e) => navigate(`/trips/${e.target.value}/expenses/new`, { replace: true })}
-                className={cn(inputClass, "disabled:text-muted")}
-              >
-                {[trip, ...(trips.data ?? []).filter((g) => g.id !== trip.id)].map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.name}
-                  </option>
-                ))}
-              </select>
+        {destinationHeader ? (
+          <div className="mt-4">
+            <Field label={t("expense.date")} htmlFor="date">
+              <input id="date" type="date" required value={date} onChange={(e) => e.target.value && setDate(e.target.value)} className={inputClass} />
             </Field>
-          )}
-          <Field label={t("expense.date")} htmlFor="date">
-            <input id="date" type="date" required value={date} onChange={(e) => e.target.value && setDate(e.target.value)} className={inputClass} />
-          </Field>
-        </div>
+          </div>
+        ) : (
+          <div className="mt-4 grid grid-cols-2 gap-3">
+            {trip.isDirect ? (
+              <div className="min-w-0">
+                <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-muted">{t("expense.splitWithLabel")}</span>
+                <div className="flex min-h-[42px] flex-col justify-center rounded-md border border-line bg-canvas px-3 py-1.5">
+                  <span className="truncate text-sm font-bold text-ink">
+                    {otherDirectMembers.map((m) => m.name).join(", ") || trip.name}
+                  </span>
+                  <span className="flex items-center gap-1 truncate text-[10px] font-medium text-muted">
+                    {otherDirectMembers.some((m) => m.hasEmail || m.userId || m.email) ? (
+                      <>
+                        <EnvelopeSimpleIcon size={11} weight="bold" className="shrink-0 text-owed-700" />
+                        <span className="truncate">{t("expense.memberEmailActive")}</span>
+                      </>
+                    ) : (
+                      t("expense.noGroupNeeded")
+                    )}
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <Field label={t("expense.group")} htmlFor="group">
+                <select
+                  id="group"
+                  value={trip.id}
+                  disabled={Boolean(expense)}
+                  onChange={(e) => navigate(`/trips/${e.target.value}/expenses/new`, { replace: true })}
+                  className={cn(inputClass, "disabled:text-muted")}
+                >
+                  {[trip, ...(trips.data ?? []).filter((g) => g.id !== trip.id)].map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
+            <Field label={t("expense.date")} htmlFor="date">
+              <input id="date" type="date" required value={date} onChange={(e) => e.target.value && setDate(e.target.value)} className={inputClass} />
+            </Field>
+          </div>
+        )}
       </Card>
 
       <h2 className="mb-2 mt-6 px-1 font-bold">{t("expense.paidBy")}</h2>
@@ -1671,30 +1788,33 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
                   type="button"
                   disabled={ocrResult.items.length === 0 || createClaimLink.isPending}
                   onClick={() => {
-                    createClaimLink.mutate(
-                      {
-                        tripId: trip.id,
-                        merchant: ocrResult.merchant || "Bill",
-                        date: ocrResult.date || todayIso(),
-                        currency,
-                        receiptKey,
-                        items: ocrResult.items.map((it, idx) => ({
-                          id: it.id ?? `item_${idx}`,
-                          name: it.name,
-                          qty: it.qty ?? it.quantity ?? 1,
-                          priceMinor: Math.max(1, it.priceMinor),
-                        })),
-                        taxMinor: ocrResult.taxMinor,
-                        tipMinor: ocrResult.tipMinor ?? 0,
-                        discountMinor: ocrResult.discountMinor ?? 0,
-                      },
-                      {
-                        onSuccess: (res) => {
-                          setOcrResult(null);
-                          navigate(`/claim-sessions/${res.session.id}?url=${encodeURIComponent(res.url)}`);
+                    void (async () => {
+                      const targetTripId = onEnsureTripId ? await onEnsureTripId() : trip.id;
+                      createClaimLink.mutate(
+                        {
+                          tripId: targetTripId,
+                          merchant: ocrResult.merchant || "Bill",
+                          date: ocrResult.date || todayIso(),
+                          currency,
+                          receiptKey,
+                          items: ocrResult.items.map((it, idx) => ({
+                            id: it.id ?? `item_${idx}`,
+                            name: it.name,
+                            qty: it.qty ?? it.quantity ?? 1,
+                            priceMinor: Math.max(1, it.priceMinor),
+                          })),
+                          taxMinor: ocrResult.taxMinor,
+                          tipMinor: ocrResult.tipMinor ?? 0,
+                          discountMinor: ocrResult.discountMinor ?? 0,
                         },
-                      },
-                    );
+                        {
+                          onSuccess: (res) => {
+                            setOcrResult(null);
+                            navigate(`/claim-sessions/${res.session.id}?url=${encodeURIComponent(res.url)}`);
+                          },
+                        },
+                      );
+                    })();
                   }}
                   className="flex min-h-11 w-full items-center justify-center gap-1.5 rounded-[14px] border border-line bg-surface py-2.5 text-xs font-bold text-ink hover:border-ink/40 disabled:opacity-40"
                 >
@@ -1772,15 +1892,29 @@ export function NewExpenseRedirect() {
   const me = useUser();
   const trips = useTrips();
   const createDirectSplit = useCreateDirectSplit();
+  const saveDirectExpense = useSaveDirectExpense();
   const friendsQuery = useFriends();
   const ledgersQuery = useFriendLedgers();
 
   const withFriendParam = params.get("withFriend");
   const withNamesParam = params.get("with");
+  const requestedTripId = params.get("tripId");
   const [tab, setTab] = useState<"group" | "friend">(
-    params.get("tab") === "friend" || Boolean(withFriendParam) || Boolean(withNamesParam) ? "friend" : "group",
+    params.get("tab") === "friend" || Boolean(withFriendParam) || Boolean(withNamesParam)
+      ? "friend"
+      : requestedTripId
+        ? "group"
+        : "friend",
   );
-  const [friends, setFriends] = useState<{ id: string; userId?: string | null; friendKey?: string; name: string; email: string }[]>(() => {
+  const [friends, setFriends] = useState<DraftFriendRow[]>(() => {
+    if (withFriendParam) {
+      const rawName = params.get("name")?.trim() ?? "";
+      const rawEmail = params.get("email")?.trim() ?? "";
+      const rawUserId = params.get("userId")?.trim() || null;
+      if (rawName) {
+        return [{ id: "with_0", userId: rawUserId, friendKey: withFriendParam, name: rawName, email: rawEmail }];
+      }
+    }
     if (withNamesParam) {
       const parsed = withNamesParam
         .split(",")
@@ -1792,86 +1926,96 @@ export function NewExpenseRedirect() {
     }
     return [{ id: "1", name: "", email: "" }];
   });
-  const [currency, setCurrency] = useState(params.get("cur") || me.currency);
-  const [isCreating, setIsCreating] = useState(false);
-  const autoLaunchedRef = useRef(false);
 
-  const forward = new URLSearchParams();
-  for (const k of ["scan", "paste", "sharedText", "sharedUrl", "desc", "amt", "cat", "cur", "with", "payerName", "returnTo"]) {
-    const val = params.get(k);
-    if (val) forward.set(k, val);
-  }
-  const qs = forward.toString();
-  const suffix = qs ? `?${qs}` : "";
+  const all = trips.data ?? [];
+  const active = all.filter((g) => !isTripSettled(g));
+  const orderedGroups = active.length > 0 ? active : all;
+  const [selectedGroupId, setSelectedGroupId] = useState<string>(requestedTripId ?? "");
+  const effectiveGroupId = selectedGroupId || orderedGroups[0]?.id || "";
+  const selectedGroupQuery = useTrip(tab === "group" ? effectiveGroupId : "");
 
-  // Auto-launch Direct Split cleanly when navigated from FriendDetail ("Add split")
-  useEffect(() => {
-    if (!withFriendParam || autoLaunchedRef.current) return;
-    const rawName = params.get("name")?.trim();
-    const rawEmail = params.get("email")?.trim() || null;
-    const rawUserId = params.get("userId")?.trim() || null;
-    if (!rawName) return;
-    autoLaunchedRef.current = true;
-    void createDirectSplit
-      .mutateAsync({
-        participants: [
-          {
-            friendKey: withFriendParam,
-            userId: rawUserId,
-            name: rawName,
-            email: rawEmail,
-          },
-        ],
-        currency: params.get("cur") || me.currency,
-      })
-      .then((res) => {
-        navigate(`/direct/${res.tripId}/expenses/new${suffix}`, { replace: true });
-      })
-      .catch(() => {
-        autoLaunchedRef.current = false;
+  const mergedSuggestions = useMemo(() => {
+    const out: Array<{ key: string; userId: string | null; friendKey?: string; name: string; email: string | null; avatar: string | null }> = [];
+    const seenKeys = new Set<string>();
+    const myEmailLower = me.email?.trim().toLowerCase() ?? null;
+    for (const fl of ledgersQuery.data ?? []) {
+      if (fl.userId === me.id || fl.friendKey === `u:${me.id}` || (myEmailLower && fl.email?.trim().toLowerCase() === myEmailLower)) {
+        continue;
+      }
+      const dedup = fl.userId ? `u:${fl.userId}` : fl.email?.toLowerCase() ?? fl.name.toLowerCase();
+      if (seenKeys.has(dedup)) continue;
+      seenKeys.add(dedup);
+      out.push({
+        key: fl.friendKey,
+        friendKey: fl.friendKey,
+        userId: fl.userId,
+        name: fl.name,
+        email: fl.email,
+        avatar: fl.avatar,
       });
-  }, [withFriendParam, params, me.currency, suffix, createDirectSplit, navigate]);
+    }
+    for (const s of friendsQuery.data ?? []) {
+      if (s.userId === me.id || (myEmailLower && s.email?.trim().toLowerCase() === myEmailLower)) continue;
+      const dedup = s.userId ? `u:${s.userId}` : s.email?.toLowerCase() ?? s.name.toLowerCase();
+      if (seenKeys.has(dedup)) continue;
+      seenKeys.add(dedup);
+      out.push({
+        key: dedup,
+        userId: s.userId,
+        name: s.name,
+        email: s.email,
+        avatar: s.avatar,
+      });
+    }
+    return out;
+  }, [ledgersQuery.data, friendsQuery.data, me.id, me.email]);
 
-  if (withFriendParam && (createDirectSplit.isPending || autoLaunchedRef.current) && !createDirectSplit.isError) {
-    return <Screen back="/friends"><Loading /></Screen>;
-  }
+  const validFriends = useMemo(() => friends.filter((f) => f.name.trim() !== ""), [friends]);
+
+  const virtualDirectTrip = useMemo<TripDetail>(
+    () => ({
+      id: "__draft_direct__",
+      name: validFriends.map((f) => f.name.trim()).join(", ") || t("expense.directSplitTitle"),
+      type: "other",
+      destination: null,
+      currency: params.get("cur") || me.currency,
+      budgetMinor: null,
+      startDate: null,
+      endDate: null,
+      simplify: true,
+      isDirect: true,
+      inviteToken: "",
+      createdBy: me.id,
+      myMemberId: "__me__",
+      presets: [],
+      members: [
+        {
+          id: "__me__",
+          name: me.name,
+          email: me.email,
+          hasEmail: true,
+          userId: me.id,
+          avatar: me.avatar ?? null,
+        },
+        ...validFriends.map((f) => ({
+          id: f.id,
+          name: f.name.trim(),
+          email: f.email.trim() || null,
+          hasEmail: Boolean(f.email.trim() || f.userId || f.friendKey?.startsWith("e:") || f.friendKey?.startsWith("u:")),
+          userId: f.userId ?? null,
+          avatar: null,
+        })),
+      ],
+      itinerary: [],
+      expenses: [],
+      settlements: [],
+      kittyEntries: [],
+    }),
+    [validFriends, me.id, me.name, me.email, me.avatar, me.currency, params, t],
+  );
 
   if (trips.isPending && !trips.data) return <Screen back="/"><Loading /></Screen>;
   if (trips.isError && !trips.data) return <Screen back="/"><LoadError error={trips.error} onRetry={() => void trips.refetch()} /></Screen>;
-  const all = trips.data ?? [];
-  const active = all.filter((g) => !isTripSettled(g));
-
-  // Merge known friends from FriendLedgers + FriendSuggestions without duplicates
-  const mergedSuggestions: Array<{ key: string; userId: string | null; friendKey?: string; name: string; email: string | null; avatar: string | null }> = [];
-  const seenKeys = new Set<string>();
-  const myEmailLower = me.email?.trim().toLowerCase() ?? null;
-  for (const fl of ledgersQuery.data ?? []) {
-    if (fl.userId === me.id || (myEmailLower && fl.email?.trim().toLowerCase() === myEmailLower)) continue;
-    const dedup = (fl.userId ? `u:${fl.userId}` : fl.email?.toLowerCase() ?? fl.name.toLowerCase());
-    if (seenKeys.has(dedup)) continue;
-    seenKeys.add(dedup);
-    mergedSuggestions.push({
-      key: fl.friendKey,
-      friendKey: fl.friendKey,
-      userId: fl.userId,
-      name: fl.name,
-      email: fl.email,
-      avatar: fl.avatar,
-    });
-  }
-  for (const s of friendsQuery.data ?? []) {
-    if (s.userId === me.id || (myEmailLower && s.email?.trim().toLowerCase() === myEmailLower)) continue;
-    const dedup = (s.userId ? `u:${s.userId}` : s.email?.toLowerCase() ?? s.name.toLowerCase());
-    if (seenKeys.has(dedup)) continue;
-    seenKeys.add(dedup);
-    mergedSuggestions.push({
-      key: dedup,
-      userId: s.userId,
-      name: s.name,
-      email: s.email,
-      avatar: s.avatar,
-    });
-  }
 
   const isSuggestionSelected = (s: { name: string; email: string | null; userId: string | null }) =>
     friends.some(
@@ -1906,100 +2050,87 @@ export function NewExpenseRedirect() {
     } else {
       setFriends((p) => [
         ...p,
-        { id: String(Date.now()), userId: s.userId, friendKey: s.friendKey, name: s.name, email: s.email ?? "" },
+        { id: `p_${Date.now()}_${p.length}`, userId: s.userId, friendKey: s.friendKey, name: s.name, email: s.email ?? "" },
       ]);
     }
   };
 
-  const handleQuickCreate = async (e: FormEvent) => {
-    e.preventDefault();
-    const valid = friends.filter((f) => f.name.trim() !== "");
-    if (valid.length === 0) return;
-    setIsCreating(true);
-    try {
-      const res = await createDirectSplit.mutateAsync({
-        participants: valid.map((f) => ({
-          userId: f.userId ?? null,
-          friendKey: f.friendKey,
-          name: f.name.trim(),
-          email: f.email.trim() || null,
-        })),
-        currency,
-      });
-      navigate(`/direct/${res.tripId}/expenses/new${suffix}`, { replace: true });
-    } finally {
-      setIsCreating(false);
-    }
+  const toParticipantsPayload = () =>
+    validFriends.map((f) => ({
+      userId: f.userId ?? null,
+      friendKey: f.friendKey,
+      name: f.name.trim(),
+      email: f.email.trim() || null,
+    }));
+
+  const ensureDirectTripId = async () => {
+    const res = await createDirectSplit.mutateAsync({
+      participants: toParticipantsPayload(),
+      currency: params.get("cur") || me.currency,
+    });
+    return res.tripId;
   };
 
-  return (
-    <Screen back="/">
-      <h1 className="mb-1 px-1 text-2xl font-extrabold tracking-tight">{t("expense.title")}</h1>
-      <p className="mb-4 px-1 text-sm text-muted">{t("expense.chooseDestination")}</p>
-      <div className="mb-5">
-        <Segmented
-          label={t("expense.title")}
-          value={tab}
-          onChange={(v) => {
-            setTab(v);
-            const next = new URLSearchParams(params);
-            if (v === "friend") next.set("tab", "friend");
-            else next.delete("tab");
-            setParams(next);
-          }}
-          options={[
-            { value: "group", label: t("expense.inGroup") },
-            { value: "friend", label: t("expense.directSplitTitle") },
-          ]}
-        />
+  const handleSaveDraftDirect = async (buildExpense: (realTrip: TripDetail) => ExpenseInput) => {
+    const participants = toParticipantsPayload();
+    if (participants.length === 0) return;
+    const sample = buildExpense(virtualDirectTrip);
+    const res = await saveDirectExpense.mutateAsync({
+      input: { participants, currency: sample.currency },
+      buildExpense,
+    });
+    if (res.offlineQueued) {
+      showSnackbar({ message: t("offline.savedToast") });
+    }
+    const others = res.trip.members.filter((m) => m.id !== res.trip.myMemberId);
+    const targetBack =
+      params.get("returnTo") ||
+      (others.length === 1 && others[0]
+        ? `/friends/${encodeURIComponent(canonicalFriendKey(others[0]))}`
+        : `/direct/${res.trip.id}`);
+    navigate(targetBack, { replace: true });
+  };
+
+  const emailTargets = validFriends
+    .filter((f) => f.email.trim() !== "")
+    .map((f) => f.email.trim());
+  const resolvedFriendNames = validFriends
+    .filter((f) => f.email.trim() === "" && (f.userId || f.friendKey?.startsWith("u:")))
+    .map((f) => f.name.trim());
+  const activeMailTargets = [...emailTargets, ...resolvedFriendNames];
+
+  const backHref = params.get("returnTo") || (withFriendParam ? `/friends/${encodeURIComponent(withFriendParam)}` : "/");
+
+  const destinationHeader = (
+    <Card className="space-y-3 p-3.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-bold uppercase tracking-wider text-muted">{t("expense.whoWithLabel")}</span>
+        <span className="inline-flex items-center rounded-full border border-saffron-400/40 bg-saffron-100/80 px-2.5 py-0.5 text-[10px] font-bold text-saffron-700">
+          {tab === "friend" ? t("expense.directSplitBadge") : t("expense.inGroup")}
+        </span>
       </div>
 
-      {tab === "group" ? (
-        (active.length > 0 ? active : all).length === 0 ? (
-          <Card className="p-6 text-center space-y-3">
-            <p className="text-sm text-muted">{t("trips.empty")}</p>
-            <button
-              type="button"
-              onClick={() => setTab("friend")}
-              className="rounded-md bg-ink px-4 py-2 text-xs font-bold text-canvas"
-            >
-              {t("expense.directSplitTitle")}
-            </button>
-          </Card>
-        ) : (
-          <Card className="overflow-hidden">
-            <ul className="divide-y divide-line">
-              {(active.length > 0 ? active : all).map((g) => (
-              <li key={g.id}>
-                <button
-                  type="button"
-                  onClick={() => navigate(`/trips/${g.id}/expenses/new${suffix}`)}
-                  className="flex w-full items-center justify-between px-4 py-3.5 text-left hover:bg-canvas/60"
-                >
-                  <div className="flex items-center gap-3">
-                    <GroupIcon type={g.type} />
-                    <div>
-                      <p className="font-bold">{g.name}</p>
-                      <p className="text-xs text-muted">{t("common.members", { count: g.memberCount })}</p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {Object.entries(g.mine).map(([cur, v]) => (
-                      <Money key={cur} minor={Math.abs(v)} currency={cur} tone={v > 0 ? "owed" : "owe"} className="text-xs font-bold" />
-                    ))}
-                    <CaretRightIcon size={16} className="text-muted" />
-                  </div>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </Card>
-        )
-      ) : (
-        <form onSubmit={handleQuickCreate} className="space-y-4">
-          <p className="px-1 text-xs font-medium text-muted">{t("expense.directSplitSub")}</p>
+      <Segmented
+        label={t("expense.whoWithLabel")}
+        value={tab}
+        onChange={(v) => {
+          setTab(v);
+          const next = new URLSearchParams(params);
+          if (v === "friend") next.set("tab", "friend");
+          else next.set("tab", "group");
+          setParams(next, { replace: true });
+        }}
+        options={[
+          { value: "friend", label: t("expense.directSplitTitle") },
+          { value: "group", label: t("expense.inGroup") },
+        ]}
+      />
+
+      {tab === "friend" ? (
+        <div className="space-y-2.5">
+          <p className="text-xs font-medium text-muted">{t("expense.directSplitSub")}</p>
           {mergedSuggestions.length > 0 && (
-            <div className="flex gap-1.5 overflow-x-auto pb-1">
+            <div className="flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]">
               {mergedSuggestions.map((s) => {
                 const selected = isSuggestionSelected(s);
                 return (
@@ -2012,7 +2143,7 @@ export function NewExpenseRedirect() {
                       "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition",
                       selected
                         ? "border-ink bg-ink text-canvas"
-                        : "border-line bg-surface text-ink hover:border-ink/40",
+                        : "border-line bg-canvas text-ink hover:border-ink/40",
                     )}
                   >
                     <Avatar id={s.userId ?? s.name} name={s.name} avatar={s.avatar} size="xs" />
@@ -2022,10 +2153,11 @@ export function NewExpenseRedirect() {
               })}
             </div>
           )}
-          <Card className="divide-y divide-line p-4 space-y-3">
+
+          <div className="divide-y divide-line rounded-md border border-line bg-canvas/50 px-3">
             {friends.map((f) => (
-              <div key={f.id} className="flex items-center gap-2 pt-2 first:pt-0">
-                <div className="grid flex-1 grid-cols-2 gap-2">
+              <div key={f.id} className="space-y-2 py-2.5">
+                <div className="flex items-center gap-2">
                   <input
                     required
                     placeholder={t("trips.personName")}
@@ -2035,45 +2167,129 @@ export function NewExpenseRedirect() {
                         p.map((x) => (x.id === f.id ? { ...x, name: e.target.value, userId: null, friendKey: undefined } : x)),
                       )
                     }
-                    className={inputClass}
+                    className={cn(inputClass, "py-2 text-sm")}
                   />
-                  <input
-                    type="email"
-                    placeholder={t("trips.personEmail")}
-                    value={f.email}
-                    onChange={(e) =>
-                      setFriends((p) =>
-                        p.map((x) => (x.id === f.id ? { ...x, email: e.target.value, userId: null } : x)),
-                      )
-                    }
-                    className={inputClass}
-                  />
+                  {friends.length > 1 && (
+                    <button
+                      type="button"
+                      aria-label={t("receipt.remove")}
+                      onClick={() => setFriends((p) => p.filter((x) => x.id !== f.id))}
+                      className="inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-line bg-surface text-muted hover:text-ink"
+                    >
+                      <XIcon size={15} weight="bold" />
+                    </button>
+                  )}
                 </div>
-                {friends.length > 1 && (
-                  <button
-                    type="button"
-                    aria-label={t("receipt.remove")}
-                    onClick={() => setFriends((p) => p.filter((x) => x.id !== f.id))}
-                    className="inline-flex size-9 shrink-0 items-center justify-center rounded-md text-muted hover:bg-canvas hover:text-ink"
-                  >
-                    <XIcon size={16} />
-                  </button>
-                )}
+                <input
+                  type="email"
+                  placeholder={t("trips.personEmail")}
+                  value={f.email}
+                  onChange={(e) =>
+                    setFriends((p) =>
+                      p.map((x) => (x.id === f.id ? { ...x, email: e.target.value, userId: null } : x)),
+                    )
+                  }
+                  className={cn(inputClass, "py-2 text-sm")}
+                />
               </div>
             ))}
-            <button type="button" onClick={() => setFriends((p) => [...p, { id: String(Date.now()), name: "", email: "" }])} className="pt-2 text-xs font-bold text-ink">
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setFriends((p) => [...p, { id: `p_${Date.now()}_${p.length}`, name: "", email: "" }])}
+              className="text-xs font-bold text-ink hover:underline"
+            >
               + {t("trips.addPerson")}
             </button>
-          </Card>
-          <Card className="overflow-hidden">
-            <CurrencyPicker value={currency} onChange={setCurrency} variant="row" label={t("trips.currencyLabel")} />
-          </Card>
-          <ErrorNote error={createDirectSplit.error} />
-          <PrimaryButton type="submit" disabled={isCreating || friends.every((f) => f.name.trim() === "")}>
-            {t("expense.continueSplit")}
-          </PrimaryButton>
-        </form>
+            <span className="flex items-center gap-1.5 text-[11px] font-medium text-muted">
+              <EnvelopeSimpleIcon size={13} weight="bold" className={activeMailTargets.length > 0 ? "text-owed-700" : "text-muted"} />
+              {activeMailTargets.length > 0
+                ? t("expense.emailNoticeActive", { target: activeMailTargets.join(", ") })
+                : t("expense.emailNoticeMissing")}
+            </span>
+          </div>
+        </div>
+      ) : orderedGroups.length === 0 ? (
+        <div className="rounded-md border border-line bg-canvas p-4 text-center space-y-2.5">
+          <p className="text-sm text-muted">{t("trips.empty")}</p>
+          <div className="flex justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => setTab("friend")}
+              className="rounded-md bg-ink px-3.5 py-2 text-xs font-bold text-canvas"
+            >
+              {t("expense.directSplitTitle")}
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate("/trips/new")}
+              className="rounded-md border border-line bg-surface px-3.5 py-2 text-xs font-bold text-ink"
+            >
+              {t("trips.newTitle")}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex gap-2 overflow-x-auto pb-0.5 [scrollbar-width:none]">
+          {orderedGroups.map((g) => {
+            const activeChip = g.id === effectiveGroupId;
+            return (
+              <button
+                key={g.id}
+                type="button"
+                aria-pressed={activeChip}
+                onClick={() => setSelectedGroupId(g.id)}
+                className={cn(
+                  "inline-flex shrink-0 items-center gap-2 rounded-md border px-3 py-2 text-xs font-bold transition",
+                  activeChip ? "border-ink bg-ink text-canvas" : "border-line bg-canvas text-ink hover:border-ink/40",
+                )}
+              >
+                <GroupIcon type={g.type} />
+                <span>{g.name}</span>
+              </button>
+            );
+          })}
+        </div>
       )}
-    </Screen>
+    </Card>
+  );
+
+  if (tab === "group" && effectiveGroupId) {
+    if (selectedGroupQuery.isPending && !selectedGroupQuery.data) {
+      return (
+        <Screen back={backHref}>
+          <h1 className="mb-3 px-1 text-2xl font-extrabold tracking-tight text-ink">{t("expense.title")}</h1>
+          <div className="mb-4">{destinationHeader}</div>
+          <Loading />
+        </Screen>
+      );
+    }
+    if (selectedGroupQuery.data) {
+      return (
+        <ExpenseForm
+          key={`group:${selectedGroupQuery.data.id}`}
+          trip={selectedGroupQuery.data}
+          destinationHeader={destinationHeader}
+          backPath={backHref}
+        />
+      );
+    }
+  }
+
+  return (
+    <ExpenseForm
+      key="draft-direct"
+      trip={virtualDirectTrip}
+      destinationHeader={destinationHeader}
+      backPath={backHref}
+      isDraftDirect
+      draftFriends={friends}
+      onEnsureTripId={ensureDirectTripId}
+      onSaveDraftDirect={handleSaveDraftDirect}
+      draftError={saveDirectExpense.error ?? createDirectSplit.error}
+      draftSaving={saveDirectExpense.isPending || createDirectSplit.isPending}
+    />
   );
 }

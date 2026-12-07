@@ -25,10 +25,10 @@ import {
   trips,
   users,
 } from "@hisab/db";
-import { processNotificationEvent } from "@hisab/notify-svc";
+import { processNotificationEvent, type UnregisteredExpenseRecipient } from "@hisab/notify-svc";
 import { ApiError, attachErrorHandler, newId, publishSyncEvent, readBody, requireUserId, type ServiceEnv } from "@hisab/service-kit";
 import { loadTripForUser, loadTripMembers } from "@hisab/trip-svc";
-import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, or } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { Hono } from "hono";
 import { mountFinalFeaturesRoutes } from "./finalFeatures";
 import { mountFriendInviteRoutes } from "./friendInvites";
@@ -139,10 +139,56 @@ function buildExpenseActivity(
       amount: e.amount,
       currency: e.currency,
       nets,
-      ...(hiddenFromUserId ? { hiddenFromUserId } : {}),
-    },
-    userIds,
-  };
+    ...(hiddenFromUserId ? { hiddenFromUserId } : {}),
+  },
+  userIds,
+};
+}
+
+async function resolveMembersForExpenseNotify(
+  db: Awaited<ReturnType<typeof getDb>>,
+  members: Member[],
+): Promise<Member[]> {
+  const unlinked = members.filter((m) => !m.userId && m.email);
+  if (unlinked.length === 0) return members;
+  const emails = [...new Set(unlinked.map((m) => m.email!.trim().toLowerCase()))];
+  const matched = await db
+    .select({ id: users.id, email: users.email, name: users.name })
+    .from(users)
+    .where(inArray(sql`LOWER(${users.email})`, emails));
+  if (matched.length === 0) return members;
+  const byEmail = new Map(matched.map((u) => [u.email.toLowerCase(), u]));
+  const updated: Member[] = [];
+  for (const m of members) {
+    if (!m.userId && m.email) {
+      const hit = byEmail.get(m.email.trim().toLowerCase());
+      if (hit) {
+        await db.update(tripMembers).set({ userId: hit.id }).where(eq(tripMembers.id, m.id));
+        updated.push({ ...m, userId: hit.id, name: hit.name, email: null, hasEmail: true });
+        continue;
+      }
+    }
+    updated.push(m);
+  }
+  return updated;
+}
+
+function buildUnregisteredExpenseRecipients(
+  shares: Array<{ memberId: string; paid: number; owed: number }>,
+  members: Member[],
+  actorUserId: string,
+  hiddenFromMember?: string | null,
+): UnregisteredExpenseRecipient[] {
+  const byId = new Map(members.map((m) => [m.id, m]));
+  const out: UnregisteredExpenseRecipient[] = [];
+  for (const s of shares) {
+    if (s.paid === 0 && s.owed === 0) continue;
+    const m = byId.get(s.memberId);
+    if (!m || m.userId || !m.email || m.id === hiddenFromMember) continue;
+    if (m.userId === actorUserId) continue;
+    out.push({ email: m.email, name: m.name, netMinor: s.paid - s.owed });
+  }
+  return out;
 }
 
 export function createLedgerApp() {
@@ -222,11 +268,18 @@ export function createLedgerApp() {
 
     const idem = await runWithIdempotency(body.idempotencyKey, userId, `expense_create_${g.id}`, async () => {
       const db = await getDb();
+      const freshMembers = await resolveMembersForExpenseNotify(db, members);
       const actor = (await db.select().from(users).where(eq(users.id, userId)))[0]!;
       const id = newId();
       const actId = newId();
       const now = Date.now();
-      const { data, userIds } = buildExpenseActivity({ ...body, shares }, members);
+      const { data, userIds } = buildExpenseActivity({ ...body, shares }, freshMembers);
+      const unregisteredRecipients = buildUnregisteredExpenseRecipients(
+        shares,
+        freshMembers,
+        userId,
+        body.hiddenFromMember ?? null,
+      );
 
       await db.transaction(async (tx) => {
         await tx.insert(expenses).values({
@@ -265,13 +318,16 @@ export function createLedgerApp() {
         activityId: actId,
         type: "expense_added",
         tripId: g.id,
-        tripName: g.name,
+        tripName: g.isDirect ? "Direct split" : g.name,
+        isDirect: Boolean(g.isDirect),
+        urlPath: g.isDirect ? `/direct/${g.id}` : `/trips/${g.id}`,
         actorId: userId,
         actorName: actor.name,
         data,
         recipientUserIds: userIds,
-      });
-      const audience = members.map((m) => m.userId).filter((u): u is string => Boolean(u));
+        unregisteredRecipients,
+      }).catch((err) => console.error("[notify] expense_added dispatch failed:", err));
+      const audience = freshMembers.map((m) => m.userId).filter((u): u is string => Boolean(u));
       publishSyncEvent(audience, { kind: "trip", resourceId: g.id, action: "expense_added" });
       await emitFriendBalanceUpdated(audience);
       return { status: 201, body: { id } };
@@ -294,10 +350,17 @@ export function createLedgerApp() {
       members,
     );
 
+    const freshMembers = await resolveMembersForExpenseNotify(db, members);
     const actor = (await db.select().from(users).where(eq(users.id, userId)))[0]!;
     const actId = newId();
     const now = Date.now();
-    const { data, userIds } = buildExpenseActivity({ ...body, shares }, members);
+    const { data, userIds } = buildExpenseActivity({ ...body, shares }, freshMembers);
+    const unregisteredRecipients = buildUnregisteredExpenseRecipients(
+      shares,
+      freshMembers,
+      userId,
+      body.hiddenFromMember ?? null,
+    );
 
     const nextReceiptKey = body.receiptKey !== undefined ? body.receiptKey : existing.receiptKey;
     await db.transaction(async (tx) => {
@@ -343,13 +406,16 @@ export function createLedgerApp() {
       activityId: actId,
       type: "expense_updated",
       tripId: g.id,
-      tripName: g.name,
+      tripName: g.isDirect ? "Direct split" : g.name,
+      isDirect: Boolean(g.isDirect),
+      urlPath: g.isDirect ? `/direct/${g.id}` : `/trips/${g.id}`,
       actorId: userId,
       actorName: actor.name,
       data,
       recipientUserIds: userIds,
-    });
-    const audience = members.map((m) => m.userId).filter((u): u is string => Boolean(u));
+      unregisteredRecipients,
+    }).catch((err) => console.error("[notify] expense_updated dispatch failed:", err));
+    const audience = freshMembers.map((m) => m.userId).filter((u): u is string => Boolean(u));
     publishSyncEvent(audience, { kind: "trip", resourceId: g.id, action: "expense_updated" });
     await emitFriendBalanceUpdated(audience);
     return c.json({});
@@ -396,12 +462,14 @@ export function createLedgerApp() {
       activityId: actId,
       type: "expense_deleted",
       tripId: g.id,
-      tripName: g.name,
+      tripName: g.isDirect ? "Direct split" : g.name,
+      isDirect: Boolean(g.isDirect),
+      urlPath: g.isDirect ? `/direct/${g.id}` : `/trips/${g.id}`,
       actorId: userId,
       actorName: actorRows[0]!.name,
       data,
       recipientUserIds: userIds,
-    });
+    }).catch((err) => console.error("[notify] expense_deleted dispatch failed:", err));
     const audience = members.map((m) => m.userId).filter((u): u is string => Boolean(u));
     publishSyncEvent(audience, { kind: "trip", resourceId: g.id, action: "expense_deleted" });
     await emitFriendBalanceUpdated(audience);
@@ -467,12 +535,14 @@ export function createLedgerApp() {
         activityId: actId,
         type: "payment_added",
         tripId: g.id,
-        tripName: g.name,
+        tripName: g.isDirect ? "Direct split" : g.name,
+        isDirect: Boolean(g.isDirect),
+        urlPath: g.isDirect ? `/direct/${g.id}` : `/trips/${g.id}`,
         actorId: userId,
         actorName: actor.name,
         data,
         recipientUserIds: [from.userId, to.userId].filter((u): u is string => Boolean(u)),
-      });
+      }).catch((err) => console.error("[notify] payment_added dispatch failed:", err));
       const audience = members.map((m) => m.userId).filter((u): u is string => Boolean(u));
       publishSyncEvent(audience, { kind: "trip", resourceId: g.id, action: "payment_added" });
       await emitFriendBalanceUpdated(audience);

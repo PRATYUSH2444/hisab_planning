@@ -634,19 +634,50 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     expect(rohanMember).toBeTruthy();
 
     const todayStr = new Date().toISOString().slice(0, 10);
-    const expRes = await u1Client("POST", `/trips/${ds1.body.tripId}/expenses`, {
-      description: "Metro & Lunch",
-      category: "food",
-      currency: "INR",
-      amount: 60000,
-      date: todayStr,
-      splitMode: "equal",
-      shares: [
-        { memberId: myMember, paid: 60000, owed: 30000 },
-        { memberId: rohanMember.id, paid: 0, owed: 30000 },
-      ],
-    });
-    expect(expRes.status).toBe(201);
+    const sentEmails: Array<{ to: string[]; subject: string; html: string; text: string }> = [];
+    const origResendKey = process.env.RESEND_API_KEY;
+    const origFetch = globalThis.fetch;
+    let expRes!: { status: number; body: any };
+    process.env.RESEND_API_KEY = "test_resend_key_direct";
+    globalThis.fetch = (async (input: Parameters<typeof origFetch>[0], init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "https://api.resend.com/emails") {
+        const parsed = JSON.parse(String(init?.body ?? "{}"));
+        sentEmails.push(parsed);
+        return new Response(JSON.stringify({ id: `em_${sentEmails.length}` }), { status: 200 });
+      }
+      return origFetch(input, init);
+    }) as typeof fetch;
+    try {
+      expRes = await u1Client("POST", `/trips/${ds1.body.tripId}/expenses`, {
+        description: "Metro & Lunch",
+        category: "food",
+        currency: "INR",
+        amount: 60000,
+        date: todayStr,
+        splitMode: "equal",
+        shares: [
+          { memberId: myMember, paid: 60000, owed: 30000 },
+          { memberId: rohanMember.id, paid: 0, owed: 30000 },
+        ],
+      });
+      expect(expRes.status).toBe(201);
+      await new Promise((r) => setTimeout(r, 120));
+    } finally {
+      globalThis.fetch = origFetch;
+      if (origResendKey === undefined) delete process.env.RESEND_API_KEY;
+      else process.env.RESEND_API_KEY = origResendKey;
+    }
+    expect(
+      sentEmails.some(
+        (m) =>
+          m.to.includes(u2Email) &&
+          m.subject.includes("Metro & Lunch") &&
+          m.text.includes("Direct split") &&
+          m.text.includes("direct") &&
+          !m.text.includes(`/trips/${ds1.body.tripId}`),
+      ),
+    ).toBe(true);
 
     // 2. Udhaar for unregistered email -> resend + cooldown -> recipient registers -> loan claimed!
     const loanRes = await u1Client("POST", "/ledger/loans", {
@@ -688,6 +719,50 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     expect(u2DsDetail.status).toBe(200);
     expect(u2DsDetail.body.isDirect).toBe(true);
     expect(u2DsDetail.body.name).toBe(u1.name);
+
+    // Updating the direct expense forwards mail directly to the registered counterparty linking to /direct/:id
+    const regEmails: Array<{ to: string[]; subject: string; html: string; text: string }> = [];
+    const origKey2 = process.env.RESEND_API_KEY;
+    const origFetch2 = globalThis.fetch;
+    process.env.RESEND_API_KEY = "test_resend_key_direct";
+    globalThis.fetch = (async (input: Parameters<typeof origFetch>[0], init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "https://api.resend.com/emails") {
+        const parsed = JSON.parse(String(init?.body ?? "{}"));
+        regEmails.push(parsed);
+        return new Response(JSON.stringify({ id: `reg_${regEmails.length}` }), { status: 200 });
+      }
+      return origFetch2(input, init);
+    }) as typeof fetch;
+    try {
+      const updRes = await u1Client("PUT", `/expenses/${expRes.body.id}`, {
+        description: "Metro & Lunch",
+        category: "food",
+        currency: "INR",
+        amount: 60000,
+        date: todayStr,
+        splitMode: "equal",
+        shares: [
+          { memberId: myMember, paid: 60000, owed: 30000 },
+          { memberId: rohanMember.id, paid: 0, owed: 30000 },
+        ],
+      });
+      expect(updRes.status).toBe(200);
+      await new Promise((r) => setTimeout(r, 120));
+    } finally {
+      globalThis.fetch = origFetch2;
+      if (origKey2 === undefined) delete process.env.RESEND_API_KEY;
+      else process.env.RESEND_API_KEY = origKey2;
+    }
+    expect(
+      regEmails.some(
+        (m) =>
+          m.to.includes(u2Email) &&
+          m.subject.includes("Metro & Lunch") &&
+          m.text.includes(`/direct/${ds1.body.tripId}`) &&
+          !m.text.includes(`/trips/${ds1.body.tripId}`),
+      ),
+    ).toBe(true);
 
     // Friend ledger includes direct split net balance & breakdown labels it "Direct split"
     const u1Friends = await u1Client("GET", "/ledger/friends");

@@ -205,6 +205,11 @@ createRoot(document.getElementById("root")!).render(
 
 if (typeof window !== "undefined" && "serviceWorker" in navigator && import.meta.env.PROD) {
   window.addEventListener("load", () => {
-    void navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+    void navigator.serviceWorker
+      .register("/sw.js")
+      .then((reg) => {
+        void reg.update().catch(() => undefined);
+      })
+      .catch(() => undefined);
   });
 }
