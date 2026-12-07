@@ -11,6 +11,7 @@ import type {
   PaymentMethod,
   PaymentRail,
   PinTag,
+  ReceiptMetadata,
   SplitMode,
   SplitPreset,
 } from "@hisab/contracts";
@@ -222,6 +223,7 @@ export const expenses = pgTable(
     splitMode: text("split_mode").$type<SplitMode>().notNull().default("equal"),
     splitInputs: jsonb("split_inputs").$type<Record<string, number> | null>(),
     receiptKey: text("receipt_key").references(() => receiptBlobs.key, { onDelete: "set null" }),
+    receiptMeta: jsonb("receipt_meta").$type<ReceiptMetadata | null>(),
     fromKitty: boolean("from_kitty").notNull().default(false),
     hiddenFromMember: text("hidden_from_member").references(() => tripMembers.id, { onDelete: "set null" }),
     pinTag: text("pin_tag").$type<PinTag | null>(),

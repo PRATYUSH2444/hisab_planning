@@ -184,8 +184,9 @@ if (typeof window !== "undefined") {
       // Ignore quota errors
     }
   };
-  queryClient.getQueryCache().subscribe(() => {
-    if (persistTimer) return;
+  queryClient.getQueryCache().subscribe((event) => {
+    if (event?.type !== "updated" || event.action?.type !== "success") return;
+    if (persistTimer) clearTimeout(persistTimer);
     persistTimer = setTimeout(flushPersist, 400);
   });
 }
@@ -1757,6 +1758,9 @@ export function subscribeRealtimeSync(onEvent?: (ev: SyncEventPayload) => void):
       void queryClient.invalidateQueries({ queryKey: ["trips"] });
       if (ev.resourceId) void queryClient.invalidateQueries({ queryKey: ["trip", ev.resourceId] });
       void queryClient.invalidateQueries({ queryKey: ["activity"] });
+      void queryClient.invalidateQueries({ queryKey: ["friendLedgers"] });
+      void queryClient.invalidateQueries({ queryKey: ["people"] });
+      void queryClient.invalidateQueries({ queryKey: ["mySpend"] });
     } else if (ev.kind === "friend") {
       void queryClient.invalidateQueries({ queryKey: ["friendLedgers"] });
       void queryClient.invalidateQueries({ queryKey: ["friendDetail"] });

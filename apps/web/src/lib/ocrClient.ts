@@ -18,17 +18,18 @@ async function preprocessReceiptImage(file: File): Promise<Blob> {
   try {
     let targetW = bitmap.width;
     let targetH = bitmap.height;
-    if (targetW < 1400) {
-      const scale = 1400 / targetW;
-      targetW = Math.round(targetW * scale);
-      targetH = Math.round(targetH * scale);
-    } else if (targetW > 2200) {
-      const scale = 2200 / targetW;
+    // Scale cleanly (up to ~1600px width) so thin punctuation and currency symbols remain crisp for OCR
+    if (targetW < 1000) {
+      const factor = Math.min(2.5, 1400 / targetW);
+      targetW = Math.round(targetW * factor);
+      targetH = Math.round(targetH * factor);
+    } else if (targetW > 2000) {
+      const scale = 1800 / targetW;
       targetW = Math.round(targetW * scale);
       targetH = Math.round(targetH * scale);
     }
 
-    const pad = 24;
+    const pad = 28;
     const canvas = document.createElement("canvas");
     canvas.width = targetW + pad * 2;
     canvas.height = targetH + pad * 2;
@@ -41,7 +42,7 @@ async function preprocessReceiptImage(file: File): Promise<Blob> {
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(bitmap, pad, pad, targetW, targetH);
 
-    // Grayscale + auto-invert dark receipts + percentile histogram stretch
+    // Grayscale + auto-invert dark receipts + clean contrast calibration
     const imgData = ctx.getImageData(pad, pad, targetW, targetH);
     const data = imgData.data;
     const pixelCount = data.length / 4;
@@ -49,29 +50,39 @@ async function preprocessReceiptImage(file: File): Promise<Blob> {
     const hist = new Uint32Array(256);
 
     let lumSum = 0;
+    let nearWhite = 0;
     for (let p = 0, i = 0; p < pixelCount; p += 1, i += 4) {
       const g = Math.round(0.299 * data[i]! + 0.587 * data[i + 1]! + 0.114 * data[i + 2]!);
       grays[p] = g;
       lumSum += g;
+      if (g >= 220) nearWhite += 1;
     }
 
     const isDarkBackground = pixelCount > 0 && lumSum / pixelCount < 115;
+    const isAlreadyCleanWhite = !isDarkBackground && pixelCount > 0 && nearWhite / pixelCount >= 0.55;
+
     for (let p = 0; p < pixelCount; p += 1) {
       const g = isDarkBackground ? 255 - grays[p]! : grays[p]!;
       grays[p] = g;
       hist[g]! += 1;
     }
 
-    // Stretch [2nd percentile .. 88th percentile] -> [0 .. 255] so dim thermal paper becomes pure white
-    const lowTarget = Math.floor(pixelCount * 0.02);
-    const highTarget = Math.floor(pixelCount * 0.88);
-    let acc = 0;
     let low = 0;
     let high = 255;
-    for (let v = 0; v < 256; v += 1) {
-      acc += hist[v]!;
-      if (acc <= lowTarget) low = v;
-      if (acc <= highTarget) high = v;
+    if (isAlreadyCleanWhite) {
+      // Digital / bright receipts: gentle black/white crispness without speckling dotted dividers
+      low = 55;
+      high = 225;
+    } else {
+      // Photo thermal paper: stretch [2nd percentile .. 91st percentile] -> [0 .. 255]
+      const lowTarget = Math.floor(pixelCount * 0.02);
+      const highTarget = Math.floor(pixelCount * 0.91);
+      let acc = 0;
+      for (let v = 0; v < 256; v += 1) {
+        acc += hist[v]!;
+        if (acc <= lowTarget) low = v;
+        if (acc <= highTarget) high = v;
+      }
     }
     const span = Math.max(40, high - low);
 
@@ -96,7 +107,7 @@ export async function encodeReceiptImageForAi(file: File): Promise<EncodedReceip
   try {
     const bitmap = await createImageBitmap(file);
     try {
-      const maxWidth = 1400;
+      const maxWidth = 1600;
       const scale = bitmap.width > maxWidth ? maxWidth / bitmap.width : 1;
       const canvas = document.createElement("canvas");
       canvas.width = Math.max(1, Math.round(bitmap.width * scale));
@@ -106,7 +117,7 @@ export async function encodeReceiptImageForAi(file: File): Promise<EncodedReceip
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
       ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      const dataUrl = canvas.toDataURL("image/jpeg", 0.88);
+      const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
       const base64 = dataUrl.split(",")[1];
       return base64 ? { imageBase64: base64, mimeType: "image/jpeg" } : null;
     } finally {
@@ -133,7 +144,7 @@ export async function extractReceiptText(file: File, onProgress?: (pct: number) 
 
   try {
     await worker.setParameters({
-      tessedit_pageseg_mode: PSM.SINGLE_COLUMN,
+      tessedit_pageseg_mode: PSM.SINGLE_BLOCK,
       preserve_interword_spaces: "1",
       user_defined_dpi: "300",
     });

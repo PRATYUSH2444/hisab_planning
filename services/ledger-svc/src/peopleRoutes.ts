@@ -166,7 +166,7 @@ function buildBreakdownItems(
       currency: g.currency,
       amountMinor: g.netMinor,
       refId: g.tripId,
-      linkTo: `/trips/${g.tripId}`,
+      linkTo: g.isDirect ? `/direct/${g.tripId}` : `/trips/${g.tripId}`,
       dueDate: null,
       confirmed: true,
       status: "active",
@@ -274,6 +274,7 @@ async function buildPeopleActivity(
 
   let lastSettledAt = 0;
   const settlementDurationsDays: number[] = [];
+  const tripDirectSet = new Set<string>();
 
   if (tripIds.length > 0) {
     const [tripRows, allMembers, expRows, setRows] = await Promise.all([
@@ -303,7 +304,10 @@ async function buildPeopleActivity(
       for (const u of matched) emailToUid.set(u.email.toLowerCase(), u.id);
     }
 
-    const tripNameMap = new Map(tripRows.map((t) => [t.id, t.name]));
+    for (const t of tripRows) {
+      if (t.isDirect) tripDirectSet.add(t.id);
+    }
+    const tripNameMap = new Map(tripRows.map((t) => [t.id, t.isDirect ? "Direct split" : t.name]));
     const friendMemberByTrip = new Map<string, string>();
     for (const m of allMembers) {
       const k = canonicalFriendKey({ userId: m.userId, email: m.email, name: m.name }, emailToUid);
@@ -364,7 +368,7 @@ async function buildPeopleActivity(
           refType: "expense",
           refId: exp.id,
           tripId: exp.tripId,
-          linkTo: `/trips/${exp.tripId}/expenses/${exp.id}`,
+          linkTo: tripDirectSet.has(exp.tripId) ? `/direct/${exp.tripId}/expenses/${exp.id}` : `/trips/${exp.tripId}/expenses/${exp.id}`,
           editable: true,
           deletable: true,
         });
@@ -394,7 +398,7 @@ async function buildPeopleActivity(
           refType: "settlement",
           refId: st.id,
           tripId: st.tripId,
-          linkTo: `/trips/${st.tripId}`,
+          linkTo: tripDirectSet.has(st.tripId) ? `/direct/${st.tripId}` : `/trips/${st.tripId}`,
           editable: false,
           deletable: true,
           proofKey: st.proofKey ?? null,
@@ -554,7 +558,7 @@ async function buildPeopleActivity(
       refType: "friend_activity",
       refId: fa.id,
       tripId: fa.tripId ?? null,
-      linkTo: fa.tripId ? `/trips/${fa.tripId}` : null,
+      linkTo: fa.tripId ? (tripDirectSet.has(fa.tripId) ? `/direct/${fa.tripId}` : `/trips/${fa.tripId}`) : null,
       editable: false,
       deletable: true,
       proofKey: typeof fa.meta?.proofKey === "string" ? fa.meta.proofKey : null,

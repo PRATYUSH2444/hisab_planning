@@ -26,7 +26,7 @@ function useDescribe() {
     let text: string;
     switch (item.type) {
       case "group_created":
-        text = t("activity.group_created", { who, group });
+        text = item.isDirect ? t("activity.direct_started", { who }) : t("activity.group_created", { who, group });
         break;
       case "group_deleted":
         text = t("activity.group_deleted", { who, group });
@@ -230,7 +230,9 @@ export function Activity() {
                     : item.data.friendKey
                       ? `/friends/${encodeURIComponent(item.data.friendKey)}`
                       : item.tripId
-                        ? `/trips/${item.tripId}`
+                        ? item.isDirect
+                          ? `/direct/${item.tripId}`
+                          : `/trips/${item.tripId}`
                         : "/friends";
 
                 return (

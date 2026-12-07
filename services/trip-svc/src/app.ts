@@ -418,15 +418,12 @@ export function createTripApp() {
           createdAt: now,
         })),
       ]);
-      await tx.insert(activity).values({
-        id: newId(),
-        tripId: id,
-        actorId: actor.id,
-        type: "group_created",
-        data: {},
-        createdAt: now,
-      });
     });
+
+    publishSyncEvent(
+      [actor.id, ...[...resolvedMap.values()].map((p) => p.userId).filter((u): u is string => Boolean(u))],
+      { kind: "friend", resourceId: id, action: "direct_split_created" },
+    );
 
     return c.json({ id, tripId: id, reused: false }, 201);
   });
@@ -468,9 +465,16 @@ export function createTripApp() {
       sharesByExp.set(s.expenseId, [...(sharesByExp.get(s.expenseId) ?? []), { memberId: s.memberId, paid: s.paid, owed: s.owed }]);
     }
 
+    const displayName = g.isDirect
+      ? members
+          .filter((m) => m.id !== g.myMemberId)
+          .map((m) => m.name)
+          .join(", ") || g.name
+      : g.name;
+
     return c.json<TripDetail>({
       id: g.id,
-      name: g.name,
+      name: displayName,
       type: g.type,
       destination: g.destination,
       currency: g.currency,
@@ -515,6 +519,7 @@ export function createTripApp() {
           splitMode: e.splitMode,
           splitInputs: e.splitInputs,
           receiptKey: e.receiptKey,
+          receiptMeta: e.receiptMeta ?? null,
           fromKitty: e.fromKitty,
           hiddenFromMember: e.hiddenFromMember,
           pinTag: e.pinTag,
@@ -1027,152 +1032,6 @@ export function createTripApp() {
       });
     });
     return c.json({ id }, 201);
-  });
-
-  app.post("/trips/direct", async (c) => {
-    const userId = requireUserId(c);
-    const body = await readBody(c, directSplitInputSchema);
-    const db = await getDb();
-    const actor = (await db.select().from(users).where(eq(users.id, userId)))[0];
-    if (!actor) throw new ApiError(401, "not_signed_in");
-
-    const cur = (body.currency ?? actor.currency ?? "INR").toUpperCase();
-    if (!isCurrency(cur)) throw new ApiError(400, "invalid_input");
-
-    // Resolve registered users cleanly by email or u: friendKey
-    const emailsToMatch = [
-      ...new Set(
-        body.participants
-          .map((p) => {
-            if (p.email) return p.email.trim().toLowerCase();
-            if (p.friendKey?.startsWith("e:")) return p.friendKey.slice(2).trim().toLowerCase();
-            return null;
-          })
-          .filter((e): e is string => Boolean(e)),
-      ),
-    ];
-    const idsToMatch = [
-      ...new Set(
-        body.participants
-          .map((p) => p.userId ?? (p.friendKey?.startsWith("u:") ? p.friendKey.slice(2) : null))
-          .filter((u): u is string => Boolean(u)),
-      ),
-    ];
-
-    const emailToUser = new Map<string, typeof users.$inferSelect>();
-    const idToUser = new Map<string, typeof users.$inferSelect>();
-    if (emailsToMatch.length > 0) {
-      const matched = await db.select().from(users).where(inArray(users.email, emailsToMatch));
-      for (const u of matched) {
-        emailToUser.set(u.email.toLowerCase(), u);
-        idToUser.set(u.id, u);
-      }
-    }
-    if (idsToMatch.length > 0) {
-      const matched = await db.select().from(users).where(inArray(users.id, idsToMatch));
-      for (const u of matched) {
-        emailToUser.set(u.email.toLowerCase(), u);
-        idToUser.set(u.id, u);
-      }
-    }
-
-    const emailToUid = new Map<string, string>([...emailToUser.entries()].map(([em, u]) => [em, u.id]));
-    const resolvedMap = new Map<string, { userId: string | null; name: string; email: string | null }>();
-    for (const p of body.participants) {
-      const rawUid = p.userId ?? (p.friendKey?.startsWith("u:") ? p.friendKey.slice(2) : null);
-      const rawEmail =
-        p.email?.trim().toLowerCase() ?? (p.friendKey?.startsWith("e:") ? p.friendKey.slice(2).trim().toLowerCase() : null);
-      const matched = (rawUid ? idToUser.get(rawUid) : undefined) ?? (rawEmail ? emailToUser.get(rawEmail) : undefined);
-      const resolvedUid = matched?.id ?? rawUid ?? null;
-      const resolvedEmail = matched?.email?.toLowerCase() ?? rawEmail ?? null;
-      const resolvedName = (p.name || matched?.name || "Friend").trim().slice(0, 80);
-      if (resolvedUid === userId || (resolvedEmail && resolvedEmail === actor.email.toLowerCase())) continue;
-      const fk = canonicalFriendKey({ userId: resolvedUid, email: resolvedEmail, name: resolvedName }, emailToUid);
-      if (!resolvedMap.has(fk)) {
-        resolvedMap.set(fk, { userId: resolvedUid, name: resolvedName, email: resolvedEmail });
-      }
-    }
-
-    if (resolvedMap.size === 0) throw new ApiError(400, "cannot_split_self");
-
-    const targetSignature = [`u:${userId}`, ...resolvedMap.keys()].sort().join("|");
-
-    // Reuse existing active is_direct container with the exact same participants
-    const myDirectTrips = await db
-      .select({ trip: trips })
-      .from(trips)
-      .innerJoin(tripMembers, and(eq(tripMembers.tripId, trips.id), eq(tripMembers.userId, userId)))
-      .where(and(isNull(trips.deletedAt), eq(trips.isDirect, true)))
-      .orderBy(desc(trips.createdAt));
-
-    if (myDirectTrips.length > 0) {
-      const dIds = myDirectTrips.map((d) => d.trip.id);
-      const allMems = await db.select().from(tripMembers).where(inArray(tripMembers.tripId, dIds));
-      const allMemEmails = [
-        ...new Set(allMems.map((m) => m.email?.toLowerCase()).filter((e): e is string => Boolean(e))),
-      ];
-      if (allMemEmails.length > 0) {
-        const extra = await db.select({ id: users.id, email: users.email }).from(users).where(inArray(users.email, allMemEmails));
-        for (const u of extra) emailToUid.set(u.email.toLowerCase(), u.id);
-      }
-
-      for (const { trip: d } of myDirectTrips) {
-        const mems = allMems.filter((m) => m.tripId === d.id);
-        const sig = [...new Set(mems.map((m) => canonicalFriendKey({ userId: m.userId, email: m.email, name: m.name }, emailToUid)))].sort().join("|");
-        if (sig === targetSignature) {
-          return c.json({ id: d.id, tripId: d.id, reused: true });
-        }
-      }
-    }
-
-    const id = newId();
-    const now = Date.now();
-    const displayTitle = [...resolvedMap.values()].map((p) => p.name).join(", ").slice(0, 60);
-    await db.transaction(async (tx) => {
-      await tx.insert(trips).values({
-        id,
-        name: displayTitle,
-        type: "other",
-        destination: null,
-        currency: cur,
-        budgetMinor: null,
-        simplify: true,
-        isDirect: true,
-        inviteToken: newId(),
-        startDate: null,
-        endDate: null,
-        createdBy: userId,
-        createdAt: now,
-      });
-      await tx.insert(tripMembers).values([
-        {
-          id: newId(),
-          tripId: id,
-          userId: actor.id,
-          name: actor.name,
-          email: actor.email,
-          createdAt: now,
-        },
-        ...[...resolvedMap.values()].map((p) => ({
-          id: newId(),
-          tripId: id,
-          userId: p.userId,
-          name: p.name,
-          email: p.email,
-          createdAt: now,
-        })),
-      ]);
-      await tx.insert(activity).values({
-        id: newId(),
-        tripId: id,
-        actorId: actor.id,
-        type: "group_created",
-        data: {},
-        createdAt: now,
-      });
-    });
-
-    return c.json({ id, tripId: id, reused: false }, 201);
   });
 
   app.patch("/itinerary/:itemId", async (c) => {

@@ -11,7 +11,7 @@ import {
 } from "@phosphor-icons/react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import { QuickTabSheet } from "./QuickTabSheet";
 import { BillRouletteSheet, OneLineEntrySheet } from "./FinalSpecModals";
 import { Sheet } from "./feedback";
@@ -27,6 +27,7 @@ export function QuickAddSheet({
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const [chaiOpen, setChaiOpen] = useState(false);
   const [oneLineOpen, setOneLineOpen] = useState(false);
   const [rouletteOpen, setRouletteOpen] = useState(false);
@@ -36,9 +37,10 @@ export function QuickAddSheet({
     navigate(to);
   };
 
-  const expenseTarget = tripId ? `/trips/${tripId}/expenses/new` : "/expense/new?tab=friend";
-  const scanTarget = tripId ? `/trips/${tripId}/expenses/new?scan=1` : "/expense/new?tab=friend&scan=1";
-  const pasteTarget = tripId ? `/trips/${tripId}/expenses/new?paste=1` : "/expense/new?tab=friend&paste=1";
+  const tripBase = tripId ? `${pathname.startsWith("/direct/") ? "/direct" : "/trips"}/${tripId}/expenses/new` : "/expense/new?tab=friend";
+  const expenseTarget = tripBase;
+  const scanTarget = tripId ? `${tripBase}?scan=1` : "/expense/new?tab=friend&scan=1";
+  const pasteTarget = tripId ? `${tripBase}?paste=1` : "/expense/new?tab=friend&paste=1";
 
   const primaryActions = [
     {

@@ -183,6 +183,10 @@ createRoot(document.getElementById("root")!).render(
               <Route path="/trips/:id/expenses/new" element={<ExpenseScreen />} />
               <Route path="/trips/:id/expenses/:expenseId" element={<ExpenseScreen />} />
               <Route path="/trips/:id/settle" element={<SettleUp />} />
+              <Route path="/direct/:id" element={<TripDetail />} />
+              <Route path="/direct/:id/expenses/new" element={<ExpenseScreen />} />
+              <Route path="/direct/:id/expenses/:expenseId" element={<ExpenseScreen />} />
+              <Route path="/direct/:id/settle" element={<SettleUp />} />
               <Route path="/expense/new" element={<NewExpenseRedirect />} />
               <Route path="/explore" element={<Explore />} />
               <Route path="/join/:token" element={<Join />} />

@@ -169,19 +169,21 @@ export function createAiApp() {
     }
 
     const geminiInstruction = [
-      `Extract structured receipt data into JSON with keys:`,
-      `{"merchant":string,"address":string,"invoiceNo":string,"tableNo":string,"paymentMode":string,"gstin":string,"date":"YYYY-MM-DD","currency":"${currency}","items":[{"name":string,"qty":number,"unitPriceMinor":integer,"priceMinor":integer}],"subtotalMinor":integer,"taxMinor":integer,"tipMinor":integer,"discountMinor":integer,"totalMinor":integer}.`,
+      `Extract ALL structured receipt / invoice data into JSON with keys:`,
+      `{"merchant":string,"address":string,"phone":string,"invoiceNo":string,"tableNo":string,"customerName":string,"paymentMode":string,"gstin":string,"date":"YYYY-MM-DD","time":"HH:MM","currency":"${currency}","items":[{"name":string,"qty":number,"unitPriceMinor":integer,"priceMinor":integer}],"subtotalMinor":integer,"taxBreakdown":[{"label":string,"ratePct":number,"amountMinor":integer}],"taxMinor":integer,"tipMinor":integer,"discountMinor":integer,"totalMinor":integer}.`,
       `Rules:`,
-      `1. Put street address, city, state, and PIN/ZIP code ONLY in "address" — NEVER inside "items".`,
-      `2. Put invoice/bill number, table number, date, payment mode, and GSTIN ONLY in their dedicated fields — NEVER inside "items".`,
-      `3. Every monetary value MUST be an integer in minor units (e.g. ₹427.00 = 42700, ₹1,008.00 = 100800, ₹0.00 = 0).`,
-      `4. For each item, "unitPriceMinor" is the single-unit price and "priceMinor" is the final line total (unitPriceMinor * qty).`,
-      `5. Verify sum(items.priceMinor) + taxMinor + tipMinor - discountMinor equals totalMinor.`,
+      `1. Extract merchant/restaurant name, full street address+PIN ONLY into "merchant"/"address", contact/phone ONLY into "phone", invoice/receipt number ONLY into "invoiceNo", table number ONLY into "tableNo", customer name ONLY into "customerName", payment mode (e.g. cash, upi, card) ONLY into "paymentMode", GSTIN ONLY into "gstin", date as "YYYY-MM-DD" ONLY into "date", and time (e.g. "15:46") ONLY into "time" — NEVER put metadata inside "items".`,
+      `2. Merge wrapped multi-line dish names into one clean item (e.g. "1 x Paneer Butter" + "Masala" -> name "Paneer Butter Masala").`,
+      `3. Merge wrapped metadata labels (e.g. "RECEIPT NO - INV-2026-6016", "PAYMENT MODE - cash").`,
+      `4. Every monetary value MUST be an integer in minor units (e.g. ₹538.00 = 53800, ₹3,647.00 = 364700, ₹328.23 = 32823, ₹0.00 = 0).`,
+      `5. For each item, "qty" is integer quantity, "unitPriceMinor" is single-unit price, and "priceMinor" is line total.`,
+      `6. Include individual tax lines (e.g. CGST 9%, SGST 9%) in "taxBreakdown" and set "taxMinor" to the sum of all taxes.`,
+      `7. Verify subtotalMinor + taxMinor + tipMinor - discountMinor equals totalMinor.`,
     ].join("\n");
 
     const callGeminiReceipt = async (parts: Record<string, unknown>[]): Promise<OcrReceiptResult | null> => {
       if (!apiKey) return null;
-      for (const model of ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-1.5-flash"]) {
+      for (const model of ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.0-flash-lite"]) {
         try {
           const res = await fetch(
             `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
@@ -192,7 +194,7 @@ export function createAiApp() {
                 contents: [{ parts }],
                 generationConfig: { responseMimeType: "application/json", temperature: 0.1 },
               }),
-              signal: AbortSignal.timeout(12_000),
+              signal: AbortSignal.timeout(15_000),
             },
           );
           if (!res.ok) {
@@ -216,13 +218,30 @@ export function createAiApp() {
       return null;
     };
 
+    const mergeWithDeterministicMetadata = (primary: OcrReceiptResult): OcrReceiptResult => {
+      if (!rawText.trim()) return primary;
+      const fallback = parseReceiptText(rawText, currency);
+      return {
+        ...primary,
+        address: primary.address ?? fallback.address,
+        phone: primary.phone ?? fallback.phone,
+        invoiceNo: primary.invoiceNo ?? fallback.invoiceNo,
+        tableNo: primary.tableNo ?? fallback.tableNo,
+        customerName: primary.customerName ?? fallback.customerName,
+        paymentMode: primary.paymentMode ?? fallback.paymentMode,
+        gstin: primary.gstin ?? fallback.gstin,
+        time: primary.time ?? fallback.time,
+        taxBreakdown: primary.taxBreakdown?.length ? primary.taxBreakdown : fallback.taxBreakdown,
+      };
+    };
+
     // 1. Prefer Gemini Vision directly on receipt image when GEMINI_API_KEY is configured
     if (apiKey && imageBase64) {
       const visionResult = await callGeminiReceipt([
         { inlineData: { mimeType, data: imageBase64 } },
         { text: geminiInstruction },
       ]);
-      if (visionResult) return c.json<OcrReceiptResult>(visionResult);
+      if (visionResult) return c.json<OcrReceiptResult>(mergeWithDeterministicMetadata(visionResult));
     }
 
     // 2. If only text was sent and Gemini is configured, use Gemini structured parsing
@@ -230,7 +249,7 @@ export function createAiApp() {
       const textResult = await callGeminiReceipt([
         { text: `${geminiInstruction}\n\nReceipt text:\n${rawText}` },
       ]);
-      if (textResult) return c.json<OcrReceiptResult>(textResult);
+      if (textResult) return c.json<OcrReceiptResult>(mergeWithDeterministicMetadata(textResult));
     }
 
     // 3. Deterministic zero-cost parser fallback for client-side Tesseract OCR or pasted bill text

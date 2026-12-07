@@ -124,6 +124,73 @@ export interface Share {
   owed: number;
 }
 
+export interface OcrReceiptTaxLine {
+  label: string;
+  ratePct?: number;
+  amountMinor: number;
+}
+
+export interface ReceiptMetadata {
+  merchant?: string;
+  address?: string;
+  phone?: string;
+  invoiceNo?: string;
+  tableNo?: string;
+  customerName?: string;
+  paymentMode?: string;
+  gstin?: string;
+  date?: string;
+  time?: string;
+  subtotalMinor?: number;
+  taxBreakdown?: OcrReceiptTaxLine[];
+  taxMinor?: number;
+  tipMinor?: number;
+  discountMinor?: number;
+  totalMinor?: number;
+  items?: OcrReceiptItem[];
+}
+
+export const receiptMetadataSchema = z.object({
+  merchant: z.string().trim().max(120).optional(),
+  address: z.string().trim().max(240).optional(),
+  phone: z.string().trim().max(40).optional(),
+  invoiceNo: z.string().trim().max(60).optional(),
+  tableNo: z.string().trim().max(30).optional(),
+  customerName: z.string().trim().max(80).optional(),
+  paymentMode: z.string().trim().max(40).optional(),
+  gstin: z.string().trim().max(30).optional(),
+  date: z.string().trim().max(20).optional(),
+  time: z.string().trim().max(20).optional(),
+  subtotalMinor: z.number().int().min(0).max(MAX_AMOUNT_MINOR).optional(),
+  taxBreakdown: z
+    .array(
+      z.object({
+        label: z.string().trim().min(1).max(60),
+        ratePct: z.number().min(0).max(100).optional(),
+        amountMinor: z.number().int().min(0).max(MAX_AMOUNT_MINOR),
+      }),
+    )
+    .max(20)
+    .optional(),
+  taxMinor: z.number().int().min(0).max(MAX_AMOUNT_MINOR).optional(),
+  tipMinor: z.number().int().min(0).max(MAX_AMOUNT_MINOR).optional(),
+  discountMinor: z.number().int().min(0).max(MAX_AMOUNT_MINOR).optional(),
+  totalMinor: z.number().int().min(0).max(MAX_AMOUNT_MINOR).optional(),
+  items: z
+    .array(
+      z.object({
+        id: z.string().max(60).optional(),
+        name: z.string().trim().min(1).max(120),
+        qty: z.number().int().min(1).max(999).optional(),
+        quantity: z.number().int().min(1).max(999).optional(),
+        unitPriceMinor: z.number().int().min(0).max(MAX_AMOUNT_MINOR).optional(),
+        priceMinor: z.number().int().min(0).max(MAX_AMOUNT_MINOR),
+      }),
+    )
+    .max(200)
+    .optional(),
+});
+
 export interface Expense {
   id: string;
   tripId: string;
@@ -135,6 +202,7 @@ export interface Expense {
   splitMode: SplitMode;
   splitInputs: Record<string, number> | null;
   receiptKey?: string | null;
+  receiptMeta?: ReceiptMetadata | null;
   fromKitty?: boolean;
   hiddenFromMember?: string | null;
   pinTag?: PinTag | null;
@@ -152,6 +220,7 @@ export const expenseInputSchema = z.object({
   splitMode: z.enum(SPLIT_MODES),
   splitInputs: z.record(z.string(), z.number().min(0).max(1_000_000)).nullable().optional(),
   receiptKey: z.string().max(255).nullable().optional(),
+  receiptMeta: receiptMetadataSchema.nullable().optional(),
   fromKitty: z.boolean().optional(),
   hiddenFromMember: z.string().max(60).nullable().optional(),
   pinTag: z.enum(PIN_TAGS).nullable().optional(),
@@ -371,14 +440,18 @@ export interface OcrReceiptItem {
 export interface OcrReceiptResult {
   merchant: string;
   address?: string;
+  phone?: string;
   invoiceNo?: string;
   tableNo?: string;
+  customerName?: string;
   paymentMode?: string;
   gstin?: string;
   date: string;
+  time?: string;
   currency: string;
   items: OcrReceiptItem[];
   subtotalMinor?: number;
+  taxBreakdown?: OcrReceiptTaxLine[];
   taxMinor: number;
   tipMinor?: number;
   discountMinor?: number;

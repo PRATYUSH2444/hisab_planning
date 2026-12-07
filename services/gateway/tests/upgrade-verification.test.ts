@@ -75,7 +75,7 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     const diskSql = fs.readFileSync(sqlPath, "utf8").replace(/\r\n/g, "\n");
     const diskChecksum = crypto.createHash("sha256").update(diskSql, "utf8").digest("hex");
 
-    expect(MIGRATIONS).toHaveLength(7);
+    expect(MIGRATIONS).toHaveLength(8);
     expect(MIGRATIONS[0]?.id).toBe("0001_initial_schema");
     expect(MIGRATIONS[0]?.checksum).toBe(diskChecksum);
 
@@ -123,6 +123,13 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     const diskChecksum7 = crypto.createHash("sha256").update(diskSql7, "utf8").digest("hex");
     expect(MIGRATIONS[6]?.id).toBe("0007_category_budgets_and_fx_settle");
     expect(MIGRATIONS[6]?.checksum).toBe(diskChecksum7);
+
+    const diskSql8 = fs
+      .readFileSync(path.resolve(__dirname, "../../../packages/db/migrations/0008_expense_receipt_meta.sql"), "utf8")
+      .replace(/\r\n/g, "\n");
+    const diskChecksum8 = crypto.createHash("sha256").update(diskSql8, "utf8").digest("hex");
+    expect(MIGRATIONS[7]?.id).toBe("0008_expense_receipt_meta");
+    expect(MIGRATIONS[7]?.checksum).toBe(diskChecksum8);
 
     const migRows = await pgClient.query("SELECT id, checksum FROM _hisab_migrations ORDER BY id");
     expect(migRows.rows).toHaveLength(MIGRATIONS.length);
@@ -672,6 +679,16 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     expect(u2Loans.status).toBe(200);
     expect((u2Loans.body as any[]).some((l) => l.id === loanRes.body.id)).toBe(true);
 
+    // Direct split never appears in counterparty GET /trips and displays creator's name on GET /trips/:id
+    const u2Trips = await u2Client("GET", "/trips");
+    expect(u2Trips.status).toBe(200);
+    expect((u2Trips.body as any[]).some((t) => t.id === ds1.body.tripId)).toBe(false);
+
+    const u2DsDetail = await u2Client("GET", `/trips/${ds1.body.tripId}`);
+    expect(u2DsDetail.status).toBe(200);
+    expect(u2DsDetail.body.isDirect).toBe(true);
+    expect(u2DsDetail.body.name).toBe(u1.name);
+
     // Friend ledger includes direct split net balance & breakdown labels it "Direct split"
     const u1Friends = await u1Client("GET", "/ledger/friends");
     const rohanFriend = (u1Friends.body as any[]).find((f) => f.userId === u2Reg.body.id);
@@ -680,7 +697,11 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
 
     const breakdownRes = await u1Client("GET", `/people/${encodeURIComponent(rohanFriend.friendKey)}/breakdown`);
     expect(breakdownRes.status).toBe(200);
-    expect((breakdownRes.body as any[]).some((b) => b.title === "Direct split" && b.subtitle === "No group")).toBe(true);
+    expect(
+      (breakdownRes.body as any[]).some(
+        (b) => b.title === "Direct split" && b.subtitle === "No group" && b.linkTo === `/direct/${ds1.body.tripId}`,
+      ),
+    ).toBe(true);
 
     // 3. Auto-remind schedule + cron processing
     const schedRes = await u1Client("POST", `/people/${encodeURIComponent(rohanFriend.friendKey)}/nudge`, {
@@ -770,6 +791,7 @@ describe("Upgraded Database, Constraints, Security & Real-Time Architecture", ()
     expect(actItems.some((a) => a.type === "quick_tab_added" && a.data.category === "chai")).toBe(true);
     expect(actItems.some((a) => a.type === "loan_added" && a.data.loanId === loanRes.body.id)).toBe(true);
     expect(actItems.some((a) => a.type === "expense_added" && a.tripName === "Direct split" && a.isDirect === true)).toBe(true);
+    expect(actItems.some((a) => a.tripId === ds1.body.tripId && a.type === "group_created")).toBe(false);
 
     // 8. Public Pay Link screenshot proof upload + signed URL viewing + IDOR guard
     const payLinkRes = await u1Client("POST", "/ledger/pay-links", {

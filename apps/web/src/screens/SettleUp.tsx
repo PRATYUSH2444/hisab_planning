@@ -16,7 +16,7 @@ import {
 import { QRCodeSVG } from "qrcode.react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate, useSearchParams } from "react-router";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { Avatar } from "../components/Avatar";
 import { Field, inputClass } from "../components/controls";
 import { CurrencyPicker } from "../components/CurrencyPicker";
@@ -57,7 +57,7 @@ function SettleForm({ trip }: { trip: TripDetail }) {
   const add = useAddSettlement(trip.id);
   const update = useUpdateSettlement(trip.id);
   const fxRates = useFxRates();
-  const backTo = `/trips/${trip.id}`;
+  const backTo = trip.isDirect ? `/direct/${trip.id}` : `/trips/${trip.id}`;
 
   const editId = params.get("edit");
   const editing = editId ? trip.settlements.find((s) => s.id === editId) : undefined;
@@ -339,5 +339,7 @@ function SettleForm({ trip }: { trip: TripDetail }) {
 }
 
 export function SettleUp() {
-  return <TripLoader back="/trips">{(trip) => <SettleForm key={trip.id} trip={trip} />}</TripLoader>;
+  const { pathname } = useLocation();
+  const back = pathname.startsWith("/direct/") ? "/friends" : "/trips";
+  return <TripLoader back={back}>{(trip) => <SettleForm key={trip.id} trip={trip} />}</TripLoader>;
 }

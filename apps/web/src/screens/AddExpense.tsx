@@ -26,13 +26,16 @@ import {
   type Expense,
   type OcrReceiptResult,
   type PinTag,
+  type ReceiptMetadata,
   type SplitMode,
   type TripDetail,
 } from "@hisab/contracts";
 import {
   amountToText,
+  canonicalFriendKey,
   exactSplitIsValid,
   formatMoney,
+  inferExpenseCategoryFromReceipt,
   minorDigits,
   parseAmount,
   parsePaymentAlertText,
@@ -47,22 +50,26 @@ import {
   CameraIcon,
   CaretRightIcon,
   CheckIcon,
+  ClockIcon,
+  CreditCardIcon,
   FileTextIcon,
   MapPinIcon,
   MinusIcon,
   PaperPlaneRightIcon,
+  PhoneIcon,
   PlusIcon,
   ReceiptIcon,
   ShareNetworkIcon,
   SparkleIcon,
   TrashIcon,
   UploadSimpleIcon,
+  UserIcon,
   UsersThreeIcon,
   XIcon,
 } from "@phosphor-icons/react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { Navigate, useNavigate, useParams, useSearchParams } from "react-router";
+import { Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { Avatar } from "../components/Avatar";
 import { Chip, Field, Segmented, inputBase, inputClass } from "../components/controls";
 import { CurrencyPicker } from "../components/CurrencyPicker";
@@ -177,7 +184,14 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
   const [editingCommentBody, setEditingCommentBody] = useState("");
   const name = useMemberName(trip);
   const members = trip.members.map((m) => m.id);
-  const backTo = params.get("returnTo") || `/trips/${trip.id}`;
+  const otherDirectMembers = trip.isDirect ? trip.members.filter((m) => m.id !== trip.myMemberId) : [];
+  const defaultDirectBack =
+    otherDirectMembers.length === 1 && otherDirectMembers[0]
+      ? `/friends/${encodeURIComponent(canonicalFriendKey(otherDirectMembers[0]))}`
+      : trip.isDirect
+        ? `/direct/${trip.id}`
+        : `/trips/${trip.id}`;
+  const backTo = params.get("returnTo") || (trip.isDirect ? defaultDirectBack : `/trips/${trip.id}`);
   const fileRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
 
@@ -201,6 +215,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
   );
   const [date, setDate] = useState(expense?.date ?? todayIso());
   const [receiptKey, setReceiptKey] = useState<string | null>(expense?.receiptKey ?? null);
+  const [receiptMeta, setReceiptMeta] = useState<ReceiptMetadata | null>(expense?.receiptMeta ?? null);
   const [pinTag, setPinTag] = useState<PinTag | null>(expense?.pinTag ?? null);
   const [fromKitty, setFromKitty] = useState<boolean>(Boolean(expense?.fromKitty));
   const [hiddenFromMember, setHiddenFromMember] = useState<string | null>(expense?.hiddenFromMember ?? null);
@@ -214,6 +229,8 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
   const [ocrUploading, setOcrUploading] = useState(false);
   const [ocrProgress, setOcrProgress] = useState<number>(0);
   const [ocrError, setOcrError] = useState<string | null>(null);
+  const [rawOcrText, setRawOcrText] = useState("");
+  const [showRawOcrText, setShowRawOcrText] = useState(false);
   const [cropFile, setCropFile] = useState<File | null>(null);
   const [pasteModalOpen, setPasteModalOpen] = useState(params.get("paste") === "1" || Boolean(sharedTextInit));
   const [pasteText, setPasteText] = useState(sharedTextInit);
@@ -275,6 +292,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
     setOcrUploading(true);
     setOcrProgress(0);
     setOcrError(null);
+    setShowRawOcrText(false);
     try {
       const compressedForVault = await compressReceiptForUpload(file);
       const [uploadRes, encodedImg, scanRes] = await Promise.all([
@@ -286,6 +304,8 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
       if (r2Key) setReceiptKey(r2Key);
 
       const rawText = scanRes.text.trim();
+      setRawOcrText(rawText);
+
       if (encodedImg || rawText || r2Key) {
         let parsed: OcrReceiptResult;
         try {
@@ -299,7 +319,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
           });
         } catch {
           parsed = rawText
-            ? parseReceiptText(rawText, currency)
+            ? { ...parseReceiptText(rawText, currency), extractionSource: "tesseract" }
             : {
                 merchant: "Store / Restaurant",
                 date: todayIso(),
@@ -309,19 +329,13 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
                 tipMinor: 0,
                 totalMinor: 0,
                 confidence: "low",
+                extractionSource: "tesseract",
               };
         }
 
-        if (parsed.items.length > 0) {
-          setOcrResult(parsed);
-          setOcrAssignments(Object.fromEntries(parsed.items.map((_item: unknown, i: number) => [i, new Set(members)])));
-          return;
-        }
-        if (rawText) {
-          setPasteText(rawText);
-          setPasteModalOpen(true);
-          return;
-        }
+        setOcrResult(parsed);
+        setOcrAssignments(Object.fromEntries(parsed.items.map((_item: unknown, i: number) => [i, new Set(members)])));
+        return;
       }
 
       setOcrError("Could not read text clearly from this image. Try better lighting or paste the bill text.");
@@ -366,6 +380,8 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
     } catch {
       parsed = parseReceiptText(pasteText, currency);
     }
+    setRawOcrText(pasteText);
+    setShowRawOcrText(false);
     setOcrResult(parsed);
     setOcrAssignments(Object.fromEntries(parsed.items.map((_item: unknown, i: number) => [i, new Set(members)])));
     setPasteModalOpen(false);
@@ -374,34 +390,66 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
 
   const applyOcrSplit = () => {
     if (!ocrResult) return;
+    const targetCurrency = ocrResult.currency || currency;
     const items = ocrResult.items.map((it, idx) => ({
       id: `item_${idx + 1}`,
       name: it.name,
       qty: it.qty ?? it.quantity ?? 1,
       quantity: it.qty ?? it.quantity ?? 1,
+      ...(it.unitPriceMinor ? { unitPriceMinor: it.unitPriceMinor } : {}),
       priceMinor: it.priceMinor,
     }));
-    const memberClaims = Object.fromEntries(
-      members.map((mId) => [mId, items.filter((_, idx) => (ocrAssignments[idx] ?? new Set(members)).has(mId)).map((it) => it.id)]),
-    );
-    const sharesMap = prorateReceiptTaxesAndTips(
-      items,
-      ocrResult.taxMinor,
-      ocrResult.tipMinor ?? 0,
-      memberClaims,
-      ocrResult.discountMinor ?? 0,
-    );
-    const memberTotals: Record<string, number> = Object.fromEntries(
-      members.map((mId) => [mId, sharesMap[mId]?.totalMinor ?? 0]),
-    );
-    const computedTotal = Object.values(memberTotals).reduce((sum, v) => sum + v, 0);
 
+    let appliedTotal = ocrResult.totalMinor;
+    if (items.length > 0) {
+      const memberClaims = Object.fromEntries(
+        members.map((mId) => [mId, items.filter((_, idx) => (ocrAssignments[idx] ?? new Set(members)).has(mId)).map((it) => it.id)]),
+      );
+      const sharesMap = prorateReceiptTaxesAndTips(
+        items,
+        ocrResult.taxMinor,
+        ocrResult.tipMinor ?? 0,
+        memberClaims,
+        ocrResult.discountMinor ?? 0,
+      );
+      const memberTotals: Record<string, number> = Object.fromEntries(
+        members.map((mId) => [mId, sharesMap[mId]?.totalMinor ?? 0]),
+      );
+      appliedTotal = Object.values(memberTotals).reduce((sum, v) => sum + v, 0);
+      setMode("exact");
+      setExact(Object.fromEntries(members.map((m) => [m, amountToText(memberTotals[m] ?? 0, targetCurrency)])));
+    } else {
+      appliedTotal = Math.max(0, ocrResult.totalMinor || (ocrResult.taxMinor + (ocrResult.tipMinor ?? 0) - (ocrResult.discountMinor ?? 0)));
+      setMode("equal");
+    }
+
+    const inferredCat = inferExpenseCategoryFromReceipt(ocrResult);
+    if (inferredCat !== "general") setCategory(inferredCat);
+    if (ocrResult.currency) setCurrency(targetCurrency);
     setDescription(ocrResult.merchant);
     setDate(ocrResult.date);
-    setAmountText(amountToText(computedTotal, currency));
-    setMode("exact");
-    setExact(Object.fromEntries(members.map((m) => [m, amountToText(memberTotals[m] ?? 0, currency)])));
+    setAmountText(appliedTotal > 0 ? amountToText(appliedTotal, targetCurrency) : "");
+    setReceiptMeta({
+      merchant: ocrResult.merchant || undefined,
+      address: ocrResult.address || undefined,
+      phone: ocrResult.phone || undefined,
+      invoiceNo: ocrResult.invoiceNo || undefined,
+      tableNo: ocrResult.tableNo || undefined,
+      customerName: ocrResult.customerName || undefined,
+      paymentMode: ocrResult.paymentMode || undefined,
+      gstin: ocrResult.gstin || undefined,
+      date: ocrResult.date || undefined,
+      time: ocrResult.time || undefined,
+      subtotalMinor: ocrResult.subtotalMinor ?? items.reduce((s, it) => s + it.priceMinor, 0),
+      taxBreakdown: ocrResult.taxBreakdown,
+      taxMinor: ocrResult.taxMinor,
+      tipMinor: ocrResult.tipMinor ?? 0,
+      discountMinor: ocrResult.discountMinor ?? 0,
+      totalMinor: appliedTotal,
+      items,
+    });
     setOcrResult(null);
+    setShowRawOcrText(false);
   };
 
   const submit = () =>
@@ -414,6 +462,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
         date,
         splitMode: mode,
         receiptKey,
+        receiptMeta,
         fromKitty,
         hiddenFromMember,
         pinTag,
@@ -652,6 +701,97 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
               </div>
             </div>
           )}
+
+          {receiptMeta && (
+            <div className="mt-3 rounded-[14px] border border-line bg-canvas/70 p-3 space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-1.5 font-bold text-ink">
+                  <ReceiptIcon size={15} weight="duotone" className="shrink-0 text-saffron-700" />
+                  <span className="truncate">{receiptMeta.merchant || t("ocr.billDetails")}</span>
+                  {receiptMeta.invoiceNo && (
+                    <span className="rounded bg-surface px-1.5 py-0.5 text-[10px] font-semibold text-muted">
+                      {receiptMeta.invoiceNo}
+                    </span>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const items = (receiptMeta.items ?? []).map((it, idx) => ({
+                        id: it.id ?? `item_${idx + 1}`,
+                        name: it.name,
+                        qty: it.qty ?? it.quantity ?? 1,
+                        quantity: it.qty ?? it.quantity ?? 1,
+                        unitPriceMinor: it.unitPriceMinor,
+                        priceMinor: it.priceMinor,
+                      }));
+                      setOcrResult({
+                        merchant: receiptMeta.merchant || description || "Store / Restaurant",
+                        address: receiptMeta.address,
+                        phone: receiptMeta.phone,
+                        invoiceNo: receiptMeta.invoiceNo,
+                        tableNo: receiptMeta.tableNo,
+                        customerName: receiptMeta.customerName,
+                        paymentMode: receiptMeta.paymentMode,
+                        gstin: receiptMeta.gstin,
+                        date: receiptMeta.date || date,
+                        time: receiptMeta.time,
+                        currency,
+                        items,
+                        subtotalMinor: receiptMeta.subtotalMinor,
+                        taxBreakdown: receiptMeta.taxBreakdown,
+                        taxMinor: receiptMeta.taxMinor ?? 0,
+                        tipMinor: receiptMeta.tipMinor ?? 0,
+                        discountMinor: receiptMeta.discountMinor ?? 0,
+                        totalMinor: receiptMeta.totalMinor ?? total,
+                        extractionSource: "gemini",
+                      });
+                      setOcrAssignments(Object.fromEntries(items.map((_, i) => [i, new Set(members)])));
+                    }}
+                    className="rounded-md border border-line bg-surface px-2.5 py-1 text-[11px] font-bold text-ink hover:border-ink/40"
+                  >
+                    {t("ocr.editItems")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReceiptMeta(null)}
+                    aria-label={t("common.delete")}
+                    className="inline-flex size-7 items-center justify-center rounded-md text-muted hover:bg-surface hover:text-owe-600"
+                  >
+                    <XIcon size={14} weight="bold" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted">
+                {receiptMeta.time && <span>{t("ocr.time")}: <strong className="text-ink">{receiptMeta.time}</strong></span>}
+                {receiptMeta.tableNo && <span>{t("ocr.tableNo")}: <strong className="text-ink">{receiptMeta.tableNo}</strong></span>}
+                {receiptMeta.customerName && <span>{t("ocr.customer")}: <strong className="text-ink">{receiptMeta.customerName}</strong></span>}
+                {receiptMeta.paymentMode && <span className="capitalize">{t("ocr.paymentMode")}: <strong className="text-ink">{receiptMeta.paymentMode}</strong></span>}
+                {receiptMeta.phone && <span>{t("ocr.phone")}: <strong className="text-ink">{receiptMeta.phone}</strong></span>}
+                {receiptMeta.gstin && <span>GSTIN: <strong className="text-ink">{receiptMeta.gstin}</strong></span>}
+              </div>
+
+              {receiptMeta.address && (
+                <p className="truncate text-[11px] text-muted">{receiptMeta.address}</p>
+              )}
+
+              {(receiptMeta.items?.length ?? 0) > 0 && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line pt-2 text-[11px] text-muted">
+                  <span><strong className="text-ink">{receiptMeta.items!.length}</strong> items</span>
+                  {receiptMeta.subtotalMinor ? <span>{t("ocr.subtotal")}: <strong className="num text-ink">{fmt(receiptMeta.subtotalMinor)}</strong></span> : null}
+                  {receiptMeta.taxBreakdown?.length ? (
+                    receiptMeta.taxBreakdown.map((tb, i) => (
+                      <span key={i}>{tb.label}: <strong className="num text-ink">{fmt(tb.amountMinor)}</strong></span>
+                    ))
+                  ) : receiptMeta.taxMinor ? (
+                    <span>{t("ocr.tax")}: <strong className="num text-ink">{fmt(receiptMeta.taxMinor)}</strong></span>
+                  ) : null}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         <p className="mb-2 mt-4 px-1 text-sm font-semibold text-muted">{t("expense.category")}</p>
@@ -678,21 +818,33 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
         </div>
 
         <div className="mt-4 grid grid-cols-2 gap-3">
-          <Field label={t("expense.group")} htmlFor="group">
-            <select
-              id="group"
-              value={trip.id}
-              disabled={Boolean(expense)}
-              onChange={(e) => navigate(`/trips/${e.target.value}/expenses/new`, { replace: true })}
-              className={cn(inputClass, "disabled:text-muted")}
-            >
-              {(trips.data ?? [trip]).map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.name}
-                </option>
-              ))}
-            </select>
-          </Field>
+          {trip.isDirect ? (
+            <div className="min-w-0">
+              <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-muted">{t("expense.splitWithLabel")}</span>
+              <div className="flex min-h-[42px] flex-col justify-center rounded-md border border-line bg-canvas px-3 py-1.5">
+                <span className="truncate text-sm font-bold text-ink">
+                  {otherDirectMembers.map((m) => m.name).join(", ") || trip.name}
+                </span>
+                <span className="truncate text-[10px] font-medium text-muted">{t("expense.noGroupNeeded")}</span>
+              </div>
+            </div>
+          ) : (
+            <Field label={t("expense.group")} htmlFor="group">
+              <select
+                id="group"
+                value={trip.id}
+                disabled={Boolean(expense)}
+                onChange={(e) => navigate(`/trips/${e.target.value}/expenses/new`, { replace: true })}
+                className={cn(inputClass, "disabled:text-muted")}
+              >
+                {[trip, ...(trips.data ?? []).filter((g) => g.id !== trip.id)].map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
           <Field label={t("expense.date")} htmlFor="date">
             <input id="date" type="date" required value={date} onChange={(e) => e.target.value && setDate(e.target.value)} className={inputClass} />
           </Field>
@@ -814,13 +966,15 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
 
       <div className="mb-2 mt-6 flex items-center justify-between px-1">
         <h2 className="font-bold">{t("expense.splitHow")}</h2>
-        <button
-          type="button"
-          onClick={() => setSavingPresetOpen((s) => !s)}
-          className="text-xs font-bold text-ink hover:underline"
-        >
-          + {t("phase5.presetSave")}
-        </button>
+        {(!trip.isDirect || members.length > 2) && (
+          <button
+            type="button"
+            onClick={() => setSavingPresetOpen((s) => !s)}
+            className="text-xs font-bold text-ink hover:underline"
+          >
+            + {t("phase5.presetSave")}
+          </button>
+        )}
       </div>
 
       {/* Squad Split Presets */}
@@ -1115,7 +1269,8 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
           const foodSubtotal = ocrResult.items.reduce((sum, it) => sum + it.priceMinor, 0);
           const discountMinor = ocrResult.discountMinor ?? 0;
           const computedTotal = Math.max(0, foodSubtotal + ocrResult.taxMinor + (ocrResult.tipMinor ?? 0) - discountMinor);
-          const isReconciled = ocrResult.totalMinor > 0 && Math.abs(computedTotal - ocrResult.totalMinor) <= 200;
+          const effectiveTotal = ocrResult.items.length > 0 ? computedTotal : (ocrResult.totalMinor || computedTotal);
+          const isReconciled = ocrResult.totalMinor > 0 && Math.abs(effectiveTotal - ocrResult.totalMinor) <= 200;
           const sourceLabel =
             ocrResult.extractionSource === "gemini"
               ? t("ocr.sourceGemini")
@@ -1125,12 +1280,12 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
 
           return (
             <div className="space-y-4">
-              {/* Section 1: Merchant, Address & Receipt Metadata */}
-              <div className="rounded-md border border-line bg-surface p-3.5 space-y-2.5">
+              {/* Section 1: Merchant, Address & Complete Bill Metadata */}
+              <div className="space-y-3 rounded-[14px] border border-line bg-surface p-3.5">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
-                      <span className="inline-flex items-center gap-1 rounded border border-line bg-canvas px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-muted">
+                      <span className="inline-flex items-center gap-1 rounded-full border border-saffron-400/30 bg-saffron-100/70 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-saffron-700">
                         <SparkleIcon size={11} weight="bold" />
                         {sourceLabel}
                       </span>
@@ -1146,69 +1301,124 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
                   <button
                     type="button"
                     onClick={() => setOcrResult(null)}
-                    className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted hover:bg-canvas hover:text-ink"
+                    aria-label={t("common.cancel")}
+                    className="-mr-1 -mt-1 inline-flex size-11 shrink-0 items-center justify-center rounded-[12px] text-muted hover:bg-canvas hover:text-ink"
                   >
                     <XIcon size={18} weight="bold" />
                   </button>
                 </div>
 
-                {(ocrResult.address !== undefined || ocrResult.invoiceNo || ocrResult.tableNo || ocrResult.paymentMode) && (
-                  <div className="space-y-2 border-t border-line pt-2.5">
-                    <div className="flex items-center gap-1.5 text-xs text-muted">
-                      <MapPinIcon size={14} className="shrink-0 text-muted" />
-                      <input
-                        value={ocrResult.address ?? ""}
-                        onChange={(e) => setOcrResult({ ...ocrResult, address: e.target.value || undefined })}
-                        placeholder={t("ocr.addressPlaceholder")}
-                        className="w-full bg-transparent text-xs text-muted placeholder:text-muted/60 focus:text-ink focus:outline-none"
-                      />
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <div className="space-y-2 border-t border-line pt-2.5">
+                  <div className="flex items-center gap-1.5 text-xs text-muted">
+                    <MapPinIcon size={14} className="shrink-0 text-muted" />
+                    <input
+                      value={ocrResult.address ?? ""}
+                      onChange={(e) => setOcrResult({ ...ocrResult, address: e.target.value || undefined })}
+                      placeholder={t("ocr.addressPlaceholder")}
+                      className="w-full bg-transparent text-xs text-muted placeholder:text-muted/60 focus:text-ink focus:outline-none"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1.5 text-xs text-muted">
+                    <PhoneIcon size={14} className="shrink-0 text-muted" />
+                    <input
+                      value={ocrResult.phone ?? ""}
+                      onChange={(e) => setOcrResult({ ...ocrResult, phone: e.target.value || undefined })}
+                      placeholder={t("ocr.phonePlaceholder")}
+                      className="w-full bg-transparent text-xs text-muted placeholder:text-muted/60 focus:text-ink focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5 pt-1 text-[11px]">
+                    <label className="flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-2 py-1.5">
+                      <span className="shrink-0 text-muted">{t("expense.date")}</span>
                       <input
                         type="date"
                         value={ocrResult.date}
                         onChange={(e) => setOcrResult({ ...ocrResult, date: e.target.value })}
-                        className="rounded border border-line bg-canvas px-2 py-0.5 font-semibold text-ink focus:outline-none"
+                        className="min-w-0 flex-1 bg-transparent font-semibold text-ink focus:outline-none"
                       />
-                      {ocrResult.invoiceNo && (
-                        <span className="rounded border border-line bg-canvas px-2 py-0.5 font-medium text-muted">
-                          {t("ocr.invoiceNo")}: <strong className="text-ink">{ocrResult.invoiceNo}</strong>
-                        </span>
-                      )}
-                      {ocrResult.tableNo && (
-                        <span className="rounded border border-line bg-canvas px-2 py-0.5 font-medium text-muted">
-                          {t("ocr.tableNo")}: <strong className="text-ink">{ocrResult.tableNo}</strong>
-                        </span>
-                      )}
-                      {ocrResult.paymentMode && (
-                        <span className="rounded border border-line bg-canvas px-2 py-0.5 font-medium text-muted capitalize">
-                          {t("ocr.paymentMode")}: <strong className="text-ink">{ocrResult.paymentMode}</strong>
-                        </span>
-                      )}
-                    </div>
+                    </label>
+                    <label className="flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-2 py-1.5">
+                      <ClockIcon size={13} className="shrink-0 text-muted" />
+                      <input
+                        value={ocrResult.time ?? ""}
+                        onChange={(e) => setOcrResult({ ...ocrResult, time: e.target.value || undefined })}
+                        placeholder={t("ocr.time")}
+                        className="min-w-0 flex-1 bg-transparent font-semibold text-ink placeholder:text-muted/60 focus:outline-none"
+                      />
+                    </label>
+                    <label className="flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-2 py-1.5">
+                      <ReceiptIcon size={13} className="shrink-0 text-muted" />
+                      <input
+                        value={ocrResult.invoiceNo ?? ""}
+                        onChange={(e) => setOcrResult({ ...ocrResult, invoiceNo: e.target.value || undefined })}
+                        placeholder={t("ocr.invoicePlaceholder")}
+                        className="min-w-0 flex-1 bg-transparent font-semibold text-ink placeholder:text-muted/60 focus:outline-none"
+                      />
+                    </label>
+                    <label className="flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-2 py-1.5">
+                      <span className="shrink-0 text-muted">{t("ocr.tableNo")}</span>
+                      <input
+                        value={ocrResult.tableNo ?? ""}
+                        onChange={(e) => setOcrResult({ ...ocrResult, tableNo: e.target.value || undefined })}
+                        placeholder={t("ocr.tablePlaceholder")}
+                        className="min-w-0 flex-1 bg-transparent font-semibold text-ink placeholder:text-muted/60 focus:outline-none"
+                      />
+                    </label>
+                    <label className="flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-2 py-1.5">
+                      <UserIcon size={13} className="shrink-0 text-muted" />
+                      <input
+                        value={ocrResult.customerName ?? ""}
+                        onChange={(e) => setOcrResult({ ...ocrResult, customerName: e.target.value || undefined })}
+                        placeholder={t("ocr.customerPlaceholder")}
+                        className="min-w-0 flex-1 bg-transparent font-semibold text-ink placeholder:text-muted/60 focus:outline-none"
+                      />
+                    </label>
+                    <label className="flex items-center gap-1.5 rounded-lg border border-line bg-canvas px-2 py-1.5">
+                      <CreditCardIcon size={13} className="shrink-0 text-muted" />
+                      <input
+                        value={ocrResult.paymentMode ?? ""}
+                        onChange={(e) => setOcrResult({ ...ocrResult, paymentMode: e.target.value || undefined })}
+                        placeholder={t("ocr.paymentPlaceholder")}
+                        className="min-w-0 flex-1 bg-transparent font-semibold capitalize text-ink placeholder:text-muted/60 focus:outline-none"
+                      />
+                    </label>
                   </div>
-                )}
 
-                {!ocrResult.address && !ocrResult.invoiceNo && !ocrResult.tableNo && !ocrResult.paymentMode && (
-                  <div className="flex items-center gap-2 border-t border-line pt-2 text-xs">
-                    <input
-                      type="date"
-                      value={ocrResult.date}
-                      onChange={(e) => setOcrResult({ ...ocrResult, date: e.target.value })}
-                      className="rounded border border-line bg-canvas px-2 py-0.5 font-semibold text-ink focus:outline-none"
-                    />
-                  </div>
-                )}
+                  {ocrResult.gstin && (
+                    <p className="text-[11px] font-medium text-muted">
+                      GSTIN: <strong className="text-ink">{ocrResult.gstin}</strong>
+                    </p>
+                  )}
+                </div>
               </div>
 
               {/* Section 2: Ordered Items & Member Splitting */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between px-1">
                   <span className="text-xs font-bold uppercase tracking-wider text-muted">{t("ocr.itemsSection")}</span>
-                  <span className="text-[11px] text-muted">{t("ocr.editHelp")}</span>
+                  <div className="flex items-center gap-2">
+                    {ocrResult.items.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOcrAssignments(Object.fromEntries(ocrResult.items.map((_, i) => [i, new Set(members)])))
+                        }
+                        className="text-[11px] font-bold text-saffron-700 hover:underline"
+                      >
+                        {t("ocr.splitAll")}
+                      </button>
+                    )}
+                    <span className="text-[11px] text-muted">{t("ocr.editHelp")}</span>
+                  </div>
                 </div>
 
                 <Card className="divide-y divide-line overflow-hidden shadow-sm">
+                  {ocrResult.items.length === 0 && (
+                    <div className="px-3.5 py-3 text-xs text-muted">
+                      {t("ocr.noItemsFallback")}
+                    </div>
+                  )}
                   {ocrResult.items.map((item, idx) => {
                     const assigned = ocrAssignments[idx] ?? new Set(members);
                     const qty = Math.max(1, item.qty ?? item.quantity ?? 1);
@@ -1282,7 +1492,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
                                 const next = ocrResult.items.filter((_, i) => i !== idx);
                                 setOcrResult({ ...ocrResult, items: next });
                               }}
-                              className="inline-flex size-7 items-center justify-center rounded text-muted hover:text-owe-600"
+                              className="inline-flex size-8 items-center justify-center rounded text-muted hover:text-owe-600"
                               aria-label={t("ocr.deleteItem")}
                             >
                               <TrashIcon size={14} weight="bold" />
@@ -1305,7 +1515,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
                                   setOcrAssignments((prev) => ({ ...prev, [idx]: next }));
                                 }}
                                 className={cn(
-                                  "flex items-center gap-1 rounded-md px-2 py-1 text-xs font-bold transition",
+                                  "flex min-h-8 items-center gap-1 rounded-md px-2 py-1 text-xs font-bold transition",
                                   active
                                     ? "bg-ink text-canvas shadow-sm"
                                     : "border border-line bg-surface text-muted hover:border-ink/40",
@@ -1328,7 +1538,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
                       setOcrResult({ ...ocrResult, items: [...ocrResult.items, newItem] });
                       setOcrAssignments((prev) => ({ ...prev, [ocrResult.items.length]: new Set(members) }));
                     }}
-                    className="flex w-full items-center justify-center gap-1.5 border-t border-line py-2.5 text-xs font-bold text-ink hover:bg-canvas/60"
+                    className="flex min-h-11 w-full items-center justify-center gap-1.5 border-t border-line py-2.5 text-xs font-bold text-ink hover:bg-canvas/60"
                   >
                     <PlusIcon size={14} weight="bold" />
                     {t("ocr.addItem")}
@@ -1337,12 +1547,21 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
               </div>
 
               {/* Section 3: Bill Breakdown & Math Verification */}
-              <div className="space-y-2 rounded-md border border-line bg-surface p-3.5 text-xs">
+              <div className="space-y-2 rounded-[14px] border border-line bg-surface p-3.5 text-xs">
                 <p className="text-[11px] font-bold uppercase tracking-wider text-muted">{t("ocr.summarySection")}</p>
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-muted">{t("ocr.subtotal")}</span>
-                  <span className="num font-bold text-ink">{fmt(foodSubtotal)}</span>
+                  <span className="num font-bold text-ink">{fmt(ocrResult.items.length > 0 ? foodSubtotal : (ocrResult.subtotalMinor ?? 0))}</span>
                 </div>
+                {ocrResult.taxBreakdown && ocrResult.taxBreakdown.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    {ocrResult.taxBreakdown.map((tb, idx) => (
+                      <span key={idx} className="rounded-md border border-line bg-canvas px-2 py-0.5 text-[11px] font-medium text-muted">
+                        {tb.label}: <strong className="num text-ink">{fmt(tb.amountMinor)}</strong>
+                      </span>
+                    ))}
+                  </div>
+                )}
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-muted">{t("ocr.tax")}</span>
                   <div className="flex items-center gap-1">
@@ -1367,24 +1586,22 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
                     />
                   </div>
                 </div>
-                {discountMinor > 0 && (
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-muted">{t("ocr.discount")}</span>
-                    <div className="flex items-center gap-1">
-                      <span className="text-muted">-{currency}</span>
-                      <MinorPriceInput
-                        valueMinor={discountMinor}
-                        currency={currency}
-                        onChangeMinor={(nextMinor) => setOcrResult({ ...ocrResult, discountMinor: nextMinor })}
-                        className="num w-20 rounded border border-line bg-canvas px-1.5 py-0.5 text-right font-bold text-ink focus:outline-none"
-                      />
-                    </div>
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-muted">{t("ocr.discount")}</span>
+                  <div className="flex items-center gap-1">
+                    <span className="text-muted">-{currency}</span>
+                    <MinorPriceInput
+                      valueMinor={discountMinor}
+                      currency={currency}
+                      onChangeMinor={(nextMinor) => setOcrResult({ ...ocrResult, discountMinor: nextMinor })}
+                      className="num w-20 rounded border border-line bg-canvas px-1.5 py-0.5 text-right font-bold text-ink focus:outline-none"
+                    />
                   </div>
-                )}
+                </div>
 
                 <div className="flex items-center justify-between border-t border-line pt-2 text-sm font-bold">
                   <span>{t("ocr.grandTotal")}</span>
-                  <span className="num text-base font-extrabold text-ink">{fmt(computedTotal)}</span>
+                  <span className="num text-base font-extrabold text-ink">{fmt(effectiveTotal)}</span>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -1396,7 +1613,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
                   ) : (
                     <div className="inline-flex items-center gap-1 rounded border border-saffron-400/30 bg-saffron-100 px-2.5 py-0.5 text-[11px] font-bold text-saffron-700">
                       <span>•</span>
-                      {t("ocr.mismatch")}: {fmt(Math.abs(computedTotal - ocrResult.totalMinor))}
+                      {t("ocr.mismatch")}: {fmt(Math.abs(effectiveTotal - ocrResult.totalMinor))}
                     </div>
                   )}
                   {ocrResult.totalMinor > 0 && (
@@ -1407,10 +1624,48 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
                 </div>
               </div>
 
+              {rawOcrText && (
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setShowRawOcrText((v) => !v)}
+                    className="text-[11px] font-semibold text-muted underline hover:text-ink"
+                  >
+                    {t("ocr.rawTextToggle")}
+                  </button>
+                  {showRawOcrText && (
+                    <div className="mt-2 space-y-2">
+                      <textarea
+                        rows={5}
+                        value={rawOcrText}
+                        onChange={(e) => setRawOcrText(e.target.value)}
+                        className={cn(inputClass, "font-mono text-[11px] leading-relaxed")}
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          let reparsed: OcrReceiptResult;
+                          try {
+                            reparsed = await ocr.mutateAsync({ text: rawOcrText, currency, source: "regex" });
+                          } catch {
+                            reparsed = parseReceiptText(rawOcrText, currency);
+                          }
+                          setOcrResult(reparsed);
+                          setOcrAssignments(Object.fromEntries(reparsed.items.map((_, i) => [i, new Set(members)])));
+                        }}
+                        className="rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink hover:border-ink/40"
+                      >
+                        {t("ocr.parseText")}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="space-y-2">
                 <PrimaryButton onClick={applyOcrSplit}>
                   <CheckIcon size={18} weight="bold" />
-                  {t("ocr.applySplit")} ({fmt(computedTotal)})
+                  {t("ocr.applySplit")} ({fmt(effectiveTotal)})
                 </PrimaryButton>
                 <button
                   type="button"
@@ -1441,7 +1696,7 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
                       },
                     );
                   }}
-                  className="flex w-full items-center justify-center gap-1.5 rounded-md border border-line bg-surface py-2.5 text-xs font-bold text-ink hover:border-ink/40"
+                  className="flex min-h-11 w-full items-center justify-center gap-1.5 rounded-[14px] border border-line bg-surface py-2.5 text-xs font-bold text-ink hover:border-ink/40 disabled:opacity-40"
                 >
                   <ShareNetworkIcon size={15} weight="bold" />
                   {t("finalSpec.claim.shareToClaim")}
@@ -1497,11 +1752,13 @@ function ExpenseForm({ trip, expense }: { trip: TripDetail; expense?: Expense })
 
 export function ExpenseScreen() {
   const { expenseId } = useParams();
+  const { pathname } = useLocation();
+  const back = pathname.startsWith("/direct/") ? "/friends" : "/trips";
   return (
-    <TripLoader back="/trips">
+    <TripLoader back={back}>
       {(trip) => {
         const expense = expenseId ? trip.expenses.find((e) => e.id === expenseId) : undefined;
-        if (expenseId && !expense) return <Navigate to={`/trips/${trip.id}`} replace />;
+        if (expenseId && !expense) return <Navigate to={trip.isDirect ? `/direct/${trip.id}` : `/trips/${trip.id}`} replace />;
         return <ExpenseForm key={`${trip.id}:${expenseId ?? "new"}`} trip={trip} expense={expense} />;
       }}
     </TripLoader>
@@ -1568,7 +1825,7 @@ export function NewExpenseRedirect() {
         currency: params.get("cur") || me.currency,
       })
       .then((res) => {
-        navigate(`/trips/${res.tripId}/expenses/new${suffix}`, { replace: true });
+        navigate(`/direct/${res.tripId}/expenses/new${suffix}`, { replace: true });
       })
       .catch(() => {
         autoLaunchedRef.current = false;
@@ -1587,7 +1844,9 @@ export function NewExpenseRedirect() {
   // Merge known friends from FriendLedgers + FriendSuggestions without duplicates
   const mergedSuggestions: Array<{ key: string; userId: string | null; friendKey?: string; name: string; email: string | null; avatar: string | null }> = [];
   const seenKeys = new Set<string>();
+  const myEmailLower = me.email?.trim().toLowerCase() ?? null;
   for (const fl of ledgersQuery.data ?? []) {
+    if (fl.userId === me.id || (myEmailLower && fl.email?.trim().toLowerCase() === myEmailLower)) continue;
     const dedup = (fl.userId ? `u:${fl.userId}` : fl.email?.toLowerCase() ?? fl.name.toLowerCase());
     if (seenKeys.has(dedup)) continue;
     seenKeys.add(dedup);
@@ -1601,6 +1860,7 @@ export function NewExpenseRedirect() {
     });
   }
   for (const s of friendsQuery.data ?? []) {
+    if (s.userId === me.id || (myEmailLower && s.email?.trim().toLowerCase() === myEmailLower)) continue;
     const dedup = (s.userId ? `u:${s.userId}` : s.email?.toLowerCase() ?? s.name.toLowerCase());
     if (seenKeys.has(dedup)) continue;
     seenKeys.add(dedup);
@@ -1666,7 +1926,7 @@ export function NewExpenseRedirect() {
         })),
         currency,
       });
-      navigate(`/trips/${res.tripId}/expenses/new${suffix}`, { replace: true });
+      navigate(`/direct/${res.tripId}/expenses/new${suffix}`, { replace: true });
     } finally {
       setIsCreating(false);
     }
@@ -1764,29 +2024,41 @@ export function NewExpenseRedirect() {
           )}
           <Card className="divide-y divide-line p-4 space-y-3">
             {friends.map((f) => (
-              <div key={f.id} className="grid grid-cols-2 gap-2 pt-2 first:pt-0">
-                <input
-                  required
-                  placeholder={t("trips.personName")}
-                  value={f.name}
-                  onChange={(e) =>
-                    setFriends((p) =>
-                      p.map((x) => (x.id === f.id ? { ...x, name: e.target.value, userId: null, friendKey: undefined } : x)),
-                    )
-                  }
-                  className={inputClass}
-                />
-                <input
-                  type="email"
-                  placeholder={t("trips.personEmail")}
-                  value={f.email}
-                  onChange={(e) =>
-                    setFriends((p) =>
-                      p.map((x) => (x.id === f.id ? { ...x, email: e.target.value, userId: null } : x)),
-                    )
-                  }
-                  className={inputClass}
-                />
+              <div key={f.id} className="flex items-center gap-2 pt-2 first:pt-0">
+                <div className="grid flex-1 grid-cols-2 gap-2">
+                  <input
+                    required
+                    placeholder={t("trips.personName")}
+                    value={f.name}
+                    onChange={(e) =>
+                      setFriends((p) =>
+                        p.map((x) => (x.id === f.id ? { ...x, name: e.target.value, userId: null, friendKey: undefined } : x)),
+                      )
+                    }
+                    className={inputClass}
+                  />
+                  <input
+                    type="email"
+                    placeholder={t("trips.personEmail")}
+                    value={f.email}
+                    onChange={(e) =>
+                      setFriends((p) =>
+                        p.map((x) => (x.id === f.id ? { ...x, email: e.target.value, userId: null } : x)),
+                      )
+                    }
+                    className={inputClass}
+                  />
+                </div>
+                {friends.length > 1 && (
+                  <button
+                    type="button"
+                    aria-label={t("receipt.remove")}
+                    onClick={() => setFriends((p) => p.filter((x) => x.id !== f.id))}
+                    className="inline-flex size-9 shrink-0 items-center justify-center rounded-md text-muted hover:bg-canvas hover:text-ink"
+                  >
+                    <XIcon size={16} />
+                  </button>
+                )}
               </div>
             ))}
             <button type="button" onClick={() => setFriends((p) => [...p, { id: String(Date.now()), name: "", email: "" }])} className="pt-2 text-xs font-bold text-ink">

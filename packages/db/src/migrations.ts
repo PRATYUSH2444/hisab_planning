@@ -40,5 +40,10 @@ export const MIGRATIONS: readonly MigrationEntry[] = [
     "id": "0007_category_budgets_and_fx_settle",
     "checksum": "06a7a5bbb0f66d2c7b753460a9ca708da30feeb4142599172102d4dcd964ac13",
     "sql": "-- Category Monthly Budgets & Structured FX Settlement / Repayment Metadata (Migration 0007)\nALTER TABLE users\n  ADD COLUMN IF NOT EXISTS category_budgets JSONB NOT NULL DEFAULT '{}'::jsonb;\n\nALTER TABLE settlements\n  ADD COLUMN IF NOT EXISTS paid_currency TEXT,\n  ADD COLUMN IF NOT EXISTS paid_amount BIGINT,\n  ADD COLUMN IF NOT EXISTS fx_rate DOUBLE PRECISION;\n\nALTER TABLE loan_repayments\n  ADD COLUMN IF NOT EXISTS paid_currency TEXT,\n  ADD COLUMN IF NOT EXISTS paid_amount BIGINT,\n  ADD COLUMN IF NOT EXISTS fx_rate DOUBLE PRECISION;\n"
+  },
+  {
+    "id": "0008_expense_receipt_meta",
+    "checksum": "b1d8211cf190690129cd76edb6bc3988e53fb02d90694564295b99635a38a220",
+    "sql": "-- Store optional structured receipt metadata alongside scanned/parsed expenses (Migration 0008)\nALTER TABLE expenses\n  ADD COLUMN IF NOT EXISTS receipt_meta JSONB;\n"
   }
 ];

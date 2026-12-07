@@ -197,6 +197,60 @@ describe("Hisab Microservices E2E", () => {
     expect(thermalOcrRes.body.items.length).toBe(5);
     expect(thermalOcrRes.body.totalMinor).toBe(113900);
 
+    // Blueleaf Bistro digital receipt + receiptMeta persistence on expense
+    const blueleafRes = await A("POST", "/ai/ocr-receipt", {
+      text: `Blueleaf Bistro\n101 Riverfront Lane, Chennai,\nTamil Nadu 793531\nCONTACT NO: 6442410514\nDate: Time: 15:46 Table: 13\n21/12/2025\nRECEIPT NO\n-\nINV-2026-6016\nCUSTOMER - Aarav Singh\nPAYMENT\nMODE -\ncash\n2 x Masala Dosa ₹538.00\n3 x Veg Biryani ₹747.00\n1 x Paneer Butter ₹295.00\nMasala\n2 x Veg Biryani ₹790.00\n2 x Hakka Noodles ₹878.00\n1 x Butter Naan ₹399.00\nSUBTOTAL: ₹3,647.00\nCGST (9%): ₹328.23\nSGST (9%): ₹328.23\nTOTAL: ₹4,303.46`,
+      currency: "INR",
+      source: "tesseract",
+    });
+    expect(blueleafRes.status).toBe(200);
+    expect(blueleafRes.body.merchant).toBe("Blueleaf Bistro");
+    expect(blueleafRes.body.phone).toBe("6442410514");
+    expect(blueleafRes.body.invoiceNo).toBe("INV-2026-6016");
+    expect(blueleafRes.body.tableNo).toBe("13");
+    expect(blueleafRes.body.customerName).toBe("Aarav Singh");
+    expect(blueleafRes.body.paymentMode).toBe("cash");
+    expect(blueleafRes.body.time).toBe("15:46");
+    expect(blueleafRes.body.items.length).toBe(6);
+    expect(blueleafRes.body.taxMinor).toBe(65646);
+    expect(blueleafRes.body.totalMinor).toBe(430346);
+
+    const expWithMeta = await A("POST", `/trips/${tid}/expenses`, {
+      description: blueleafRes.body.merchant,
+      category: "food",
+      currency: "INR",
+      amount: blueleafRes.body.totalMinor,
+      date: blueleafRes.body.date,
+      splitMode: "equal",
+      receiptMeta: {
+        merchant: blueleafRes.body.merchant,
+        address: blueleafRes.body.address,
+        phone: blueleafRes.body.phone,
+        invoiceNo: blueleafRes.body.invoiceNo,
+        tableNo: blueleafRes.body.tableNo,
+        customerName: blueleafRes.body.customerName,
+        paymentMode: blueleafRes.body.paymentMode,
+        date: blueleafRes.body.date,
+        time: blueleafRes.body.time,
+        subtotalMinor: blueleafRes.body.subtotalMinor,
+        taxBreakdown: blueleafRes.body.taxBreakdown,
+        taxMinor: blueleafRes.body.taxMinor,
+        totalMinor: blueleafRes.body.totalMinor,
+        items: blueleafRes.body.items,
+      },
+      shares: [
+        { memberId: mA, paid: 430346, owed: 215173 },
+        { memberId: mB, paid: 0, owed: 215173 },
+      ],
+    });
+    expect(expWithMeta.status).toBe(201);
+    const tripWithMeta = await A("GET", `/trips/${tid}`);
+    const storedMetaExp = tripWithMeta.body.expenses.find((e: any) => e.id === expWithMeta.body.id);
+    expect(storedMetaExp.receiptMeta.invoiceNo).toBe("INV-2026-6016");
+    expect(storedMetaExp.receiptMeta.customerName).toBe("Aarav Singh");
+    expect(storedMetaExp.receiptMeta.items).toHaveLength(6);
+    expect((await A("DELETE", `/expenses/${expWithMeta.body.id}`)).status).toBe(200);
+
     // Soft delete + 1-tap Revert
     expect((await A("DELETE", `/expenses/${exp.body.id}`)).status).toBe(200);
     const act = await A("GET", "/activity");

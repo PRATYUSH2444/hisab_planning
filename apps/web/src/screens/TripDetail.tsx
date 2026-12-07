@@ -97,7 +97,7 @@ function ExpenseRow({ e, trip }: { e: Expense; trip: Trip }) {
 
   return (
     <li>
-      <Link to={`/trips/${trip.id}/expenses/${e.id}`} className="flex items-center gap-3 px-4 py-3.5 transition hover:bg-canvas/70">
+      <Link to={`${trip.isDirect ? "/direct" : "/trips"}/${trip.id}/expenses/${e.id}`} className="flex items-center gap-3 px-4 py-3.5 transition hover:bg-canvas/70">
         <DateStack iso={e.date} />
         <CategoryIcon category={e.category} />
         <span className="min-w-0 flex-1">
@@ -181,7 +181,7 @@ function PaymentRow({ p, trip }: { p: Settlement; trip: Trip }) {
       )}
       <Money minor={p.amount} currency={p.currency} className="text-sm font-semibold text-muted" />
       <Link
-        to={`/trips/${trip.id}/settle?edit=${p.id}`}
+        to={`${trip.isDirect ? "/direct" : "/trips"}/${trip.id}/settle?edit=${p.id}`}
         aria-label={t("trips.editPayment")}
         className="inline-flex size-9 shrink-0 items-center justify-center rounded-md text-muted hover:bg-canvas hover:text-ink"
       >
@@ -487,9 +487,10 @@ function TripView({ trip }: { trip: Trip }) {
   const totalRaw = currencies.reduce((n, c) => n + ledger.rawCount[c]!, 0);
   const mine = Object.entries(ledger.mine);
   const myOwe = currencies.flatMap((c) => ledger.transfers[c] ?? []).find((tr) => tr.from === trip.myMemberId);
+  const tripBase = trip.isDirect ? `/direct/${trip.id}` : `/trips/${trip.id}`;
   const settleUrl = myOwe
-    ? `/trips/${trip.id}/settle?from=${myOwe.from}&to=${myOwe.to}&amount=${myOwe.amount}&currency=${trip.currency}`
-    : `/trips/${trip.id}/settle`;
+    ? `${tripBase}/settle?from=${myOwe.from}&to=${myOwe.to}&amount=${myOwe.amount}&currency=${trip.currency}`
+    : `${tripBase}/settle`;
 
   const sendAi = (e: FormEvent) => {
     e.preventDefault();
@@ -521,58 +522,70 @@ function TripView({ trip }: { trip: Trip }) {
           <div className="flex items-center justify-between gap-2">
             <h1 className="truncate text-2xl font-extrabold tracking-tight">{trip.name}</h1>
             <div className="flex shrink-0 items-center gap-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setEgName(trip.name);
-                  setEgType(trip.type);
-                  setEgCurrency(trip.currency);
-                  setEgDestination(trip.destination ?? "");
-                  setEditGroupOpen(true);
-                }}
-                className="inline-flex size-9 items-center justify-center rounded-md text-muted hover:bg-canvas hover:text-ink"
-                aria-label={t("trips.editName")}
-              >
-                <PencilSimpleIcon size={17} />
-              </button>
+              {!trip.isDirect && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEgName(trip.name);
+                    setEgType(trip.type);
+                    setEgCurrency(trip.currency);
+                    setEgDestination(trip.destination ?? "");
+                    setEditGroupOpen(true);
+                  }}
+                  className="inline-flex size-9 items-center justify-center rounded-md text-muted hover:bg-canvas hover:text-ink"
+                  aria-label={t("trips.editName")}
+                >
+                  <PencilSimpleIcon size={17} />
+                </button>
+              )}
               <button type="button" onClick={() => setConfirmDeleteTrip(true)} className="inline-flex size-9 items-center justify-center rounded-md text-muted hover:bg-owe-50 hover:text-owe-600">
                 <TrashIcon size={18} />
               </button>
             </div>
           </div>
           <p className="text-sm text-muted">
-            {t(`trips.types.${trip.type}`)} · {t("common.members", { count: trip.members.length })} · {trip.currency}
-            {trip.destination && ` · ${trip.destination}`}
+            {trip.isDirect
+              ? `${t("expense.noGroupNeeded")} · ${trip.currency}`
+              : (
+                <>
+                  {t(`trips.types.${trip.type}`)} · {t("common.members", { count: trip.members.length })} · {trip.currency}
+                  {trip.destination && ` · ${trip.destination}`}
+                </>
+              )}
           </p>
           {formatDateRange(trip.startDate, trip.endDate, i18n.language) && (
             <p className="mt-0.5 text-xs font-semibold text-ink">{formatDateRange(trip.startDate, trip.endDate, i18n.language)}</p>
           )}
           <div className="mt-2.5 flex flex-wrap items-center gap-2">
             <AvatarStack people={trip.members} />
-            <button type="button" onClick={() => setPeopleOpen(true)} className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink hover:border-ink/40">
-              <UserPlusIcon size={14} weight="bold" />
-              {t("trips.invite")}
-            </button>
-              <a
-                href={buildWhatsAppShareUrl(`${t("trips.shareText", { group: trip.name })}: ${inviteLink}`)}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 rounded-md bg-[#25D366] px-2.5 py-1.5 text-xs font-bold text-zinc-950"
-              >
-                {t("trips.whatsappBtn")}
-              </a>
-            <button
-              type="button"
-              onClick={() => ("share" in navigator ? void navigator.share({ text: t("trips.shareText", { group: trip.name }), url: inviteLink }).catch(() => undefined) : handleCopy())}
-              className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink hover:border-ink/40"
-            >
-              <ShareNetworkIcon size={14} weight="bold" />
-              {t("trips.share")}
-            </button>
-            <button type="button" onClick={handleCopy} className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs font-bold text-muted hover:text-ink">
-              {copied ? <CheckIcon size={14} weight="bold" className="text-owed-700" /> : <CopyIcon size={14} weight="bold" />}
-              {copied ? t("trips.copied") : t("trips.copyLink")}
-            </button>
+            {!trip.isDirect && (
+              <>
+                <button type="button" onClick={() => setPeopleOpen(true)} className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink hover:border-ink/40">
+                  <UserPlusIcon size={14} weight="bold" />
+                  {t("trips.invite")}
+                </button>
+                  <a
+                    href={buildWhatsAppShareUrl(`${t("trips.shareText", { group: trip.name })}: ${inviteLink}`)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 rounded-md bg-[#25D366] px-2.5 py-1.5 text-xs font-bold text-zinc-950"
+                  >
+                    {t("trips.whatsappBtn")}
+                  </a>
+                <button
+                  type="button"
+                  onClick={() => ("share" in navigator ? void navigator.share({ text: t("trips.shareText", { group: trip.name }), url: inviteLink }).catch(() => undefined) : handleCopy())}
+                  className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-3 py-1.5 text-xs font-bold text-ink hover:border-ink/40"
+                >
+                  <ShareNetworkIcon size={14} weight="bold" />
+                  {t("trips.share")}
+                </button>
+                <button type="button" onClick={handleCopy} className="inline-flex items-center gap-1 rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs font-bold text-muted hover:text-ink">
+                  {copied ? <CheckIcon size={14} weight="bold" className="text-owed-700" /> : <CopyIcon size={14} weight="bold" />}
+                  {copied ? t("trips.copied") : t("trips.copyLink")}
+                </button>
+              </>
+            )}
           </div>
         </div>
       </div>
@@ -623,48 +636,50 @@ function TripView({ trip }: { trip: Trip }) {
       </Card>
 
       {/* Lightweight Desi-English Flat & Squad Quick Strip */}
-      <div className="mt-3 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] print:hidden">
-        <button
-          type="button"
-          onClick={() => setToolMode("kitty")}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-2 text-xs font-bold text-ink hover:border-ink"
-        >
-          <PiggyBankIcon size={15} weight="duotone" className="text-saffron-400" />
-          {t("phase5.chipGullak")}
-        </button>
-        <button
-          type="button"
-          onClick={() => setToolMode("recurring")}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-2 text-xs font-bold text-ink hover:border-ink"
-        >
-          <CalendarCheckIcon size={15} weight="duotone" className="text-saffron-400" />
-          {t("phase5.chipFlatBills")}
-        </button>
-        <button
-          type="button"
-          onClick={() => setToolMode("turns")}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-2 text-xs font-bold text-ink hover:border-ink"
-        >
-          <ArrowsClockwiseIcon size={15} weight="duotone" className="text-saffron-400" />
-          {t("phase5.chipBaari")}
-        </button>
-        <button
-          type="button"
-          onClick={() => setToolMode("wrapup")}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-2 text-xs font-bold text-ink hover:border-ink"
-        >
-          <ShareNetworkIcon size={15} weight="duotone" />
-          {t("phase5.wrapupTitle")}
-        </button>
-        <button
-          type="button"
-          onClick={() => setToolMode("vault")}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-2 text-xs font-bold text-ink hover:border-ink"
-        >
-          <VaultIcon size={15} weight="duotone" />
-          {t("phase5.chipVault")}
-        </button>
-      </div>
+      {!trip.isDirect && (
+        <div className="mt-3 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] print:hidden">
+          <button
+            type="button"
+            onClick={() => setToolMode("kitty")}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-2 text-xs font-bold text-ink hover:border-ink"
+          >
+            <PiggyBankIcon size={15} weight="duotone" className="text-saffron-400" />
+            {t("phase5.chipGullak")}
+          </button>
+          <button
+            type="button"
+            onClick={() => setToolMode("recurring")}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-2 text-xs font-bold text-ink hover:border-ink"
+          >
+            <CalendarCheckIcon size={15} weight="duotone" className="text-saffron-400" />
+            {t("phase5.chipFlatBills")}
+          </button>
+          <button
+            type="button"
+            onClick={() => setToolMode("turns")}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-2 text-xs font-bold text-ink hover:border-ink"
+          >
+            <ArrowsClockwiseIcon size={15} weight="duotone" className="text-saffron-400" />
+            {t("phase5.chipBaari")}
+          </button>
+          <button
+            type="button"
+            onClick={() => setToolMode("wrapup")}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-2 text-xs font-bold text-ink hover:border-ink"
+          >
+            <ShareNetworkIcon size={15} weight="duotone" />
+            {t("phase5.wrapupTitle")}
+          </button>
+          <button
+            type="button"
+            onClick={() => setToolMode("vault")}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-line bg-surface px-3 py-2 text-xs font-bold text-ink hover:border-ink"
+          >
+            <VaultIcon size={15} weight="duotone" />
+            {t("phase5.chipVault")}
+          </button>
+        </div>
+      )}
 
       {/* Money-first Tabs + Group More Menu (Plan, AI, Explore) */}
       <div className="mt-5 flex items-center gap-2 print:hidden">
@@ -697,19 +712,21 @@ function TripView({ trip }: { trip: Trip }) {
             }
           />
         </div>
-        <button
-          type="button"
-          onClick={() => setMoreOpen(true)}
-          className={cn(
-            "inline-flex h-10 shrink-0 items-center gap-1.5 rounded-md border px-3 text-xs font-bold transition",
-            tab === "plan" || tab === "ai"
-              ? "border-ink bg-ink text-canvas"
-              : "border-line bg-surface text-ink hover:border-ink/40",
-          )}
-        >
-          <DotsThreeOutlineIcon size={16} weight="bold" />
-          {t("moreGroup.button")}
-        </button>
+        {!trip.isDirect && (
+          <button
+            type="button"
+            onClick={() => setMoreOpen(true)}
+            className={cn(
+              "inline-flex h-10 shrink-0 items-center gap-1.5 rounded-md border px-3 text-xs font-bold transition",
+              tab === "plan" || tab === "ai"
+                ? "border-ink bg-ink text-canvas"
+                : "border-line bg-surface text-ink hover:border-ink/40",
+            )}
+          >
+            <DotsThreeOutlineIcon size={16} weight="bold" />
+            {t("moreGroup.button")}
+          </button>
+        )}
       </div>
 
       {/* TAB: FLAT BILLS (home groups) */}
@@ -923,7 +940,7 @@ function TripView({ trip }: { trip: Trip }) {
                                 rating: p.rating,
                               })
                             }
-                            onLogExpense={(p) => navigate(`/trips/${trip.id}/expenses/new?desc=${encodeURIComponent(p.name)}`)}
+                            onLogExpense={(p) => navigate(`${tripBase}/expenses/new?desc=${encodeURIComponent(p.name)}`)}
                           />
                         ))}
                       </div>
@@ -966,7 +983,7 @@ function TripView({ trip }: { trip: Trip }) {
                         <PrimaryButton
                           onClick={() =>
                             navigate(
-                              `/trips/${trip.id}/expenses/new?desc=${encodeURIComponent(card.draft.description)}&amt=${card.draft.amount}&cat=${card.draft.category}`,
+                              `${tripBase}/expenses/new?desc=${encodeURIComponent(card.draft.description)}&amt=${card.draft.amount}&cat=${card.draft.category}`,
                             )
                           }
                         >
@@ -1070,7 +1087,7 @@ function TripView({ trip }: { trip: Trip }) {
                       </div>
                       <Avatar id={tr.to} name={toMem?.name ?? "?"} avatar={toMem?.avatar} size="sm" className="hidden sm:inline-flex" />
                       <Link
-                        to={`/trips/${trip.id}/settle?from=${tr.from}&to=${tr.to}&amount=${tr.amount}&currency=${cur}`}
+                        to={`${tripBase}/settle?from=${tr.from}&to=${tr.to}&amount=${tr.amount}&currency=${cur}`}
                         className="rounded-md bg-ink px-3.5 py-2 text-xs font-bold text-canvas transition hover:opacity-90"
                       >
                         {t("trips.settleUp")}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeOcrResult, parseReceiptText, prorateReceiptTaxesAndTips } from "../src/ocr";
+import { inferExpenseCategoryFromReceipt, normalizeOcrResult, parseReceiptText, prorateReceiptTaxesAndTips } from "../src/ocr";
 import { parseSplitwiseCsv } from "../src/finalFeatures";
 
 describe("Receipt OCR & Itemized Splitting", () => {
@@ -221,5 +221,109 @@ describe("Receipt OCR & Itemized Splitting", () => {
     expect(r.items[0]?.name).toBe("Cold Coffee");
     expect(r.items[0]?.priceMinor).toBe(85400);
     expect(r.items[1]?.name).toBe("Masala Dosa");
+  });
+
+  it("extracts full metadata, wrapped items, dual GST breakdown, and category on Blueleaf Bistro digital receipt", () => {
+    const cleanBlueleaf = `
+      Blueleaf Bistro
+      101 Riverfront Lane, Chennai,
+      Tamil Nadu 793531
+      CONTACT NO: 6442410514
+      Date: Time: 15:46 Table: 13
+      21/12/2025
+      RECEIPT NO
+      -
+      INV-2026-6016
+      CUSTOMER - Aarav Singh
+      PAYMENT
+      MODE -
+      cash
+      2 x Masala Dosa ₹538.00
+      3 x Veg Biryani ₹747.00
+      1 x Paneer Butter ₹295.00
+      Masala
+      2 x Veg Biryani ₹790.00
+      2 x Hakka Noodles ₹878.00
+      1 x Butter Naan ₹399.00
+      SUBTOTAL: ₹3,647.00
+      CGST (9%): ₹328.23
+      SGST (9%): ₹328.23
+      TOTAL: ₹4,303.46
+      THANK YOU. VISIT AGAIN.
+    `;
+    const res = parseReceiptText(cleanBlueleaf, "INR");
+    expect(res.merchant).toBe("Blueleaf Bistro");
+    expect(res.address).toContain("101 Riverfront Lane");
+    expect(res.address).toContain("793531");
+    expect(res.phone).toBe("6442410514");
+    expect(res.date).toBe("2025-12-21");
+    expect(res.time).toBe("15:46");
+    expect(res.tableNo).toBe("13");
+    expect(res.invoiceNo).toBe("INV-2026-6016");
+    expect(res.customerName).toBe("Aarav Singh");
+    expect(res.paymentMode?.toLowerCase()).toBe("cash");
+    expect(res.items).toHaveLength(6);
+    expect(res.items[0]).toMatchObject({ name: "Masala Dosa", qty: 2, priceMinor: 53800 });
+    expect(res.items[1]).toMatchObject({ name: "Veg Biryani", qty: 3, priceMinor: 74700 });
+    expect(res.items[2]).toMatchObject({ name: "Paneer Butter Masala", qty: 1, priceMinor: 29500 });
+    expect(res.items[3]).toMatchObject({ name: "Veg Biryani", qty: 2, priceMinor: 79000 });
+    expect(res.items[4]).toMatchObject({ name: "Hakka Noodles", qty: 2, priceMinor: 87800 });
+    expect(res.items[5]).toMatchObject({ name: "Butter Naan", qty: 1, priceMinor: 39900 });
+    expect(res.subtotalMinor).toBe(364700);
+    expect(res.taxBreakdown).toHaveLength(2);
+    expect(res.taxMinor).toBe(65646);
+    expect(res.totalMinor).toBe(430346);
+    expect(res.confidence).toBe("high");
+    expect(inferExpenseCategoryFromReceipt(res)).toBe("food");
+  });
+
+  it("recovers items, ₹ artifacts, CGST/SGST math, and grand total from noisy Tesseract output", () => {
+    const noisyBlueleaf = `
+      Blueleaf Bistro
+      101 Riverfront Lane, Chennai,
+      Tamil Nadu 793531
+      CONTACT NO: 6442410514
+      BE TT LL Lad Ld Le Le LLL La LE EU ES ELE LL)
+      Date:       Time: 15:46 Table: 13
+      121712/2028            |
+      REEL
+      it       INV-2026-6016
+      CUSTOMER -  Aarav Singh
+      PAYMENT      |   He Lh
+      MODE -          Am
+      2 x Masala Dosa 538.00
+      3 x Veg Biryani = 3747.00
+      1 x Paneer Butter = 295.00
+      Masala         in Hi
+      2 x Veg Biryani 2790.00
+      2 x Hakka Noodles = %878.00
+      1 x Butter Naan 399.00
+      SUBTOTAL :   || 113,647.00
+      CGST (9%) + ld x30, 03
+      SGST (9%)¢ bi IR32823
+      TOTAL:     ea 303 46
+      THANK YOU. VISIT AGAIN.
+    `;
+    const res = parseReceiptText(noisyBlueleaf, "INR");
+    expect(res.merchant).toBe("Blueleaf Bistro");
+    expect(res.phone).toBe("6442410514");
+    expect(res.time).toBe("15:46");
+    expect(res.tableNo).toBe("13");
+    expect(res.invoiceNo).toBe("INV-2026-6016");
+    expect(res.customerName).toBe("Aarav Singh");
+    expect(res.paymentMode).toBeUndefined();
+    expect(res.items).toHaveLength(6);
+    expect(res.items.map((i) => ({ name: i.name, qty: i.qty, price: i.priceMinor }))).toEqual([
+      { name: "Masala Dosa", qty: 2, price: 53800 },
+      { name: "Veg Biryani", qty: 3, price: 74700 },
+      { name: "Paneer Butter Masala", qty: 1, price: 29500 },
+      { name: "Veg Biryani", qty: 2, price: 79000 },
+      { name: "Hakka Noodles", qty: 2, price: 87800 },
+      { name: "Butter Naan", qty: 1, price: 39900 },
+    ]);
+    expect(res.subtotalMinor).toBe(364700);
+    expect(res.taxMinor).toBe(65646);
+    expect(res.totalMinor).toBe(430346);
+    expect(res.confidence).toBe("high");
   });
 });
