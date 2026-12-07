@@ -174,6 +174,7 @@ interface DraftFriendRow {
   friendKey?: string;
   name: string;
   email: string;
+  picked?: boolean;
 }
 
 function ExpenseForm({
@@ -632,9 +633,9 @@ function ExpenseForm({
         )}
       </div>
 
-      {destinationHeader && <div className="mb-4">{destinationHeader}</div>}
+      {destinationHeader && <div className="mb-3">{destinationHeader}</div>}
 
-      {/* Line 2: Dedicated Camera Snap · Upload Receipt · Parse Bill Text */}
+      {/* Line 2: Dedicated Camera Snap · Upload Receipt · Paste Text */}
       <input
         ref={cameraRef}
         type="file"
@@ -660,7 +661,7 @@ function ExpenseForm({
       />
       <div
         className={cn(
-          "mb-4 grid grid-cols-3 gap-2 rounded-card border p-1.5 shadow-card",
+          "mb-3 grid grid-cols-3 gap-1.5 rounded-card border p-1 shadow-card",
           params.get("scan") === "1" ? "border-saffron-400/60 bg-saffron-100/20" : "border-line bg-surface",
         )}
       >
@@ -668,27 +669,27 @@ function ExpenseForm({
           type="button"
           disabled={ocrUploading || ocr.isPending}
           onClick={() => cameraRef.current?.click()}
-          className="inline-flex items-center justify-center gap-1.5 rounded-md bg-canvas px-2 py-2.5 text-xs font-bold text-ink transition hover:border-ink/40 disabled:opacity-50"
+          className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-md bg-canvas px-2 py-2 text-xs font-bold text-ink transition hover:border-ink/40 disabled:opacity-50"
         >
-          <CameraIcon size={16} weight="duotone" className="shrink-0 text-saffron-400" />
-          <span className="truncate">{t("ocr.snapBtn")}</span>
+          <CameraIcon size={15} weight="duotone" className="shrink-0 text-saffron-400" />
+          <span className="whitespace-nowrap">{t("ocr.snapBtn")}</span>
         </button>
         <button
           type="button"
           disabled={ocrUploading || ocr.isPending}
           onClick={() => fileRef.current?.click()}
-          className="inline-flex items-center justify-center gap-1.5 rounded-md bg-canvas px-2 py-2.5 text-xs font-bold text-ink transition hover:border-ink/40 disabled:opacity-50"
+          className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-md bg-canvas px-2 py-2 text-xs font-bold text-ink transition hover:border-ink/40 disabled:opacity-50"
         >
-          <UploadSimpleIcon size={16} weight="duotone" className="shrink-0 text-ink" />
-          <span className="truncate">{t("ocr.uploadBtn")}</span>
+          <UploadSimpleIcon size={15} weight="duotone" className="shrink-0 text-ink" />
+          <span className="whitespace-nowrap">{t("ocr.uploadBtn")}</span>
         </button>
         <button
           type="button"
           onClick={() => setPasteModalOpen(true)}
-          className="inline-flex items-center justify-center gap-1.5 rounded-md bg-canvas px-2 py-2.5 text-xs font-bold text-ink transition hover:border-ink/40"
+          className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-md bg-canvas px-2 py-2 text-xs font-bold text-ink transition hover:border-ink/40"
         >
-          <FileTextIcon size={16} weight="duotone" className="shrink-0 text-muted" />
-          <span className="truncate">{t("ocr.parseBtn")}</span>
+          <FileTextIcon size={15} weight="duotone" className="shrink-0 text-muted" />
+          <span className="whitespace-nowrap">{t("ocr.parseBtn")}</span>
         </button>
       </div>
 
@@ -894,8 +895,7 @@ function ExpenseForm({
           )}
         </div>
 
-        <p className="mb-2 mt-4 px-1 text-sm font-semibold text-muted">{t("expense.category")}</p>
-        <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none]">
+        <div className="mt-3.5 flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]" aria-label={t("expense.category")}>
           {CATEGORIES.map((c) => {
             const Glyph = CATEGORY_ICONS[c];
             const selected = c === category;
@@ -906,29 +906,40 @@ function ExpenseForm({
                 aria-pressed={selected}
                 onClick={() => setCategory(c)}
                 className={cn(
-                  "flex w-20 shrink-0 flex-col items-center gap-1.5 rounded-md border px-1 py-2.5 text-[11px] font-semibold transition",
-                  selected ? "border-ink bg-ink text-canvas" : "border-line text-muted hover:text-ink",
+                  "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition",
+                  selected ? "border-ink bg-ink text-canvas" : "border-line bg-canvas/60 text-muted hover:text-ink",
                 )}
               >
-                <Glyph size={22} weight={selected ? "fill" : "duotone"} />
-                <span className="text-center">{t(`categories.${c}`)}</span>
+                <Glyph size={15} weight={selected ? "fill" : "duotone"} />
+                <span className="whitespace-nowrap">{t(`categories.${c}`)}</span>
               </button>
             );
           })}
         </div>
 
         {destinationHeader ? (
-          <div className="mt-4">
-            <Field label={t("expense.date")} htmlFor="date">
-              <input id="date" type="date" required value={date} onChange={(e) => e.target.value && setDate(e.target.value)} className={inputClass} />
-            </Field>
+          <div className="mt-3.5 flex items-center justify-between gap-2 border-t border-line pt-3">
+            <span className="truncate text-xs font-semibold text-muted">
+              {trip.isDirect ? t("expense.directSplitBadge") : trip.name}
+            </span>
+            <label htmlFor="date" className="flex items-center gap-2 text-xs font-semibold text-muted">
+              <span>{t("expense.date")}</span>
+              <input
+                id="date"
+                type="date"
+                required
+                value={date}
+                onChange={(e) => e.target.value && setDate(e.target.value)}
+                className="rounded-md border border-line bg-canvas px-2.5 py-1.5 text-xs font-bold text-ink focus:border-ink focus:outline-none"
+              />
+            </label>
           </div>
         ) : (
-          <div className="mt-4 grid grid-cols-2 gap-3">
+          <div className="mt-3.5 grid grid-cols-2 gap-3 border-t border-line pt-3">
             {trip.isDirect ? (
               <div className="min-w-0">
-                <span className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-muted">{t("expense.splitWithLabel")}</span>
-                <div className="flex min-h-[42px] flex-col justify-center rounded-md border border-line bg-canvas px-3 py-1.5">
+                <span className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-muted">{t("expense.splitWithLabel")}</span>
+                <div className="flex min-h-[40px] flex-col justify-center rounded-md border border-line bg-canvas px-3 py-1.5">
                   <span className="truncate text-sm font-bold text-ink">
                     {otherDirectMembers.map((m) => m.name).join(", ") || trip.name}
                   </span>
@@ -968,7 +979,7 @@ function ExpenseForm({
         )}
       </Card>
 
-      <h2 className="mb-2 mt-6 px-1 font-bold">{t("expense.paidBy")}</h2>
+      <h2 className="mb-2 mt-5 px-1 text-xs font-bold uppercase tracking-wider text-muted">{t("expense.paidBy")}</h2>
       {kittyHolderId && (
         <div className="mb-3 flex items-center justify-between rounded-md border border-saffron-400/50 bg-saffron-100/50 px-3.5 py-2.5">
           <span className="text-xs font-bold text-saffron-700">{t("phase5.paidFromKitty")}</span>
@@ -1015,8 +1026,8 @@ function ExpenseForm({
         </div>
       )}
 
-      {/* Secret Shagun / Surprise Gift Toggle */}
-      {members.length > 2 && (
+      {/* Secret Shagun / Surprise Gift Toggle (groups with 3+ members only) */}
+      {!trip.isDirect && members.length > 2 && (
         <Card className="mt-4 space-y-2 p-3.5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold text-ink">{t("phase5.giftToggle")}</span>
@@ -1081,17 +1092,22 @@ function ExpenseForm({
         </div>
       )}
 
-      <div className="mb-2 mt-6 flex items-center justify-between px-1">
-        <h2 className="font-bold">{t("expense.splitHow")}</h2>
-        {(!trip.isDirect || members.length > 2) && (
-          <button
-            type="button"
-            onClick={() => setSavingPresetOpen((s) => !s)}
-            className="text-xs font-bold text-ink hover:underline"
-          >
-            + {t("phase5.presetSave")}
-          </button>
-        )}
+      <div className="mb-2 mt-5 flex items-center justify-between px-1">
+        <h2 className="text-xs font-bold uppercase tracking-wider text-muted">{t("expense.splitHow")}</h2>
+        <div className="flex items-center gap-3">
+          {mode === "equal" && split.valid && total > 0 && split.per !== undefined && (
+            <span className="num text-xs font-semibold text-muted">{t("expense.perPerson", { amount: fmt(split.per) })}</span>
+          )}
+          {!trip.isDirect && (
+            <button
+              type="button"
+              onClick={() => setSavingPresetOpen((s) => !s)}
+              className="text-xs font-bold text-ink hover:underline"
+            >
+              + {t("phase5.presetSave")}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Squad Split Presets */}
@@ -2027,32 +2043,32 @@ export function NewExpenseRedirect() {
 
   const handlePickSuggestion = (s: { friendKey?: string; userId: string | null; name: string; email: string | null }) => {
     if (isSuggestionSelected(s)) {
-      setFriends((prev) => {
-        const next = prev.filter(
+      setFriends((prev) =>
+        prev.filter(
           (f) =>
             !(
               (s.userId && f.userId === s.userId) ||
               (s.email && f.email.trim().toLowerCase() === s.email.toLowerCase()) ||
               f.name.trim().toLowerCase() === s.name.trim().toLowerCase()
             ),
-        );
-        return next.length > 0 ? next : [{ id: "1", name: "", email: "" }];
-      });
-      return;
-    }
-    const empty = friends.find((f) => f.name.trim() === "");
-    if (empty) {
-      setFriends((p) =>
-        p.map((f) =>
-          f.id === empty.id ? { ...f, userId: s.userId, friendKey: s.friendKey, name: s.name, email: s.email ?? "" } : f,
         ),
       );
-    } else {
-      setFriends((p) => [
-        ...p,
-        { id: `p_${Date.now()}_${p.length}`, userId: s.userId, friendKey: s.friendKey, name: s.name, email: s.email ?? "" },
-      ]);
+      return;
     }
+    setFriends((prev) => {
+      const cleaned = prev.filter((f) => f.picked || f.name.trim() !== "" || f.email.trim() !== "");
+      return [
+        ...cleaned,
+        {
+          id: `pick_${s.userId ?? s.friendKey ?? s.name}_${Date.now()}`,
+          userId: s.userId,
+          friendKey: s.friendKey,
+          name: s.name,
+          email: s.email ?? "",
+          picked: true,
+        },
+      ];
+    });
   };
 
   const toParticipantsPayload = () =>
@@ -2101,15 +2117,13 @@ export function NewExpenseRedirect() {
 
   const backHref = params.get("returnTo") || (withFriendParam ? `/friends/${encodeURIComponent(withFriendParam)}` : "/");
 
-  const destinationHeader = (
-    <Card className="space-y-3 p-3.5">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-bold uppercase tracking-wider text-muted">{t("expense.whoWithLabel")}</span>
-        <span className="inline-flex items-center rounded-full border border-saffron-400/40 bg-saffron-100/80 px-2.5 py-0.5 text-[10px] font-bold text-saffron-700">
-          {tab === "friend" ? t("expense.directSplitBadge") : t("expense.inGroup")}
-        </span>
-      </div>
+  const manualFriends = friends.filter((f) => !f.picked);
+  const hasPickedFriends = friends.some((f) => f.picked);
+  const showManualEditor = manualFriends.length > 0 || (mergedSuggestions.length === 0 && !hasPickedFriends);
+  const manualList = manualFriends.length > 0 ? manualFriends : showManualEditor ? [{ id: "manual_init", name: "", email: "" }] : [];
 
+  const destinationHeader = (
+    <Card className="space-y-2.5 p-3">
       <Segmented
         label={t("expense.whoWithLabel")}
         value={tab}
@@ -2127,8 +2141,7 @@ export function NewExpenseRedirect() {
       />
 
       {tab === "friend" ? (
-        <div className="space-y-2.5">
-          <p className="text-xs font-medium text-muted">{t("expense.directSplitSub")}</p>
+        <div className="space-y-2">
           {mergedSuggestions.length > 0 && (
             <div className="flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]">
               {mergedSuggestions.map((s) => {
@@ -2147,67 +2160,81 @@ export function NewExpenseRedirect() {
                     )}
                   >
                     <Avatar id={s.userId ?? s.name} name={s.name} avatar={s.avatar} size="xs" />
-                    {s.name}
+                    <span>{s.name}</span>
                   </button>
                 );
               })}
             </div>
           )}
 
-          <div className="divide-y divide-line rounded-md border border-line bg-canvas/50 px-3">
-            {friends.map((f) => (
-              <div key={f.id} className="space-y-2 py-2.5">
-                <div className="flex items-center gap-2">
+          {showManualEditor && (
+            <div className="divide-y divide-line rounded-md border border-line bg-canvas/50 px-3">
+              {manualList.map((f) => (
+                <div key={f.id} className="space-y-2 py-2.5">
+                  <div className="flex items-center gap-2">
+                    <input
+                      required={!hasPickedFriends}
+                      placeholder={t("trips.personName")}
+                      value={f.name}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setFriends((p) => {
+                          const exists = p.some((x) => x.id === f.id);
+                          if (!exists) return [...p, { id: f.id, name: val, email: "" }];
+                          return p.map((x) => (x.id === f.id ? { ...x, name: val, userId: null, friendKey: undefined } : x));
+                        });
+                      }}
+                      className={cn(inputClass, "py-2 text-sm")}
+                    />
+                    {(manualList.length > 1 || hasPickedFriends) && (
+                      <button
+                        type="button"
+                        aria-label={t("receipt.remove")}
+                        onClick={() => setFriends((p) => p.filter((x) => x.id !== f.id))}
+                        className="inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-line bg-surface text-muted hover:text-ink"
+                      >
+                        <XIcon size={15} weight="bold" />
+                      </button>
+                    )}
+                  </div>
                   <input
-                    required
-                    placeholder={t("trips.personName")}
-                    value={f.name}
-                    onChange={(e) =>
-                      setFriends((p) =>
-                        p.map((x) => (x.id === f.id ? { ...x, name: e.target.value, userId: null, friendKey: undefined } : x)),
-                      )
-                    }
+                    type="email"
+                    placeholder={t("trips.personEmail")}
+                    value={f.email}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setFriends((p) => {
+                        const exists = p.some((x) => x.id === f.id);
+                        if (!exists) return [...p, { id: f.id, name: "", email: val }];
+                        return p.map((x) => (x.id === f.id ? { ...x, email: val, userId: null } : x));
+                      });
+                    }}
                     className={cn(inputClass, "py-2 text-sm")}
                   />
-                  {friends.length > 1 && (
-                    <button
-                      type="button"
-                      aria-label={t("receipt.remove")}
-                      onClick={() => setFriends((p) => p.filter((x) => x.id !== f.id))}
-                      className="inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-line bg-surface text-muted hover:text-ink"
-                    >
-                      <XIcon size={15} weight="bold" />
-                    </button>
-                  )}
                 </div>
-                <input
-                  type="email"
-                  placeholder={t("trips.personEmail")}
-                  value={f.email}
-                  onChange={(e) =>
-                    setFriends((p) =>
-                      p.map((x) => (x.id === f.id ? { ...x, email: e.target.value, userId: null } : x)),
-                    )
-                  }
-                  className={cn(inputClass, "py-2 text-sm")}
-                />
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2 pt-0.5">
             <button
               type="button"
               onClick={() => setFriends((p) => [...p, { id: `p_${Date.now()}_${p.length}`, name: "", email: "" }])}
-              className="text-xs font-bold text-ink hover:underline"
+              className="shrink-0 text-xs font-bold text-ink hover:underline"
             >
-              + {t("trips.addPerson")}
+              + {t("expense.addManualPerson")}
             </button>
-            <span className="flex items-center gap-1.5 text-[11px] font-medium text-muted">
-              <EnvelopeSimpleIcon size={13} weight="bold" className={activeMailTargets.length > 0 ? "text-owed-700" : "text-muted"} />
-              {activeMailTargets.length > 0
-                ? t("expense.emailNoticeActive", { target: activeMailTargets.join(", ") })
-                : t("expense.emailNoticeMissing")}
+            <span className="flex min-w-0 items-center gap-1 text-[11px] font-medium text-muted">
+              <EnvelopeSimpleIcon
+                size={12}
+                weight="bold"
+                className={cn("shrink-0", activeMailTargets.length > 0 ? "text-owed-700" : "text-muted")}
+              />
+              <span className="truncate">
+                {activeMailTargets.length > 0
+                  ? t("expense.emailNoticeActive", { target: activeMailTargets.join(", ") })
+                  : t("expense.emailNoticeMissing")}
+              </span>
             </span>
           </div>
         </div>

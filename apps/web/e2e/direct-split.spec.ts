@@ -76,7 +76,7 @@ test.describe("Direct Split Isolation E2E", () => {
     await sheet.getByRole("button", { name: /Add expense/i }).click();
 
     await expect(page1).toHaveURL(/\/expense\/new/);
-    await expect(page1.getByText(/No group created/i)).toBeVisible();
+    await expect(page1.getByText(/Direct split · No group/i)).toBeVisible();
     await expect(page1.locator("select#group")).toHaveCount(0);
     await expect(page1.getByText("Demo Travellers")).toHaveCount(0);
     await expect(page1.getByRole("button", { name: /Continue to expense/i })).toHaveCount(0);
