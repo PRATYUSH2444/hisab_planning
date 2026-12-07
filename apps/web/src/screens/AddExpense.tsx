@@ -52,12 +52,14 @@ import {
 } from "@hisab/core";
 import {
   CameraIcon,
+  CaretDownIcon,
   CaretRightIcon,
   CheckIcon,
   ClockIcon,
   CreditCardIcon,
   EnvelopeSimpleIcon,
   FileTextIcon,
+  MagnifyingGlassIcon,
   MapPinIcon,
   MinusIcon,
   PaperPlaneRightIcon,
@@ -289,6 +291,10 @@ function ExpenseForm({
       : {},
   );
   const [payerSheetOpen, setPayerSheetOpen] = useState(false);
+  const [singlePayerSheetOpen, setSinglePayerSheetOpen] = useState(false);
+  const [payerSearch, setPayerSearch] = useState("");
+  const [multiPayerSearch, setMultiPayerSearch] = useState("");
+  const [splitSearch, setSplitSearch] = useState("");
 
   const [mode, setMode] = useState<SplitMode>(initialMode);
   const [included, setIncluded] = useState(() => {
@@ -999,23 +1005,66 @@ function ExpenseForm({
         </div>
       )}
       {!fromKitty && (
-        <div className="flex flex-wrap gap-2">
-          {trip.members.map((m) => (
-            <Chip
-              key={m.id}
-              selected={!isMultiplePayer && payer === m.id}
-              onClick={() => {
-                setIsMultiplePayer(false);
-                setPayer(m.id);
-              }}
-            >
-              <Avatar id={m.id} name={m.name} avatar={m.avatar} size="sm" />
-              {name(m.id)}
-            </Chip>
-          ))}
+        <div className="flex flex-wrap items-center gap-2">
+          {trip.members.length <= 5 ? (
+            trip.members.map((m) => (
+              <Chip
+                key={m.id}
+                selected={!isMultiplePayer && payer === m.id}
+                onClick={() => {
+                  setIsMultiplePayer(false);
+                  setPayer(m.id);
+                }}
+              >
+                <Avatar id={m.id} name={m.name} avatar={m.avatar} size="sm" />
+                <span className="max-w-[120px] truncate">{name(m.id)}</span>
+              </Chip>
+            ))
+          ) : (
+            <>
+              <Chip
+                selected={!isMultiplePayer && payer === trip.myMemberId}
+                onClick={() => {
+                  setIsMultiplePayer(false);
+                  setPayer(trip.myMemberId);
+                }}
+              >
+                <Avatar
+                  id={trip.myMemberId}
+                  name={trip.members.find((m) => m.id === trip.myMemberId)?.name ?? "You"}
+                  avatar={trip.members.find((m) => m.id === trip.myMemberId)?.avatar}
+                  size="sm"
+                />
+                <span>{t("common.you")}</span>
+              </Chip>
+              {!isMultiplePayer && payer !== trip.myMemberId && (() => {
+                const chosen = trip.members.find((m) => m.id === payer);
+                if (!chosen) return null;
+                return (
+                  <Chip selected onClick={() => setSinglePayerSheetOpen(true)}>
+                    <Avatar id={chosen.id} name={chosen.name} avatar={chosen.avatar} size="sm" />
+                    <span className="max-w-[120px] truncate">{chosen.name}</span>
+                  </Chip>
+                );
+              })()}
+              <button
+                type="button"
+                onClick={() => {
+                  setPayerSearch("");
+                  setSinglePayerSheetOpen(true);
+                }}
+                className="inline-flex h-10 items-center gap-1.5 rounded-md border border-line bg-surface px-3 text-xs font-bold text-ink hover:border-ink/40"
+              >
+                <MagnifyingGlassIcon size={14} weight="bold" className="text-muted" />
+                <span>{t("expense.selectPayerBtn", { count: trip.members.length })}</span>
+                <CaretDownIcon size={12} weight="bold" className="text-muted" />
+              </button>
+            </>
+          )}
           <Chip
             selected={isMultiplePayer}
             onClick={() => {
+              setMultiPayerSearch("");
               setIsMultiplePayer(true);
               setPayerSheetOpen(true);
             }}
@@ -1180,79 +1229,134 @@ function ExpenseForm({
       />
 
       <Card className="mt-3 overflow-hidden">
-        <ul className="divide-y divide-line">
-          {trip.members
-            .filter(({ id: m }) => m !== hiddenFromMember)
-            .map(({ id: m, name: fullName, avatar }) => {
-            const share = split.amounts[m];
-            const pct = total > 0 && share ? Math.min(100, Math.round((share / total) * 100)) : 0;
-            return (
-              <li key={m} className="px-4 py-3">
-                <div className="flex items-center gap-3">
-                  <Avatar id={m} name={fullName} avatar={avatar} />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate font-semibold text-ink">{name(m)}</span>
-                    {mode !== "exact" && (
-                      <span className="num block text-xs text-muted">
-                        {share !== undefined && total > 0 ? `${fmt(share)}${pct > 0 ? ` · ${pct}%` : ""}` : "–"}
-                      </span>
-                    )}
-                  </span>
+        {(() => {
+          const visibleMembers = trip.members.filter(({ id: m }) => m !== hiddenFromMember);
+          const q = splitSearch.trim().toLowerCase();
+          const filteredMembers = q
+            ? visibleMembers.filter(
+                (m) =>
+                  m.name.toLowerCase().includes(q) ||
+                  name(m.id).toLowerCase().includes(q) ||
+                  (m.email && m.email.toLowerCase().includes(q)),
+              )
+            : visibleMembers;
+          const showTools = visibleMembers.length > 6;
+          return (
+            <>
+              {showTools && (
+                <div className="flex items-center gap-2 border-b border-line bg-canvas/60 px-3 py-2">
+                  <div className="relative flex-1">
+                    <MagnifyingGlassIcon size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" />
+                    <input
+                      value={splitSearch}
+                      onChange={(e) => setSplitSearch(e.target.value)}
+                      placeholder={t("expense.searchPeople")}
+                      className="w-full rounded-md border border-line bg-surface py-1.5 pl-8 pr-2 text-xs text-ink placeholder:text-muted focus:border-ink focus:outline-none"
+                    />
+                  </div>
                   {mode === "equal" && (
-                    <input
-                      type="checkbox"
-                      checked={included.has(m)}
-                      onChange={(e) => {
-                        const next = new Set(included);
-                        if (e.target.checked) next.add(m);
-                        else next.delete(m);
-                        setIncluded(next);
-                      }}
-                      className="size-5 accent-ink"
-                    />
-                  )}
-                  {mode === "exact" && (
-                    <input
-                      inputMode="decimal"
-                      placeholder="0"
-                      value={exact[m] ?? ""}
-                      onChange={(e) => setExact({ ...exact, [m]: e.target.value.replace(/[^\d.]/g, "") })}
-                      className={cn(inputBase, "num w-28 text-right")}
-                    />
-                  )}
-                  {mode === "percent" && (
-                    <span className="relative">
-                      <input
-                        inputMode="decimal"
-                        placeholder="0"
-                        value={percent[m] ?? ""}
-                        onChange={(e) => setPercent({ ...percent, [m]: e.target.value.replace(/[^\d.]/g, "") })}
-                        className={cn(inputBase, "num w-24 pr-8 text-right")}
-                      />
-                      <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted">%</span>
-                    </span>
-                  )}
-                  {mode === "shares" && (
-                    <span className="flex items-center gap-1">
-                      <button type="button" onClick={() => setShares({ ...shares, [m]: Math.max(0, (shares[m] ?? 0) - 1) })} className="inline-flex size-9 items-center justify-center rounded-md border border-line hover:border-ink/40">
-                        <MinusIcon size={16} weight="bold" />
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <span className="num text-[11px] font-bold text-muted">
+                        {t("expense.includedCount", {
+                          selected: visibleMembers.filter((m) => included.has(m.id)).length,
+                          total: visibleMembers.length,
+                        })}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setIncluded(
+                            visibleMembers.every((m) => included.has(m.id))
+                              ? new Set([trip.myMemberId])
+                              : new Set(visibleMembers.map((m) => m.id)),
+                          )
+                        }
+                        className="rounded border border-line bg-surface px-2 py-1 text-[11px] font-bold text-ink hover:border-ink/40"
+                      >
+                        {visibleMembers.every((m) => included.has(m.id)) ? t("expense.clearAll") : t("expense.selectAll")}
                       </button>
-                      <span className="num w-8 text-center text-lg font-bold">{shares[m] ?? 0}</span>
-                      <button type="button" onClick={() => setShares({ ...shares, [m]: (shares[m] ?? 0) + 1 })} className="inline-flex size-9 items-center justify-center rounded-md border border-line hover:border-ink/40">
-                        <PlusIcon size={16} weight="bold" />
-                      </button>
-                    </span>
+                    </div>
                   )}
                 </div>
-                {total > 0 && pct > 0 && (
-                  <div className="mt-2 h-1 overflow-hidden rounded-full bg-canvas">
-                    <div className="h-full rounded-full bg-ink/80 transition-all duration-200" style={{ width: `${pct}%` }} />
-                  </div>
+              )}
+              <ul className={cn("divide-y divide-line", showTools && "max-h-[340px] overflow-y-auto")}>
+                {filteredMembers.length === 0 ? (
+                  <li className="px-4 py-6 text-center text-xs text-muted">{t("expense.noSearchMatches", { query: splitSearch })}</li>
+                ) : (
+                  filteredMembers.map(({ id: m, name: fullName, avatar }) => {
+                    const share = split.amounts[m];
+                    const pct = total > 0 && share ? Math.min(100, Math.round((share / total) * 100)) : 0;
+                    return (
+                      <li key={m} className="px-4 py-3">
+                        <div className="flex items-center gap-3">
+                          <Avatar id={m} name={fullName} avatar={avatar} />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate font-semibold text-ink">{name(m)}</span>
+                            {mode !== "exact" && (
+                              <span className="num block text-xs text-muted">
+                                {share !== undefined && total > 0 ? `${fmt(share)}${pct > 0 ? ` · ${pct}%` : ""}` : "–"}
+                              </span>
+                            )}
+                          </span>
+                          {mode === "equal" && (
+                            <input
+                              type="checkbox"
+                              checked={included.has(m)}
+                              onChange={(e) => {
+                                const next = new Set(included);
+                                if (e.target.checked) next.add(m);
+                                else next.delete(m);
+                                setIncluded(next);
+                              }}
+                              className="size-5 accent-ink"
+                            />
+                          )}
+                          {mode === "exact" && (
+                            <input
+                              inputMode="decimal"
+                              placeholder="0"
+                              value={exact[m] ?? ""}
+                              onChange={(e) => setExact({ ...exact, [m]: e.target.value.replace(/[^\d.]/g, "") })}
+                              className={cn(inputBase, "num w-28 text-right")}
+                            />
+                          )}
+                          {mode === "percent" && (
+                            <span className="relative">
+                              <input
+                                inputMode="decimal"
+                                placeholder="0"
+                                value={percent[m] ?? ""}
+                                onChange={(e) => setPercent({ ...percent, [m]: e.target.value.replace(/[^\d.]/g, "") })}
+                                className={cn(inputBase, "num w-24 pr-8 text-right")}
+                              />
+                              <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted">%</span>
+                            </span>
+                          )}
+                          {mode === "shares" && (
+                            <span className="flex items-center gap-1">
+                              <button type="button" onClick={() => setShares({ ...shares, [m]: Math.max(0, (shares[m] ?? 0) - 1) })} className="inline-flex size-9 items-center justify-center rounded-md border border-line hover:border-ink/40">
+                                <MinusIcon size={16} weight="bold" />
+                              </button>
+                              <span className="num w-8 text-center text-lg font-bold">{shares[m] ?? 0}</span>
+                              <button type="button" onClick={() => setShares({ ...shares, [m]: (shares[m] ?? 0) + 1 })} className="inline-flex size-9 items-center justify-center rounded-md border border-line hover:border-ink/40">
+                                <PlusIcon size={16} weight="bold" />
+                              </button>
+                            </span>
+                          )}
+                        </div>
+                        {total > 0 && pct > 0 && (
+                          <div className="mt-2 h-1 overflow-hidden rounded-full bg-canvas">
+                            <div className="h-full rounded-full bg-ink/80 transition-all duration-200" style={{ width: `${pct}%` }} />
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })
                 )}
-              </li>
-            );
-          })}
-        </ul>
+              </ul>
+            </>
+          );
+        })()}
       </Card>
 
       {/* Expense Comments (when viewing/editing existing expense) */}
@@ -1339,28 +1443,95 @@ function ExpenseForm({
         </Card>
       )}
 
+      {/* Single-payer search sheet (for groups with 6+ members) */}
+      <Sheet open={singlePayerSheetOpen} onClose={() => setSinglePayerSheetOpen(false)} label={t("expense.selectPayerTitle")}>
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-lg font-extrabold">{t("expense.selectPayerTitle")}</h2>
+          <button type="button" onClick={() => setSinglePayerSheetOpen(false)} className="inline-flex size-9 items-center justify-center rounded-md text-muted hover:bg-surface">
+            <XIcon size={20} weight="bold" />
+          </button>
+        </div>
+        <div className="relative mb-3">
+          <MagnifyingGlassIcon size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+          <input
+            autoFocus
+            value={payerSearch}
+            onChange={(e) => setPayerSearch(e.target.value)}
+            placeholder={t("expense.searchPeople")}
+            className={cn(inputClass, "pl-9 py-2 text-sm")}
+          />
+        </div>
+        <Card className="max-h-[52dvh] divide-y divide-line overflow-y-auto">
+          {(() => {
+            const pq = payerSearch.trim().toLowerCase();
+            const list = pq
+              ? trip.members.filter((m) => m.name.toLowerCase().includes(pq) || name(m.id).toLowerCase().includes(pq))
+              : trip.members;
+            if (list.length === 0) {
+              return <p className="px-4 py-6 text-center text-xs text-muted">{t("expense.noSearchMatches", { query: payerSearch })}</p>;
+            }
+            return list.map((m) => {
+              const selected = !isMultiplePayer && payer === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    setIsMultiplePayer(false);
+                    setPayer(m.id);
+                    setSinglePayerSheetOpen(false);
+                  }}
+                  className="flex w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-canvas/70"
+                >
+                  <Avatar id={m.id} name={m.name} avatar={m.avatar} size="sm" />
+                  <span className="flex-1 truncate font-semibold text-ink">{name(m.id)}</span>
+                  {selected && <CheckIcon size={16} weight="bold" className="shrink-0 text-ink" />}
+                </button>
+              );
+            });
+          })()}
+        </Card>
+      </Sheet>
+
       {/* Multi-payer sheet */}
       <Sheet open={payerSheetOpen} onClose={() => setPayerSheetOpen(false)} label={t("expense.multiplePaidTitle")}>
-        <div className="mb-4 flex items-center justify-between">
+        <div className="mb-3 flex items-center justify-between">
           <h2 className="text-xl font-extrabold">{t("expense.multiplePaidTitle")}</h2>
           <button type="button" onClick={() => setPayerSheetOpen(false)} className="inline-flex size-9 items-center justify-center rounded-md text-muted hover:bg-surface">
             <XIcon size={20} weight="bold" />
           </button>
         </div>
-        <Card className="divide-y divide-line overflow-hidden">
-          {trip.members.map((m) => (
-            <div key={m.id} className="flex items-center gap-3 p-3.5">
-              <Avatar id={m.id} name={m.name} avatar={m.avatar} size="sm" />
-              <span className="flex-1 truncate font-semibold">{name(m.id)}</span>
-              <input
-                inputMode="decimal"
-                placeholder="0"
-                value={multiplePaid[m.id] ?? ""}
-                onChange={(e) => setMultiplePaid((p) => ({ ...p, [m.id]: e.target.value.replace(/[^0-9.]/g, "") }))}
-                className={cn(inputBase, "num w-28 text-right font-bold")}
-              />
-            </div>
-          ))}
+        {trip.members.length > 6 && (
+          <div className="relative mb-3">
+            <MagnifyingGlassIcon size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+            <input
+              value={multiPayerSearch}
+              onChange={(e) => setMultiPayerSearch(e.target.value)}
+              placeholder={t("expense.searchPeople")}
+              className={cn(inputClass, "pl-9 py-2 text-sm")}
+            />
+          </div>
+        )}
+        <Card className="max-h-[50dvh] divide-y divide-line overflow-y-auto">
+          {(() => {
+            const mq = multiPayerSearch.trim().toLowerCase();
+            const list = mq
+              ? trip.members.filter((m) => m.name.toLowerCase().includes(mq) || name(m.id).toLowerCase().includes(mq))
+              : trip.members;
+            return list.map((m) => (
+              <div key={m.id} className="flex items-center gap-3 p-3.5">
+                <Avatar id={m.id} name={m.name} avatar={m.avatar} size="sm" />
+                <span className="flex-1 truncate font-semibold">{name(m.id)}</span>
+                <input
+                  inputMode="decimal"
+                  placeholder="0"
+                  value={multiplePaid[m.id] ?? ""}
+                  onChange={(e) => setMultiplePaid((p) => ({ ...p, [m.id]: e.target.value.replace(/[^0-9.]/g, "") }))}
+                  className={cn(inputBase, "num w-28 text-right font-bold")}
+                />
+              </div>
+            ));
+          })()}
         </Card>
         <div className="mt-4 space-y-2">
           {total !== sumMultiplePaid && sumMultiplePaid > 0 && (
@@ -1633,7 +1804,7 @@ function ExpenseForm({
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        <div className={cn("flex flex-wrap items-center gap-1.5 pt-0.5", trip.members.length > 6 && "max-h-24 overflow-y-auto")}>
                           <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted">{t("ocr.assignHelp")}</span>
                           {trip.members.map((m) => {
                             const active = assigned.has(m.id);
@@ -1949,6 +2120,10 @@ export function NewExpenseRedirect() {
   const [selectedGroupId, setSelectedGroupId] = useState<string>(requestedTripId ?? "");
   const effectiveGroupId = selectedGroupId || orderedGroups[0]?.id || "";
   const selectedGroupQuery = useTrip(tab === "group" ? effectiveGroupId : "");
+  const [groupSheetOpen, setGroupSheetOpen] = useState(false);
+  const [groupSearch, setGroupSearch] = useState("");
+  const [friendPickerOpen, setFriendPickerOpen] = useState(false);
+  const [friendSearch, setFriendSearch] = useState("");
 
   const mergedSuggestions = useMemo(() => {
     const out: Array<{ key: string; userId: string | null; friendKey?: string; name: string; email: string | null; avatar: string | null }> = [];
@@ -2142,9 +2317,44 @@ export function NewExpenseRedirect() {
 
       {tab === "friend" ? (
         <div className="space-y-2">
+          {hasPickedFriends && (
+            <div className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
+              {friends
+                .filter((f) => f.picked)
+                .map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setFriends((prev) => prev.filter((x) => x.id !== f.id))}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-ink bg-ink px-2.5 py-1 text-xs font-bold text-canvas transition hover:opacity-90"
+                  >
+                    <Avatar id={f.userId ?? f.name} name={f.name} size="xs" />
+                    <span className="max-w-[140px] truncate">{f.name}</span>
+                    <XIcon size={12} weight="bold" />
+                  </button>
+                ))}
+            </div>
+          )}
+
           {mergedSuggestions.length > 0 && (
-            <div className="flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]">
-              {mergedSuggestions.map((s) => {
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]">
+              {mergedSuggestions.length > 5 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFriendSearch("");
+                    setFriendPickerOpen(true);
+                  }}
+                  className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-line bg-canvas px-3 text-xs font-bold text-ink hover:border-ink/40"
+                >
+                  <MagnifyingGlassIcon size={13} weight="bold" className="text-saffron-400" />
+                  <span>{t("expense.pickFriendsBtn", { count: mergedSuggestions.length })}</span>
+                </button>
+              )}
+              {(mergedSuggestions.length > 5
+                ? mergedSuggestions.filter((s) => !isSuggestionSelected(s)).slice(0, 3)
+                : mergedSuggestions
+              ).map((s) => {
                 const selected = isSuggestionSelected(s);
                 return (
                   <button
@@ -2160,7 +2370,7 @@ export function NewExpenseRedirect() {
                     )}
                   >
                     <Avatar id={s.userId ?? s.name} name={s.name} avatar={s.avatar} size="xs" />
-                    <span>{s.name}</span>
+                    <span className="max-w-[140px] truncate">{s.name}</span>
                   </button>
                 );
               })}
@@ -2168,7 +2378,7 @@ export function NewExpenseRedirect() {
           )}
 
           {showManualEditor && (
-            <div className="divide-y divide-line rounded-md border border-line bg-canvas/50 px-3">
+            <div className="max-h-[240px] divide-y divide-line overflow-y-auto rounded-md border border-line bg-canvas/50 px-3">
               {manualList.map((f) => (
                 <div key={f.id} className="space-y-2 py-2.5">
                   <div className="flex items-center gap-2">
@@ -2258,7 +2468,23 @@ export function NewExpenseRedirect() {
             </button>
           </div>
         </div>
-      ) : (
+      ) : orderedGroups.length === 1 ? (
+        (() => {
+          const g = orderedGroups[0]!;
+          return (
+            <div className="flex items-center justify-between rounded-md border border-line bg-canvas px-3 py-2.5">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <GroupIcon type={g.type} />
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-bold text-ink">{g.name}</p>
+                  <p className="text-[11px] text-muted">{t("common.members", { count: g.memberCount })}</p>
+                </div>
+              </div>
+              <CheckIcon size={16} weight="bold" className="shrink-0 text-ink" />
+            </div>
+          );
+        })()
+      ) : orderedGroups.length <= 4 ? (
         <div className="flex gap-2 overflow-x-auto pb-0.5 [scrollbar-width:none]">
           {orderedGroups.map((g) => {
             const activeChip = g.id === effectiveGroupId;
@@ -2274,49 +2500,228 @@ export function NewExpenseRedirect() {
                 )}
               >
                 <GroupIcon type={g.type} />
-                <span>{g.name}</span>
+                <span className="max-w-[140px] truncate">{g.name}</span>
               </button>
             );
           })}
         </div>
+      ) : (
+        (() => {
+          const selected = orderedGroups.find((g) => g.id === effectiveGroupId) ?? orderedGroups[0]!;
+          return (
+            <button
+              type="button"
+              onClick={() => {
+                setGroupSearch("");
+                setGroupSheetOpen(true);
+              }}
+              className="flex w-full items-center justify-between gap-2 rounded-md border border-line bg-canvas px-3 py-2.5 text-left transition hover:border-ink/40"
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <GroupIcon type={selected.type} />
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-bold text-ink">{selected.name}</p>
+                  <p className="text-[11px] text-muted">{t("common.members", { count: selected.memberCount })}</p>
+                </div>
+              </div>
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-line bg-surface px-2.5 py-1 text-xs font-bold text-ink">
+                {t("expense.changeGroupBtn", { count: orderedGroups.length })}
+                <CaretDownIcon size={12} weight="bold" />
+              </span>
+            </button>
+          );
+        })()
       )}
     </Card>
+  );
+
+  const scalableSheets = (
+    <>
+      <Sheet open={groupSheetOpen} onClose={() => setGroupSheetOpen(false)} label={t("expense.pickGroupTitle")}>
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-lg font-extrabold">{t("expense.pickGroupTitle")}</h2>
+          <button type="button" onClick={() => setGroupSheetOpen(false)} className="inline-flex size-9 items-center justify-center rounded-md text-muted hover:bg-surface">
+            <XIcon size={20} weight="bold" />
+          </button>
+        </div>
+        <div className="relative mb-3">
+          <MagnifyingGlassIcon size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+          <input
+            autoFocus
+            value={groupSearch}
+            onChange={(e) => setGroupSearch(e.target.value)}
+            placeholder={t("expense.searchGroups")}
+            className={cn(inputClass, "pl-9 py-2 text-sm")}
+          />
+        </div>
+        <Card className="max-h-[52dvh] divide-y divide-line overflow-y-auto">
+          {(() => {
+            const gq = groupSearch.trim().toLowerCase();
+            const list = gq
+              ? orderedGroups.filter(
+                  (g) => g.name.toLowerCase().includes(gq) || (g.destination && g.destination.toLowerCase().includes(gq)),
+                )
+              : orderedGroups;
+            if (list.length === 0) {
+              return <p className="px-4 py-6 text-center text-xs text-muted">{t("expense.noSearchMatches", { query: groupSearch })}</p>;
+            }
+            return list.map((g) => {
+              const selected = g.id === effectiveGroupId;
+              return (
+                <button
+                  key={g.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedGroupId(g.id);
+                    setGroupSheetOpen(false);
+                  }}
+                  className="flex w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-canvas/70"
+                >
+                  <GroupIcon type={g.type} />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-bold text-ink">{g.name}</p>
+                    <p className="text-xs text-muted">{t("common.members", { count: g.memberCount })}</p>
+                  </div>
+                  {selected && <CheckIcon size={16} weight="bold" className="shrink-0 text-ink" />}
+                </button>
+              );
+            });
+          })()}
+        </Card>
+      </Sheet>
+
+      <Sheet open={friendPickerOpen} onClose={() => setFriendPickerOpen(false)} label={t("expense.pickFriendsTitle")}>
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-lg font-extrabold">{t("expense.pickFriendsTitle")}</h2>
+          <button type="button" onClick={() => setFriendPickerOpen(false)} className="inline-flex size-9 items-center justify-center rounded-md text-muted hover:bg-surface">
+            <XIcon size={20} weight="bold" />
+          </button>
+        </div>
+        <div className="relative mb-3">
+          <MagnifyingGlassIcon size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+          <input
+            autoFocus
+            value={friendSearch}
+            onChange={(e) => setFriendSearch(e.target.value)}
+            placeholder={t("expense.searchPeople")}
+            className={cn(inputClass, "pl-9 py-2 text-sm")}
+          />
+        </div>
+        <Card className="max-h-[52dvh] divide-y divide-line overflow-y-auto">
+          {(() => {
+            const fq = friendSearch.trim().toLowerCase();
+            const list = fq
+              ? mergedSuggestions.filter(
+                  (s) => s.name.toLowerCase().includes(fq) || (s.email && s.email.toLowerCase().includes(fq)),
+                )
+              : mergedSuggestions;
+            if (list.length === 0) {
+              return (
+                <div className="px-4 py-6 text-center space-y-2.5">
+                  <p className="text-xs text-muted">{t("expense.noSearchMatches", { query: friendSearch })}</p>
+                  {friendSearch.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const raw = friendSearch.trim();
+                        const looksEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw);
+                        setFriends((p) => [
+                          ...p,
+                          {
+                            id: `p_${Date.now()}_${p.length}`,
+                            name: looksEmail ? raw.split("@")[0]! : raw,
+                            email: looksEmail ? raw : "",
+                          },
+                        ]);
+                        setFriendPickerOpen(false);
+                      }}
+                      className="rounded-md bg-ink px-3.5 py-2 text-xs font-bold text-canvas"
+                    >
+                      + {t("expense.addManualPerson")}: “{friendSearch.trim()}”
+                    </button>
+                  )}
+                </div>
+              );
+            }
+            return list.map((s) => {
+              const selected = isSuggestionSelected(s);
+              return (
+                <button
+                  key={s.key}
+                  type="button"
+                  onClick={() => handlePickSuggestion(s)}
+                  className="flex w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-canvas/70"
+                >
+                  <Avatar id={s.userId ?? s.name} name={s.name} avatar={s.avatar} size="sm" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-semibold text-ink">{s.name}</p>
+                    {s.email && <p className="truncate text-xs text-muted">{s.email}</p>}
+                  </div>
+                  <span
+                    className={cn(
+                      "inline-flex size-5 shrink-0 items-center justify-center rounded border transition",
+                      selected ? "border-ink bg-ink text-canvas" : "border-line bg-canvas",
+                    )}
+                  >
+                    {selected && <CheckIcon size={12} weight="bold" />}
+                  </span>
+                </button>
+              );
+            });
+          })()}
+        </Card>
+        <div className="mt-4">
+          <PrimaryButton onClick={() => setFriendPickerOpen(false)}>
+            {t("common.done")} ({validFriends.length})
+          </PrimaryButton>
+        </div>
+      </Sheet>
+    </>
   );
 
   if (tab === "group" && effectiveGroupId) {
     if (selectedGroupQuery.isPending && !selectedGroupQuery.data) {
       return (
-        <Screen back={backHref}>
-          <h1 className="mb-3 px-1 text-2xl font-extrabold tracking-tight text-ink">{t("expense.title")}</h1>
-          <div className="mb-4">{destinationHeader}</div>
-          <Loading />
-        </Screen>
+        <>
+          <Screen back={backHref}>
+            <h1 className="mb-3 px-1 text-2xl font-extrabold tracking-tight text-ink">{t("expense.title")}</h1>
+            <div className="mb-4">{destinationHeader}</div>
+            <Loading />
+          </Screen>
+          {scalableSheets}
+        </>
       );
     }
     if (selectedGroupQuery.data) {
       return (
-        <ExpenseForm
-          key={`group:${selectedGroupQuery.data.id}`}
-          trip={selectedGroupQuery.data}
-          destinationHeader={destinationHeader}
-          backPath={backHref}
-        />
+        <>
+          <ExpenseForm
+            key={`group:${selectedGroupQuery.data.id}`}
+            trip={selectedGroupQuery.data}
+            destinationHeader={destinationHeader}
+            backPath={backHref}
+          />
+          {scalableSheets}
+        </>
       );
     }
   }
 
   return (
-    <ExpenseForm
-      key="draft-direct"
-      trip={virtualDirectTrip}
-      destinationHeader={destinationHeader}
-      backPath={backHref}
-      isDraftDirect
-      draftFriends={friends}
-      onEnsureTripId={ensureDirectTripId}
-      onSaveDraftDirect={handleSaveDraftDirect}
-      draftError={saveDirectExpense.error ?? createDirectSplit.error}
-      draftSaving={saveDirectExpense.isPending || createDirectSplit.isPending}
-    />
+    <>
+      <ExpenseForm
+        key="draft-direct"
+        trip={virtualDirectTrip}
+        destinationHeader={destinationHeader}
+        backPath={backHref}
+        isDraftDirect
+        draftFriends={friends}
+        onEnsureTripId={ensureDirectTripId}
+        onSaveDraftDirect={handleSaveDraftDirect}
+        draftError={saveDirectExpense.error ?? createDirectSplit.error}
+        draftSaving={saveDirectExpense.isPending || createDirectSplit.isPending}
+      />
+      {scalableSheets}
+    </>
   );
 }
